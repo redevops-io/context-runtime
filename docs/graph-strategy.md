@@ -86,6 +86,67 @@ For every request that uses or demotes the strategy: provider id, snapshot id (a
 parameters (never the parameters: the seeds are in the question), `exact`, `complete`, truncation reasons, gaps, edge count, timing,
 `semantic_verification: not_claimed`.
 
+## Approximation is explicit
+
+`Constraints.allow_approximation` (default `False`; part of the plan-cache key only when set). When graph.closure cannot be used (provider
+failure, no node of the question in the graph, the graph moved twice, a result that is not what the request needs) and the request does
+**not** require exactness:
+
+* `allow_approximation=False`: a typed `Limitation` (`no_eligible_plan`, detail `approximation_not_permitted`). No other retrieval runs.
+* `allow_approximation=True`: the substitute is **planned** (`plan.extra["approximation_plan"]` names it before anything runs), and when it is used the
+  trace has an `approximation` span and `Trace.extra["graph"]["approximation"]`: `substitutes: graph.closure`, `with: <method>`,
+  `exact: false`, `complete: false`, `semantic_verification: not_claimed` and the statement
+  `APPROXIMATE: <method> retrieval substituted for graph.closure (<reason>); the answer is not exact and not complete, and nothing here verifies it semantically`.
+* A request with `require_exact` / `require_complete` is never approximated (the flag is ignored): the next exact plan, or a typed `Limitation`.
+* `cypher` and `gremlin` are never substituted for by anything, silently or otherwise: the router has no approximation path.
+
+## One answer, one snapshot
+
+| Event between plan and execute | What happens | Tested on |
+|---|---|---|
+| a commit (the graph's snapshot id changed) | planned again once against the graph as it is; the trace records `snapshot_changed` / `replanned` with both ids; a second move demotes the candidate (Limitation, or an approximation if allowed) | scripted graph, memory, SQLite, DuckDB |
+| the graph is dropped (revocation) | `provider_error` (`ScopeNotFound`), demotion, never a stale answer | memory, SQLite, DuckDB |
+| retention expires evidence (clock passes the window, `expire()` not yet run) | the snapshot moves (expired edges are not live), the cached plan is not replayed, the execution finds no node or a moved snapshot: Limitation, never an expired hit | memory, SQLite, DuckDB |
+| an edit during the read | the read finishes on the snapshot it began on (single read transaction); receipt, hits and `snapshot_id` agree; the next plan sees the new snapshot | SQLite, DuckDB |
+| per-seed queries reading different snapshots | refused (`GraphSnapshotMoved` -> `snapshot_changed`) | memory, SQLite, DuckDB |
+| hits of one answer naming different snapshots | refused | scripted graph |
+
+Limits: seed resolution reads the graph (one `get_node` per candidate token) before the traversal, so an edit between those reads and the traversal
+can change which nodes resolve - it cannot mix snapshots in the evidence, and the answer carries the traversal's snapshot. The plan cache stores plans,
+not results; there is no result or context cache in Context Runtime, so nothing else can serve a stale graph answer. The reference provider holds one
+lock for a whole read, so it has no concurrent edit to observe. The snapshot id covers edges, review status and coverage, not node labels.
+
+## Release plan: from the pinned revision to a release tag
+
+Today CI installs runtime-contracts at the head commit of runtime-contracts #48 (`RUNTIME_CONTRACTS_REV` in `.github/workflows/tests.yml`, mirrored in the
+`graph` extra of `pyproject.toml`) and sets `CR_REQUIRE_GRAPH_TESTS=1`, so the graph tests execute and a missing module is an error, not a skip.
+To move to a release (nothing below is done yet):
+
+1. Merge runtime-contracts #47, retarget #48 to `main`, merge it.
+2. Cut a runtime-contracts release that contains `runtime_contracts.graph` (next `0.3.x` per its `docs/RELEASE_DISCIPLINE.md`), tag it, and confirm the tag
+   resolves: `pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@<tag>"`.
+3. In this repository, one commit (prepared on branch `chore/graph-pin-release-tag`, not merged and gated on step 2): set `RUNTIME_CONTRACTS_REV`
+   in the workflow and the `graph` extra in `pyproject.toml` to the tag. The guard test already accepts a sha or a `vX.Y.Z` tag, requires both pins to
+   be the same, and checks the installed revision against `direct_url.json`. Run CI and check the graph tests still report no skips.
+4. Merge this PR after (3), so `main` never pins an unreleased commit.
+
+## Parity with the Go engine (context-runtime-go)
+
+| Area | Python today | Go today | Gap | Status |
+|---|---|---|---|---|
+| Unknown method string | `UnknownRetrievalMethodError` (or `[]` with `on_unbound="abstain"`); never the document retriever | `SearchE` -> `ErrUnroutableMethod`; `Search` abstains (nil) | none | **fixed in both** (this PR; context-runtime-go `feat/graph-routing-parity`) |
+| cypher / gremlin / graph.closure | no binding -> `UnboundRepresentationError`; a `property_graph` retriever must declare the method; never advertised by the SQL providers | no constants, no providers: `ErrUnroutableMethod`; never advertised | Go has no graph provider | routing fixed in both; provider **not done** (Go consumes a sidecar; follow-up) |
+| Unbound analytical (sql, mongo, elastic, logs, api) | raises (or abstains) | sql, api, logs: `ErrUnboundMethod` (api/logs used to fall to BM25); mongo/elastic are not Go methods -> `ErrUnroutableMethod` | none | fixed in Go |
+| Runtime reaction to an unservable method | planner prunes unbound graph-family candidates; execution raises | `BuildContext` turns the error into a typed `no_eligible_plan` limitation | Go does not prune at planning time | partly fixed; planning-time pruning **not done** |
+| Capability discovery | per-method `method_capabilities`, `is_bound`, registry `Capability` with `available` / `step_params`, `coverage` and `exact` declared separately | router-level `Info().Capabilities` ("exact" when an analytical arm is bound); no per-method answer, no `coverage` | per-method discovery missing in Go | **not done** |
+| exact vs complete | planning needs `exact` (and `coverage` for graph); execution checks the result (`exact`, `complete`); typed `incomplete_evidence` | planning needs router-level `exact`; execution: empty -> `empty_exact_result`, `at_row_cap` -> `incomplete_evidence` | Go has no graph completeness (no provider) | analytical parity holds; graph **not applicable** |
+| Plan-cache key | schema `v3-graph`: intent, source name:version fingerprint, tenant, permissions, sensitivity, constraint envelope (incl. exact/complete/approximation), graph provider + snapshot | `bucket|normalized|text` (+ exact flags); default `NullPlanCache` (never replays); no sources, tenant or graph | the Go key cannot tell two tenants, two source versions or two graph snapshots apart | **not done**: safe only because the default cache never replays; must be fixed before any replaying Go cache exists |
+| Replay re-validation | policy re-asked **and** graph snapshot re-asked | policy re-asked | snapshot (n/a without graph) | graph part not applicable |
+| Plan vs execute snapshot | replan once, then demote; mixed snapshots refused | n/a | n/a | not applicable |
+| Approximation | `allow_approximation` explicit; planned, named, traced; never for exact requests | none; `representation_fallback` marker only | flag missing | **not done** (no graph strategy to approximate) |
+| Measured graph cost | observations keyed (provider, query kind, depth, size); HippoRAG prior kept for `graph` | static priors only | n/a | not applicable |
+| `representation_fallback` marker | present | present | none | at parity (earlier PRs) |
+
 ## Limits
 
 * The seeds are the question's tokens that are nodes of the graph (exact match) unless a `seed_resolver` is given; there is no entity linker.

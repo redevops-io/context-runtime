@@ -34,11 +34,18 @@ _TEMPORAL_METHODS = {"temporal"}
 # these two must never silently degrade to lexical retrieval:
 _ANALYTICAL_METHODS = {"sql", "mongo", "elastic", "logs", "api"}
 _MULTIMODAL_METHODS = {"image", "colpali", "video"}
+# lexical / semantic retrieval over the document corpus: the router's graceful fallback. ("" is the default method of a bare search.)
+_DOCUMENT_METHODS = {"vector", "bm25", "hybrid", "file", "code", ""}
 
 
 class UnboundRepresentationError(RuntimeError):
     """Raised when the planner routes to a representation whose backend isn't wired and for which a
     lexical fallback would be a silent, wrong substitution (analytical / multimodal)."""
+
+
+class UnknownRetrievalMethodError(UnboundRepresentationError):
+    """The method is not one this router serves at all (a typo, or a method of another engine). It is never answered from the document
+    retriever. ``on_unbound="abstain"`` makes it return no hits, like an unbound method."""
 
 
 class HopRouterRetriever:
@@ -126,6 +133,11 @@ class HopRouterRetriever:
             if self.multimodal is None:
                 return self._unbound(method)
             return self.multimodal.search(query, k, method)
+        if method not in _DOCUMENT_METHODS and method not in _COMMUNITY_METHODS and method not in _TEMPORAL_METHODS:
+            if self.on_unbound == "abstain":
+                return []
+            raise UnknownRetrievalMethodError(
+                f"retrieval method {method!r} is not served by this router; refusing to answer it from the document retriever")
         return self.single_hop.search(query, k, method)
 
     def index(self, path: str) -> dict:

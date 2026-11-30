@@ -89,8 +89,15 @@ def test_drop_removes_every_file_and_no_marker_survives(provider):
     provider.traverse(s, req(f"{MARKER}-a"))
 
     def scan():
-        return [f.name for f in provider.directory.iterdir() if f.is_file() and MARKER.encode() in f.read_bytes()]
-    assert scan() and provider.remnants(s), "the marker must be detectable before the drop (positive control)"
+        out = []
+        for f in provider.directory.iterdir():
+            try:
+                if f.is_file() and MARKER.encode() in f.read_bytes():
+                    out.append(f.name)
+            except PermissionError:          # Windows: DuckDB holds its files open exclusively while the scope is open
+                out.append(f.name + " (locked)")
+        return out
+    assert scan() and provider.remnants(s), "the marker must be detectable (or the file locked) before the drop (positive control)"
     res = provider.drop(s)
     assert res.status is DropStatus.DROPPED and (res.nodes_removed, res.edges_removed, res.coverage_removed) == (2, 1, 1)
     assert provider.remnants(s) == () and scan() == []

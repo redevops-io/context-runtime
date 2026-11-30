@@ -127,3 +127,18 @@ def test_a_graph_trace_survives_saving(tmp_path):
     path = traces.save_trace(tb.finalize(), str(tmp_path))
     saved = json.loads(open(path, encoding="utf-8").read())
     assert saved["graph"]["semantic_verification"] == "not_claimed" and saved["graph"]["used"]["provider"] == "sqlite"
+
+
+@pytest.mark.parametrize("method", ["bogus", "SQL", "hybrid ", "cipher", "graphs"])
+def test_a_method_nothing_serves_fails_explicitly_and_never_goes_to_bm25(method):
+    from context_runtime.adapters.store_router import UnknownRetrievalMethodError
+    with pytest.raises(UnknownRetrievalMethodError):
+        router().search("svc-a", k=5, method=method)
+    assert router(on_unbound="abstain").search("svc-a", k=5, method=method) == []
+    assert issubclass(UnknownRetrievalMethodError, UnboundRepresentationError)
+
+
+def test_every_document_method_and_the_graceful_slots_are_still_served():
+    r = router()
+    for method in ("vector", "bm25", "hybrid", "file", "code", "community", "temporal"):
+        assert isinstance(r.search("svc", k=3, method=method), list)

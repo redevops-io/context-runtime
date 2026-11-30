@@ -20,14 +20,17 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def _pin() -> str:
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    m = re.search(r"RUNTIME_CONTRACTS_REV:\s*\"?([0-9a-f]{40})\"?", text)
-    assert m, "the workflow must pin RUNTIME_CONTRACTS_REV to a full commit sha"
+    m = re.search(r"RUNTIME_CONTRACTS_REV:\s*\"?([0-9a-f]{40}|v\d+\.\d+\.\d+)\"?", text)
+    assert m, "the workflow must pin RUNTIME_CONTRACTS_REV to a full commit sha or a release tag (never a branch)"
     return m.group(1)
 
 
 def test_the_workflow_pins_a_full_commit_and_sets_the_require_flag():
     text = (ROOT / ".github" / "workflows" / "tests.yml").read_text(encoding="utf-8")
-    assert re.fullmatch(r"[0-9a-f]{40}", _pin())
+    assert re.fullmatch(r"[0-9a-f]{40}|v\d+\.\d+\.\d+", _pin())
+    pin = re.search(r'graph = \["runtime-contracts @ git\+https://github.com/redevops-io/runtime-contracts.git@([^"]+)"\]',
+                    (ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert pin and pin.group(1) == _pin(), "the `graph` extra and the CI pin must be the same revision"
     assert 'CR_REQUIRE_GRAPH_TESTS: "1"' in text and "graph tests execute" in text.lower()
 
 
@@ -47,4 +50,6 @@ def test_the_installed_runtime_contracts_is_the_pinned_revision():
     files = [f for f in (metadata.distribution("runtime-contracts").files or []) if f.name == "direct_url.json"]
     assert files, "runtime-contracts was not installed from a VCS URL"
     raw = files[0].locate().read_text(encoding="utf-8")
-    assert json.loads(raw)["vcs_info"]["commit_id"] == _pin()
+    info = json.loads(raw)["vcs_info"]
+    pin = _pin()
+    assert (info["commit_id"] if re.fullmatch(r"[0-9a-f]{40}", pin) else info["requested_revision"]) == pin
