@@ -10,9 +10,10 @@ import threading
 import time
 
 import pytest
+from graph_require import require
 
-pytest.importorskip("runtime_contracts.graph")
-pytest.importorskip("duckdb")
+require("runtime_contracts.graph")
+require("duckdb")
 
 from runtime_contracts.graph import (DropStatus, InMemoryGraphProvider, RequestError, ScopeNotFound,  # noqa: E402
                                      TruncationReason, UndeclaredRelationType, Vocabulary)

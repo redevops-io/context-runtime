@@ -48,6 +48,10 @@ class Constraints:
     #   require_complete: additionally, the evidence must not be cut at a row cap; a cut result is reported as incomplete, not summarised.
     require_exact: bool = False
     require_complete: bool = False
+    # The request accepts an APPROXIMATE answer when the exact strategy (graph.closure) cannot be used. Default False: then an unusable graph
+    # strategy is a typed Limitation, never a different retrieval substituted for it. With True the substitute is planned, named, and
+    # recorded in the trace as an approximation. Ignored when require_exact / require_complete is set (an exact answer cannot be approximated).
+    allow_approximation: bool = False
 
 
 SourceKind = Literal["docs", "code", "logs", "metrics", "api", "graph", "memory"]

@@ -172,7 +172,7 @@ def test_refusal_falls_back_to_the_next_cheapest_feasible_plan_with_the_reason_i
 def test_a_provider_failure_demotes_the_candidate_and_the_next_plan_runs_with_the_reason_traced():
     g = FakeGraph()
     g.fail = RuntimeError("disk I/O error")
-    res = runtime(g).run(Q)
+    res = runtime(g).run(Q, constraints=Constraints(allow_approximation=True))
     assert res.plan is not None and retrieval_method(res.plan) != GRAPH_CLOSURE, "it must not stay on the plan that failed"
     assert res.answer
     d = graph_span(res)[0].attrs
@@ -193,7 +193,7 @@ def test_no_seed_in_the_question_demotes_the_graph_plan_instead_of_answering_fro
     class NoSeed(FakeGraph):
         def search_with_receipt(self, query, k, method="graph.closure", *, tenant=None):
             return [], receipt(exact=False, complete=False, seeds=0, hits=0, reasons=("no_seed",), gaps=("no node named",))
-    res = runtime(NoSeed()).run(Q)
+    res = runtime(NoSeed()).run(Q, constraints=Constraints(allow_approximation=True))
     assert retrieval_method(res.plan) != GRAPH_CLOSURE and graph_span(res)[0].attrs["reason"] == "no_seed"
 
 

@@ -54,6 +54,8 @@ def build_key(intent: Intent, goal: Goal, graph: str = "") -> PlanCacheKey:
     # tenant/permissions default to (∅, empty) so single-tenant callers hash to a stable value.
     if c.require_exact or c.require_complete:      # only when set, so every existing key is unchanged
         envelope += f"|exact={c.require_exact}|complete={c.require_complete}"
+    if c.allow_approximation:                      # only when set, so every other key is unchanged
+        envelope += "|approx=True"
     perms = ",".join(sorted(c.permissions))
     policy_fingerprint = _h(f"{c.tenant or '∅'}|{perms}|{c.sensitivity}")
     return PlanCacheKey(

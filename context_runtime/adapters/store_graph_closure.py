@@ -29,6 +29,7 @@ import time
 from typing import Any, Callable, Mapping, Sequence
 
 from ..graphcontracts import graph_contracts
+from ..planner.graph_strategy import GraphSnapshotMoved
 from ..types import Hit, PluginInfo
 
 GRAPH_CLOSURE = "graph.closure"
@@ -200,6 +201,8 @@ class GraphClosureRetriever:
         """One result from the per-seed results of a single-seed named query. Exact/complete only if every part is."""
         g = self._g
         first = parts[0]
+        if len({p.snapshot_id for p in parts}) != 1:      # per-seed queries read the graph separately: never serve a mix of two snapshots
+            raise GraphSnapshotMoved("the graph changed while one answer was being read (per-seed results come from different snapshots)")
         by_ref: dict[str, Any] = {}
         for part in parts:
             for h in part.hits:

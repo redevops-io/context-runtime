@@ -29,6 +29,11 @@ NOT_CLAIMED = "not_claimed"
 GRAPH_FAMILY_UNBOUND_PRUNED = frozenset({"cypher", "gremlin", GRAPH_CLOSURE})
 
 
+class GraphSnapshotMoved(RuntimeError):
+    """One graph answer was assembled from more than one snapshot of the graph (the graph changed between its reads). Such an answer is
+    never served: the runtime treats it as a demotion with reason ``snapshot_changed``."""
+
+
 def _tenant(goal: Goal) -> str | None:
     return goal.constraints.tenant
 

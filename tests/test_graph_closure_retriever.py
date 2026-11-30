@@ -8,8 +8,9 @@ from __future__ import annotations
 import json
 
 import pytest
+from graph_require import require
 
-pytest.importorskip("runtime_contracts.graph")
+require("runtime_contracts.graph")
 
 from runtime_contracts.graph import (GraphScope, InMemoryGraphProvider, ScopeKind)
 from runtime_contracts.graph.sqlite_provider import SqliteGraphProvider  # noqa: E402
@@ -40,7 +41,7 @@ def _sqlite(tmp_path):
 
 
 def _duckdb(tmp_path):
-    pytest.importorskip("duckdb")
+    require("duckdb")
     from context_runtime.adapters.store_graph_duckdb import DuckDBGraphProvider
     return DuckDBGraphProvider(tmp_path / "duck")
 
@@ -249,7 +250,7 @@ def test_end_to_end_a_revoked_graph_demotes_the_plan_with_the_reason_and_the_cac
     load(provider, s)
     r = GraphClosureRetriever(provider, s, query="dependents_of")
     rt = runtime(r)
-    c = Constraints(tenant="acme")
+    c = Constraints(tenant="acme", allow_approximation=True)
     plan = rt.plan(Q, constraints=c)
     assert plan.chosen.steps[0].params["method"] == GRAPH_CLOSURE
     provider.drop(s)                                                 # revocation after planning, before execution

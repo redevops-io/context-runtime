@@ -20,7 +20,8 @@ from ..optimizer.knapsack import KnapsackOptimizer
 from ..plancache.cache import NullPlanCache, SnapshotPlanCache, build_key
 from ..planner.candidates import RuleCandidateGenerator
 from ..planner import representations
-from ..planner.graph_strategy import GRAPH_CLOSURE, GRAPH_FAMILY_UNBOUND_PRUNED, NOT_CLAIMED, receipt_digest_fields
+from ..planner.graph_strategy import (GRAPH_CLOSURE, GRAPH_FAMILY_UNBOUND_PRUNED, NOT_CLAIMED, GraphSnapshotMoved,
+                                      receipt_digest_fields)
 from ..planner.intent import RuleIntentAnalyzer
 from ..plugins.base import NoEligiblePlan
 from ..types import Limitation
@@ -171,14 +172,14 @@ class ContextRuntime:
         # contextual bandit on it; the static optimizer ignores it.
         plan = self.optimizer.select(scored, goal, context=intent.bucket)
         plan = replace(plan, intent=intent)   # attach the real intent
-        plan = self._mark_graph(plan, goal)
+        plan = self._mark_graph(plan, goal, exclude)
         return self._mark_representation_fallback(plan, goal), scored, intent
 
     def _graph_state(self, goal: Goal):
         state = getattr(self.retriever, "graph_state", None)
         return state(goal.constraints.tenant) if state is not None else None
 
-    def _mark_graph(self, plan: Plan, goal: Goal) -> Plan:
+    def _mark_graph(self, plan: Plan, goal: Goal, excluded: frozenset = frozenset()) -> Plan:
         """A plan that reads a graph provider records WHICH graph: provider, snapshot id of the graph scope, named query. The
         snapshot is what the plan-cache key and replay validation compare; ``semantic_verification`` is always ``not_claimed``."""
         if not plan.chosen.steps or self._method_of(plan.chosen) != GRAPH_CLOSURE:
@@ -188,7 +189,17 @@ class ContextRuntime:
             return plan
         record = {"provider": state["provider"], "snapshot_id": state["snapshot_id"], "query": state.get("query", "closure"),
                   "edges": state.get("edges"), "semantic_verification": NOT_CLAIMED}
-        return replace(plan, extra={**plan.extra, "graph": record})
+        extra = {**plan.extra, "graph": record}
+        c = goal.constraints
+        if c.allow_approximation and not (c.require_exact or c.require_complete) and not excluded:
+            # The alternative is part of the PLAN, named before anything runs: what would be substituted if the graph cannot be used.
+            try:
+                alt, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}))
+                extra["approximation_plan"] = {"substitutes": GRAPH_CLOSURE, "alternative_method": self._method_of(alt.chosen),
+                                               "alternative_tier": alt.chosen.model_tier, "exact": False}
+            except NoEligiblePlan:
+                pass
+        return replace(plan, extra=extra)
 
     def _mark_representation_fallback(self, plan: Plan, goal: Goal) -> Plan:
         """A question that reads as ANALYTICAL (an aggregate, a structured lookup) but is not served by a provider that declares ``exact`` for the method the plan chose is not an error
@@ -289,12 +300,20 @@ class ContextRuntime:
     # ──────────────────────────── context assembly ────────────────────────────
 
     def build_context(self, plan: Plan, goal: Goal | None = None) -> BuiltContext:
-        """Retrieve and assemble. A graph.closure plan that cannot be used - the provider failed, no node of the question is in the
-        graph, or its result is not exact / not complete where the request requires it - is DEMOTED, not trusted: the next-cheapest
-        feasible plan (the same selection with graph.closure excluded) is built instead, and the reason is carried to the trace
-        (``ctx.extra["graph_demotions"]``). If no other plan satisfies the request the context carries a typed ``Limitation``.
-        Nothing falls back silently."""
+        """Retrieve and assemble. A graph.closure plan that cannot be used is DEMOTED, not trusted, and nothing falls back silently:
+
+        * the graph changed between planning and execution (snapshot id differs) -> planned again ONCE against the graph as it is now;
+          if it moves again, the candidate is demoted. An answer is never assembled from two snapshots;
+        * the provider failed, no node of the question is in the graph, or the result is not exact / not complete where the request
+          requires it -> the candidate is demoted. If the request requires exactness, the next-cheapest EXACT plan is built or a typed
+          ``Limitation`` is returned. If it does not, a different retrieval would be an approximation: it is built only when
+          ``Constraints.allow_approximation`` is set - planned, named and recorded in the trace as an approximation substituted for
+          graph.closure - and otherwise the context carries a typed ``Limitation``.
+
+        Every reason is carried to the trace (``ctx.extra["graph_demotions"]``, ``ctx.extra["approximation"]``)."""
         demotions: list[dict] = []
+        replanned = False
+        approximation: dict | None = None
         while True:
             try:
                 ctx = self._build_context(plan, goal)
@@ -304,16 +323,44 @@ class ContextRuntime:
                 if goal is None:
                     ctx = self._graph_limitation(plan, goal, demotions, "no alternative plan can be chosen without a goal")
                     break
+                if d.record.get("reason") == "snapshot_changed" and not replanned:
+                    replanned = True
+                    d.record["outcome"] = "replanned"
+                    try:
+                        plan, _, _ = self._make_plan(goal)
+                    except NoEligiblePlan as e:
+                        ctx = self._graph_limitation(plan, goal, demotions, e.reason)
+                        break
+                    continue
+                c = goal.constraints
+                if not (c.require_exact or c.require_complete) and not c.allow_approximation:
+                    ctx = self._graph_limitation(plan, goal, demotions, "the request does not allow an approximate answer "
+                                                 "(Constraints.allow_approximation is false), so no other retrieval is substituted", approx=True)
+                    break
                 try:
-                    plan, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}))
+                    alt, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}))
                 except NoEligiblePlan as e:
                     ctx = self._graph_limitation(plan, goal, demotions, e.reason)
                     break
+                if not (c.require_exact or c.require_complete):
+                    planned = plan.extra.get("approximation_plan") or {}
+                    method = self._method_of(alt.chosen)
+                    approximation = {
+                        "substitutes": GRAPH_CLOSURE, "with": method, "tier": alt.chosen.model_tier, "exact": False, "complete": False,
+                        "reason": d.record.get("reason"), "planned_in_advance": planned.get("alternative_method") == method,
+                        "semantic_verification": NOT_CLAIMED,
+                        "statement": f"APPROXIMATE: {method} retrieval substituted for graph.closure ({d.record.get('reason')}); the answer is not "
+                                     "exact and not complete, and nothing here verifies it semantically"}
+                    alt = replace(alt, extra={**alt.extra, "approximation": approximation})
+                plan = alt
+        extra = dict(ctx.extra)
         if demotions:
-            ctx = replace(ctx, extra={**ctx.extra, "graph_demotions": demotions})
-        return ctx
+            extra["graph_demotions"] = demotions
+        if approximation is not None and ctx.limitation is None:
+            extra["approximation"] = approximation
+        return replace(ctx, extra=extra) if extra != ctx.extra else ctx
 
-    def _graph_limitation(self, plan: Plan, goal: Goal | None, demotions: list[dict], why: str) -> BuiltContext:
+    def _graph_limitation(self, plan: Plan, goal: Goal | None, demotions: list[dict], why: str, *, approx: bool = False) -> BuiltContext:
         """No usable plan is left after demoting graph.closure: a typed limitation that says which graph reason made it so."""
         last = demotions[-1]
         reason = last.get("reason", "unusable")
@@ -321,7 +368,8 @@ class ContextRuntime:
         text = (f"the graph result cannot satisfy the request ({reason}: {'; '.join(map(str, last.get('gaps') or [])) or last.get('error', '')})"
                 f" and no other plan does: {why}")
         kind = "incomplete_evidence" if incomplete else "no_eligible_plan"
-        return BuiltContext(plan=plan, graph=graphmod.build(plan.id, plan.chosen), hits=(), limitation=Limitation(kind, text, (GRAPH_CLOSURE,)),
+        detail = (GRAPH_CLOSURE, "approximation_not_permitted") if approx else (GRAPH_CLOSURE,)
+        return BuiltContext(plan=plan, graph=graphmod.build(plan.id, plan.chosen), hits=(), limitation=Limitation(kind, text, detail),
                             question=goal.text if goal is not None else None, extra={"graph_demotions": list(demotions)})
 
     def _build_context(self, plan: Plan, goal: Goal | None = None) -> BuiltContext:
@@ -371,9 +419,19 @@ class ContextRuntime:
         tenant = goal.constraints.tenant if goal is not None else None
         try:
             hits, receipt = self.retriever.search_with_receipt(query, top_k, method, tenant=tenant)
+        except GraphSnapshotMoved as e:
+            raise _GraphDemotion({**base, "reason": "snapshot_changed", "error": str(e)[:200]}) from e
         except Exception as e:                                       # noqa: BLE001 - demoted with the reason, never swallowed
             raise _GraphDemotion({**base, "reason": "provider_error", "error": f"{type(e).__name__}: {str(e)[:200]}"}) from e
         c = goal.constraints if goal is not None else None
+        # One snapshot, start to finish: the one the plan was made against, and the one every hit was read from.
+        read = receipt.get("snapshot_id")
+        if planned.get("snapshot_id") and read and read != planned["snapshot_id"]:
+            raise _GraphDemotion({**base, **receipt_digest_fields(receipt), "outcome": "demoted", "reason": "snapshot_changed",
+                                  "planned_snapshot_id": planned["snapshot_id"], "read_snapshot_id": read})
+        if any((h.meta or {}).get("snapshot_id") not in (None, read) for h in hits):
+            raise _GraphDemotion({**base, **receipt_digest_fields(receipt), "outcome": "demoted", "reason": "snapshot_changed",
+                                  "error": "hits of one answer name different snapshots"})
         reason = None
         if not receipt.get("seeds"):
             reason = "no_seed"
@@ -394,6 +452,7 @@ class ContextRuntime:
         """What the graph strategy did, in the trace: provider id, snapshot id, named query and the parameters DIGEST (never the
         parameters), exact and complete as separate facts, why a graph plan was demoted, and ``semantic_verification: not_claimed``."""
         used, demoted = ctx.extra.get("graph"), ctx.extra.get("graph_demotions", ())
+        approx = ctx.extra.get("approximation")
         if used is None and not demoted:
             return
         t = traces.now()
@@ -401,7 +460,10 @@ class ContextRuntime:
             tb.span("graph", "retrieve", dict(d), t, t)
         if used is not None:
             tb.span("graph", "retrieve", dict(used), t, t)
-        tb.set_extra("graph", {"used": used, "demotions": [dict(d) for d in demoted], "semantic_verification": NOT_CLAIMED})
+        if approx is not None:
+            tb.span("approximation", "retrieve", dict(approx), t, t)
+        tb.set_extra("graph", {"used": used, "demotions": [dict(d) for d in demoted], "approximation": dict(approx) if approx else None,
+                               "semantic_verification": NOT_CLAIMED})
 
     def execute(self, ctx: BuiltContext, goal: Goal | None = None, *, as_of=None) -> RunResult:
         tb = traces.TraceBuilder(ctx.plan.id, goal.text if goal else ctx.plan.intent.normalized)

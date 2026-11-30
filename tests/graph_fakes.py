@@ -5,6 +5,8 @@ those tests run wherever Context Runtime does - the contracts are an optional ex
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from context_runtime.adapters.store_hipporag import SimGraphRetriever
 from context_runtime.adapters.store_inmemory import InMemoryStore
 from context_runtime.adapters.store_router import HopRouterRetriever
@@ -39,6 +41,8 @@ class FakeGraph:
         self.fail: Exception | None = None
         self.calls: list[tuple[str, str | None]] = []
         self.elapsed = 0.002
+        self.drift = False        # the graph changes underneath EVERY read (a writer that never stops)
+        self.mixed = False        # the hits of one answer come from two snapshots
 
     def info(self):
         caps = {"graph.closure", "coverage"} | ({"exact"} if self.declare_exact else set())
@@ -59,6 +63,8 @@ class FakeGraph:
         self.calls.append((query, tenant))
         if self.fail is not None:
             raise self.fail
+        if self.drift:
+            self.add_edge(tenant)
         rc = receipt(exact=self.exact, complete=self.complete, provider=self.provider, query=self.query,
                      snapshot=self.snapshots[tenant], elapsed=self.elapsed,
                      reasons=() if self.exact else ("max_nodes",), gaps=() if self.complete else ("core.depends_on unknown for doc1@v1",))
@@ -66,6 +72,8 @@ class FakeGraph:
                   meta={"method": "graph.closure", "path": ["e1"], "snapshot_id": rc["snapshot_id"],
                         "completeness": {"complete": self.complete, "exact": self.exact, "gaps": rc["gaps"]}},
                   version="v1", content_hash="rcv1:" + "a" * 64)
+        if self.mixed:
+            hit = replace(hit, meta={**hit.meta, "snapshot_id": "some-other-snapshot"})
         return [hit], rc
 
     def search(self, query, k, method="graph.closure"):

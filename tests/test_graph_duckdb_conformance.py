@@ -6,9 +6,10 @@ until a runtime-contracts release carries the graph contracts.
 from __future__ import annotations
 
 import pytest
+from graph_require import require
 
-pytest.importorskip("runtime_contracts.graph")
-pytest.importorskip("duckdb")
+require("runtime_contracts.graph")
+require("duckdb")
 
 from runtime_contracts.graph import GraphProvider  # noqa: E402
 from runtime_contracts.testing.graph_conformance import CHECKS, GraphProviderConformance, run_conformance  # noqa: E402
