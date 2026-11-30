@@ -91,6 +91,8 @@ def test_drop_removes_every_file_and_no_marker_survives(provider):
     def scan():
         out = []
         for f in provider.directory.iterdir():
+            if not f.name.startswith(provider._prefix(s)):     # only the revoked scope's files (the other scope is still open)
+                continue
             try:
                 if f.is_file() and MARKER.encode() in f.read_bytes():
                     out.append(f.name)
