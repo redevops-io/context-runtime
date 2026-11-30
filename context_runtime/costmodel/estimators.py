@@ -11,7 +11,9 @@ from pathlib import Path
 
 from ..planner import representations, rules
 from ..types import Candidate, CostModelStatistics, Goal, Plan, PlanScore, Trace
+from . import graph_stats
 from . import score as score_mod
+from .profile import CostProfile
 from .statistics import StatisticsStore
 
 # rough per-tier cost/latency priors ($ per call, seconds per call)
@@ -36,6 +38,9 @@ class HeuristicEstimator:
         # Optional CostProfile: measured stage latency replacing the TIER_LATENCY prior
         # when a cell has samples (DSpark's profiled cost table). None ⇒ pure heuristic.
         self.profile = profile
+        # Measured cost of LOCAL graph providers (method "graph.closure"), keyed (provider, query kind, depth bucket, graph
+        # size bucket). Backed by the same CostProfile when one is given (so it persists with it), else process-local.
+        self.graph_obs = graph_stats.GraphCostObservations(profile if profile is not None else CostProfile())
 
     def estimate(self, candidate: Candidate, goal: Goal) -> PlanScore:
         tier = candidate.model_tier
@@ -43,6 +48,13 @@ class HeuristicEstimator:
 
         method = steps.get("retrieve", {}).get("method", "hybrid")
         recall = METHOD_RECALL.get(method, 0.7)
+        # a local graph provider is priced from its own observations (or the documented cold start), never as HippoRAG
+        gprior = None
+        if method == "graph.closure":
+            rp = steps["retrieve"]
+            gprior = self.graph_obs.predict(graph_stats.key_for(rp.get("provider"), rp.get("query"),
+                                                                rp.get("max_depth"), rp.get("edges")))
+            recall = gprior.recall
         reranked = "rerank" in steps
         verified = "verify" in steps
 
@@ -59,7 +71,7 @@ class HeuristicEstimator:
             recall = 0.9 if method in ("sql", "mongo", "elastic") else recall * 0.6
         elif bucket == "multi_hop":
             # multi-hop reasoning: the answer is in the connections — HippoRAG reaches it. (vs redevops-rag)
-            recall = 0.93 if method == "graph" else recall * 0.55
+            recall = 0.93 if method == "graph" else (recall if gprior is not None else recall * 0.55)
         elif bucket == "temporal":
             # point-in-time / what-changed / provenance: needs the bi-temporal store. (Graphiti vs document)
             recall = 0.9 if method == "temporal" else recall * 0.6
@@ -67,7 +79,7 @@ class HeuristicEstimator:
             # a graph-representation query that is NOT multi-hop reasoning = a deterministic ownership /
             # entity-link lookup → the property-graph traversal is exact where document retrieval only
             # finds mentions of the entity. This is how the planner routes Neo4j/Neptune vs HippoRAG.
-            recall = 0.92 if method in ("cypher", "gremlin") else recall * 0.6
+            recall = 0.92 if method in ("cypher", "gremlin") else (recall if gprior is not None else recall * 0.6)
         elif bucket == "exact_lookup":
             # exact identifiers (an LEI, a sanctions/case reference): lexical exact match beats dense,
             # which returns semantically-near but wrong entities. (BM25 vs vectors)
@@ -78,13 +90,18 @@ class HeuristicEstimator:
             recall = 0.88 if method == "vector" else (recall * 0.9 if method == "hybrid" else recall)
         # property-graph traversal (cypher/gremlin) is a bounded pointer-walk in a DB — fast, unlike
         # HippoRAG's KG-build + Personalized PageRank; only `graph` pays that price.
-        is_graph = method == "graph"
+        is_graph = method == "graph"      # HippoRAG-like: KG build + PPR; the local graph.closure method pays no such price
+        # On a question that is not graph-shaped a graph.closure plan gets the same mismatch discount every specialist method gets
+        # (the analytical and temporal branches above already applied it).
+        if gprior is not None and bucket != "multi_hop" and want not in ("graph", "analytical") and bucket != "temporal":
+            recall = recall * 0.6
 
         base_acc = TIER_ACCURACY.get(tier, 0.7)
         accuracy = min(0.99, base_acc * (0.7 + 0.3 * recall) + (0.04 if reranked else 0.0))
 
         # graph retrieval pays for the KG build + Personalized PageRank hop
-        cost = TIER_COST.get(tier, 0.1) + (0.01 if reranked else 0.0) + (0.03 if is_graph else 0.0)
+        cost = (TIER_COST.get(tier, 0.1) + (0.01 if reranked else 0.0) + (0.03 if is_graph else 0.0)
+                + (gprior.cost_usd if gprior is not None else 0.0))
         # Base model latency: measured (profiled) when available, else the tier prior.
         base_lat = TIER_LATENCY.get(tier, 8.0)
         if self.profile is not None:
@@ -92,7 +109,8 @@ class HeuristicEstimator:
             if measured is not None:
                 base_lat = measured
         latency = (base_lat + (2.0 if reranked else 0.0)
-                   + (3.0 if verified else 0.0) + (5.0 if is_graph else 0.0))
+                   + (3.0 if verified else 0.0) + (5.0 if is_graph else 0.0)
+                   + (gprior.latency_seconds if gprior is not None else 0.0))
 
         hallucination = TIER_HALLUCINATION.get(tier, 0.12) * (0.5 if verified else 1.0)
         risk = {"low": 0.1, "medium": 0.3, "high": 0.6}.get(goal.constraints.sensitivity, 0.1)
@@ -112,7 +130,20 @@ class HeuristicEstimator:
         )
         return score_mod.finalize(raw, goal.constraints.weight_overrides)
 
+    def _observe_graph(self, plan: Plan, trace: Trace) -> None:
+        """Fold what a graph.closure execution cost into the keyed observations (nothing happens for any other plan)."""
+        steps = {s.type: s.params for s in plan.chosen.steps}
+        if steps.get("retrieve", {}).get("method") != "graph.closure":
+            return
+        for span in trace.spans:
+            a = span.attrs
+            if span.name == "graph" and a.get("outcome") == "used":
+                key = graph_stats.key_for(a.get("provider"), a.get("query"), a.get("depth"), a.get("edges_in_graph"))
+                self.graph_obs.observe(key, seconds=a.get("elapsed_seconds"), verified=trace.verification_passed,
+                                       exact=a.get("exact"), complete=a.get("complete"), hits=a.get("hits"))
+
     def observe(self, plan: Plan, trace: Trace) -> None:
+        self._observe_graph(plan, trace)
         est = plan.score
         self.stats.observe(
             estimates={

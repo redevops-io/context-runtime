@@ -69,6 +69,36 @@ class CapabilityRegistry:
     def values_for(self, bucket: str, kind: str) -> list[str]:
         return [c.value for c in self.for_intent(bucket, kind)]
 
+    # A capability can be registered yet unusable for THIS request (for example a graph capability whose tenant has no graph).
+    # ``meta["available"]`` is an optional predicate over the goal; ``meta["step_params"]`` an optional function from the goal to
+    # extra parameters for the step that uses the capability. Both fail closed: an error means "not available" / no extras.
+
+    def available(self, value: str, kind: str, goal) -> bool:
+        caps = [c for c in self.list(kind) if c.value == value]
+        for c in caps:
+            check = c.meta.get("available")
+            if check is None:
+                continue
+            try:
+                if not check(goal):
+                    return False
+            except Exception:                                    # noqa: BLE001 - fail closed
+                return False
+        return True
+
+    def step_params(self, value: str, kind: str, goal) -> dict:
+        out: dict = {}
+        for c in self.list(kind):
+            if c.value != value:
+                continue
+            fn = c.meta.get("step_params")
+            if fn is not None:
+                try:
+                    out.update(fn(goal) if callable(fn) else dict(fn))
+                except Exception:                                # noqa: BLE001
+                    pass
+        return out
+
     # ──────────────────────────── defaults ────────────────────────────
 
     @classmethod

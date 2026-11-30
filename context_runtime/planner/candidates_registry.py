@@ -32,6 +32,8 @@ class RegistryCandidateGenerator:
             intent.bucket, rules.BUCKET_DEFAULTS["unknown"]
         )
         methods = self.registry.values_for(intent.bucket, "retrieval") or ["hybrid"]
+        # a registered capability that cannot serve THIS request (no graph for this tenant) is not enumerated
+        methods = [m for m in methods if self.registry.available(m, "retrieval", goal)] or ["hybrid"]
         tiers = self.registry.values_for(intent.bucket, "model_tier") or ["local"]
 
         c = goal.constraints
@@ -41,7 +43,8 @@ class RegistryCandidateGenerator:
         for method in methods:
             for tier in tiers:
                 steps: list[StepSpec] = [
-                    StepSpec("retrieve", {"method": method, "top_k": self.default_top_k}),
+                    StepSpec("retrieve", {"method": method, "top_k": self.default_top_k,
+                                          **self.registry.step_params(method, "retrieval", goal)}),
                 ]
                 if method in ("hybrid", "vector", "code"):
                     steps.append(StepSpec("rerank", {"final_k": self.final_k}))

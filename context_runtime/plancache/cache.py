@@ -18,7 +18,9 @@ from ..types import Goal, Intent, Plan
 # written under an older shape can never collide with a new key (explicit invalidation). ``v2-scope``
 # folds tenant + permissions into ``policy_fingerprint`` — pre-fix ``v1`` entries (sensitivity-only) are
 # thereby unreachable and must be re-planned, which is the intended isolation-fix behaviour.
-KEY_SCHEMA = "v2-scope"
+# ``v3-graph`` adds the identity of the graph a graph-using plan was made against (provider id + snapshot id of the graph
+# scope) to the plan's sources, so a changed graph is a different key. Every older persisted key is unreachable by design.
+KEY_SCHEMA = "v3-graph"
 
 
 @dataclass(frozen=True)
@@ -36,8 +38,13 @@ def _h(s: str) -> str:
     return hashlib.sha256(s.encode()).hexdigest()[:16]
 
 
-def build_key(intent: Intent, goal: Goal) -> PlanCacheKey:
+def build_key(intent: Intent, goal: Goal, graph: str = "") -> PlanCacheKey:
+    """The replay key. ``graph`` is ``"<provider id>:<graph snapshot id>"`` for a plan that reads a graph provider (empty for
+    every other plan, whose key is therefore unchanged apart from the schema tag): the graph is evidence, so a different
+    snapshot of it is a different source and misses."""
     sources = sorted(f"{s.name}:{s.version or '∅'}" for s in goal.sources)
+    if graph:
+        sources.append(f"graph:{graph}")
     c = goal.constraints
     envelope = f"{c.max_cost_usd}|{c.max_latency_seconds}|{c.max_tokens}|{c.require_citations}|{c.require_verification}|{c.sensitivity}"
     # The isolation fingerprint (SPEC §7): a plan is replayed only within the same tenant, under the same
@@ -47,6 +54,8 @@ def build_key(intent: Intent, goal: Goal) -> PlanCacheKey:
     # tenant/permissions default to (∅, empty) so single-tenant callers hash to a stable value.
     if c.require_exact or c.require_complete:      # only when set, so every existing key is unchanged
         envelope += f"|exact={c.require_exact}|complete={c.require_complete}"
+    if c.allow_approximation:                      # only when set, so every other key is unchanged
+        envelope += "|approx=True"
     perms = ",".join(sorted(c.permissions))
     policy_fingerprint = _h(f"{c.tenant or '∅'}|{perms}|{c.sensitivity}")
     return PlanCacheKey(
