@@ -12,9 +12,8 @@ permissions:
   contents: read
 env:
   # The revision of runtime-contracts that carries runtime_contracts.graph (aos.graph/v1), installed in every lane so the graph tests EXECUTE
-  # (CR_REQUIRE_GRAPH_TESTS=1 turns a missing module into an error). INTERIM PIN: the head commit of runtime-contracts PR #48 (the SQLite
-  # provider; contains the contracts of #47). Replace with the release tag once released: docs/graph-strategy.md, "Release plan".
-  RUNTIME_CONTRACTS_REV: "51cd876105131f081964235309d943cac317217e"
+  # (CR_REQUIRE_GRAPH_TESTS=1 turns a missing module into an error). The runtime-contracts release tag that carries runtime_contracts.graph (see docs/graph-strategy.md, "Release plan").
+  RUNTIME_CONTRACTS_REV: "v0.3.18"
   CR_REQUIRE_GRAPH_TESTS: "1"
 jobs:
   pytest:

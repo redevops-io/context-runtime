@@ -32,9 +32,8 @@ litellm = ["litellm>=1.40"]
 context-state = ["runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.13"]
 # Graph providers and the `graph.closure` planner strategy: the aos.graph/v1 contracts (runtime_contracts.graph) and the SQLite
 # provider. OPTIONAL: nothing in the planner, the runtime or the cost model imports them, and the tests that need them skip when
-# they are absent. INTERIM PIN: the contracts are runtime-contracts PR #47 and the SQLite provider PR #48, not yet released; this
-# is the head commit of #48 (which contains #47). Replace it with the release tag that carries `runtime_contracts.graph` once it exists.
-graph = ["runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@51cd876105131f081964235309d943cac317217e"]
+# they are absent. The release tag that carries `runtime_contracts.graph`; the CI pin (RUNTIME_CONTRACTS_REV) is the same value.
+graph = ["runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@v0.3.18"]
 # Single-hop hybrid retrieval (DuckDB vector + BM25 + RRF + rerank).
 rag = ["redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"]
 # Multi-hop graph retrieval (knowledge graph + Personalized PageRank).
