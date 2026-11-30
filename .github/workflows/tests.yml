@@ -10,6 +10,12 @@ concurrency:
   cancel-in-progress: true
 permissions:
   contents: read
+env:
+  # The revision of runtime-contracts that carries runtime_contracts.graph (aos.graph/v1), installed in every lane so the graph tests EXECUTE
+  # (CR_REQUIRE_GRAPH_TESTS=1 turns a missing module into an error). INTERIM PIN: the head commit of runtime-contracts PR #48 (the SQLite
+  # provider; contains the contracts of #47). Replace with the release tag once released: docs/graph-strategy.md, "Release plan".
+  RUNTIME_CONTRACTS_REV: "51cd876105131f081964235309d943cac317217e"
+  CR_REQUIRE_GRAPH_TESTS: "1"
 jobs:
   pytest:
     name: "pytest (ubuntu-latest)"
@@ -26,16 +32,10 @@ jobs:
         # Extras: dev (pytest, ruff), test (pytest, numpy, httpx), control-plane (fastapi/httpx for test_control_plane/test_mcp),
         # duckdb (duckdb + sqlglot for the analytical retriever); numpy+pillow for the multimodal/multivector tests.
         # NOT installed (tests that need them are not run or skip): litellm, graphiti/hipporag,
-        # redevops-rag and runtime-contracts (git extras), boto3, dagster, GPU/OCR/ASR stacks.
+        # redevops-rag (git extra), boto3, dagster, GPU/OCR/ASR stacks. runtime-contracts is installed by the next step, at a pinned revision.
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
-      - name: Install runtime-contracts (graph contracts) at a pinned revision
-        # The graph providers and the graph.closure strategy are tested against runtime_contracts.graph (aos.graph/v1). It is an optional
-        # extra, but the tests that need it are qualification: they must run here, not skip. INTERIM PIN: the head commit of
-        # runtime-contracts PR #48 (the SQLite provider, which contains the contracts of #47). Replace with the release tag that carries
-        # runtime_contracts.graph (see docs/graph-strategy.md, "Release plan") and keep it a pin.
-        env:
-          RUNTIME_CONTRACTS_REV: "51cd876105131f081964235309d943cac317217e"
-        run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${RUNTIME_CONTRACTS_REV}"
+      - name: Install runtime-contracts (graph contracts) at the pinned revision
+        run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -47,9 +47,6 @@ jobs:
       - name: Graph tests execute (no skips)
         # A skipped graph test is not qualification: with CR_REQUIRE_GRAPH_TESTS=1 a missing module is an import error, and this step then
         # fails if any graph test skipped, failed, or if fewer ran than the floor below (a deleted or silently deselected test).
-        env:
-          CR_REQUIRE_GRAPH_TESTS: "1"
-          RUNTIME_CONTRACTS_REV: "51cd876105131f081964235309d943cac317217e"
         run: |
           python -X warn_default_encoding -m pytest tests/test_graph_closure_retriever.py tests/test_graph_duckdb_conformance.py \
             tests/test_graph_duckdb_provider.py tests/test_graph_snapshot_consistency_providers.py tests/test_graph_ci_guard.py \
@@ -63,9 +60,6 @@ jobs:
           # The one deliberate network use: let the DuckDB store INSTALL its fts extension once, so the engine
           # BM25 path is exercised on this OS. Without it the store falls back to in-memory BM25 (also tested).
           CONTEXT_RUNTIME_DUCKDB_INSTALL_FTS: "1"
-          # the graph contracts are installed above at a pinned revision: their tests must run, never skip
-          CR_REQUIRE_GRAPH_TESTS: "1"
-          RUNTIME_CONTRACTS_REV: "51cd876105131f081964235309d943cac317217e"
           # Download and run a small real ONNX embedding model in the vector-parity test (second network use).
           CR_TEST_PARITY_MODEL: "1"
           HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
@@ -100,6 +94,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
+      - name: Install runtime-contracts (graph contracts) at the pinned revision
+        run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -152,6 +148,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
+      - name: Install runtime-contracts (graph contracts) at the pinned revision
+        run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -202,6 +200,8 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
+      - name: Install runtime-contracts (graph contracts) at the pinned revision
+        run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
