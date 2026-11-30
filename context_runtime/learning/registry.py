@@ -86,6 +86,8 @@ LEARNERS: tuple[Learner, ...] = (
             "JSON file at its path", "none", "delete its file", "none"),
     Learner("costmodel/statistics.py:_Accum", "StatisticsStore's accumulator", "statistic that informs a choice",
             "through StatisticsStore", "none", "delete the store's file", "none"),
+    Learner("costmodel/graph_stats.py:GraphCostObservations", "latency and verified/exact/complete rates of local graph providers per (provider, query kind, depth, size)",
+            "cost estimate used in planning", "through CostProfile (JSON where it has a path)", "none", "delete the profile's file", "none"),
     Learner("costmodel/profile.py:CostProfile", "measured stage latency", "cost estimate used in planning",
             "JSON file at its path", "none", "delete its file", "none"),
     Learner("quality.py:QualityLedger", "quality and cost per (context, choice)", "statistic that informs a choice",

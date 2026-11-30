@@ -25,6 +25,9 @@ REPRESENTATION_OF: dict[Retrieval, KnowledgeRepresentation] = {
     # `cypher`/`gremlin` = deterministic traversal against a curated property-graph DB (ownership
     # chains, UBOs, entity links). A deployment binds whichever it has; both coexist under `graph`.
     "graph": "graph", "cypher": "graph", "gremlin": "graph",
+    # `graph.closure` = bounded closure over a LOCAL aos.graph/v1 provider (SQLite/DuckDB edge table). It is a
+    # registered capability, not a rule default: see CAPABILITY_ONLY below.
+    "graph.closure": "graph",
     "community": "community",
     "temporal": "temporal",
     "code": "code",
@@ -44,9 +47,14 @@ def representation_for(method: Retrieval | str) -> KnowledgeRepresentation:
     return REPRESENTATION_OF.get(method, "document")  # type: ignore[arg-type]
 
 
+#: Methods that exist only as registered capabilities: ``methods_for`` never offers them to the rule-based candidate
+#: generator, so they enter a plan only when a deployment registers them (and binds a provider) in the CapabilityRegistry.
+CAPABILITY_ONLY: frozenset[str] = frozenset({"graph.closure"})
+
+
 def methods_for(representation: KnowledgeRepresentation | str) -> tuple[Retrieval, ...]:
-    """The retrieval methods that specialize a given representation."""
-    return tuple(m for m, r in REPRESENTATION_OF.items() if r == representation)
+    """The retrieval methods that specialize a given representation (capability-only methods excluded)."""
+    return tuple(m for m, r in REPRESENTATION_OF.items() if r == representation and m not in CAPABILITY_ONLY)
 
 
 # ─── the classify head: intent → representation (v4's first-class decision) ───

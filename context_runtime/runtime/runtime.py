@@ -20,6 +20,7 @@ from ..optimizer.knapsack import KnapsackOptimizer
 from ..plancache.cache import NullPlanCache, SnapshotPlanCache, build_key
 from ..planner.candidates import RuleCandidateGenerator
 from ..planner import representations
+from ..planner.graph_strategy import GRAPH_CLOSURE, GRAPH_FAMILY_UNBOUND_PRUNED, NOT_CLAIMED, receipt_digest_fields
 from ..planner.intent import RuleIntentAnalyzer
 from ..plugins.base import NoEligiblePlan
 from ..types import Limitation
@@ -45,6 +46,15 @@ from ..verification.verifier import CitationVerifier
 from .config import Config
 
 _TIER_MODELS = ("local", "cheap", "premium")
+
+
+class _GraphDemotion(Exception):
+    """The graph.closure candidate cannot be used for THIS request: the provider failed, no seed of the question is in the graph, or
+    its result is not exact / not complete where the request requires it. Carries the trace record; never swallowed."""
+
+    def __init__(self, record: dict) -> None:
+        self.record = record
+        super().__init__(record.get("reason", "graph demoted"))
 
 
 class ContextRuntime:
@@ -130,16 +140,55 @@ class ContextRuntime:
             cons = Constraints(**cons)
         return Goal(text=str(goal), sources=srcs, constraints=cons)
 
-    def _make_plan(self, goal: Goal):
+    @staticmethod
+    def _method_of(cand: Candidate) -> str:
+        return cand.steps[0].params.get("method", "hybrid") if cand.steps else "hybrid"
+
+    def _servable(self, cands, goal):
+        """Drop candidates whose graph-family method (cypher, gremlin, graph.closure) has nothing bound to it. A router that cannot
+        serve a method fails loudly at execution, so planning it would only turn a possible plan into a failed one. Never prunes to
+        empty (the failure then surfaces, loudly), and leaves every other method alone."""
+        is_bound = getattr(self.retriever, "is_bound", None)
+        if is_bound is None:
+            return cands
+        tenant = goal.constraints.tenant
+        kept = [c for c in cands if self._method_of(c) not in GRAPH_FAMILY_UNBOUND_PRUNED
+                or is_bound(self._method_of(c), tenant)]
+        return kept or cands
+
+    def _make_plan(self, goal: Goal, *, exclude: frozenset = frozenset()):
         intent = self.intent.analyze(goal)
         cands = self.candidates.prune(self.candidates.generate(intent, goal), goal)
+        cands = self._servable(cands, goal)
+        if exclude:
+            considered = sorted({self._method_of(c) for c in cands})
+            cands = [c for c in cands if self._method_of(c) not in exclude]
+            if not cands:
+                raise NoEligiblePlan(f"no plan remains after demoting {', '.join(sorted(exclude))}", considered)
         cands = self._exact_feasible(cands, goal)
         scored: list[tuple[Candidate, PlanScore]] = [(c, self.optimizer.score(c, goal)) for c in cands]
         # pass the intent bucket as the selection context — an online (Gen-4) optimizer keys its
         # contextual bandit on it; the static optimizer ignores it.
         plan = self.optimizer.select(scored, goal, context=intent.bucket)
         plan = replace(plan, intent=intent)   # attach the real intent
+        plan = self._mark_graph(plan, goal)
         return self._mark_representation_fallback(plan, goal), scored, intent
+
+    def _graph_state(self, goal: Goal):
+        state = getattr(self.retriever, "graph_state", None)
+        return state(goal.constraints.tenant) if state is not None else None
+
+    def _mark_graph(self, plan: Plan, goal: Goal) -> Plan:
+        """A plan that reads a graph provider records WHICH graph: provider, snapshot id of the graph scope, named query. The
+        snapshot is what the plan-cache key and replay validation compare; ``semantic_verification`` is always ``not_claimed``."""
+        if not plan.chosen.steps or self._method_of(plan.chosen) != GRAPH_CLOSURE:
+            return plan
+        state = self._graph_state(goal)
+        if state is None:
+            return plan
+        record = {"provider": state["provider"], "snapshot_id": state["snapshot_id"], "query": state.get("query", "closure"),
+                  "edges": state.get("edges"), "semantic_verification": NOT_CLAIMED}
+        return replace(plan, extra={**plan.extra, "graph": record})
 
     def _mark_representation_fallback(self, plan: Plan, goal: Goal) -> Plan:
         """A question that reads as ANALYTICAL (an aggregate, a structured lookup) but is not served by a provider that declares ``exact`` for the method the plan chose is not an error
@@ -166,7 +215,18 @@ class ContextRuntime:
             return frozenset(per_method(method))
         info = getattr(self.retriever, "info", None)
         caps = frozenset(info().capabilities) if info is not None else frozenset()
-        return frozenset({"exact"}) & caps if method in caps else frozenset()
+        return frozenset({"exact", "coverage"}) & caps if method in caps else frozenset()
+
+    @staticmethod
+    def _required_capabilities(method: str, c) -> frozenset:
+        """What a provider must DECLARE for ``method`` to be planned under the request's correctness requirements. ``exact`` (the
+        traversal is exhaustive within its bounds) is one thing; ``complete`` (extraction coverage) is another, and a graph method
+        that cannot report coverage cannot be asked for it. Whether a particular result IS exact / complete is decided when it is
+        executed (see ``_build_context``): a declaration is a promise about the provider, not about the data."""
+        need = {"exact"}
+        if c.require_complete and method == GRAPH_CLOSURE:
+            need.add("coverage")
+        return frozenset(need)
 
     def _exact_feasible(self, cands, goal):
         """Feasibility BEFORE cost: with require_exact / require_complete only plans whose retrieval method is served by a provider that
@@ -175,7 +235,7 @@ class ContextRuntime:
         if not (c.require_exact or c.require_complete):
             return cands
         methods = [x.steps[0].params.get("method", "hybrid") for x in cands]
-        ok = [x for x, m in zip(cands, methods) if "exact" in self._method_capabilities(m)]
+        ok = [x for x, m in zip(cands, methods) if self._required_capabilities(m, c) <= self._method_capabilities(m)]
         if not ok and cands:
             # The generator restricts candidates to the intent's representation. A caller that REQUIRES exactness has said the answer must
             # be computed, so widen to every bound exact method (same plan shape, no rerank of an exact result) before giving up.
@@ -195,18 +255,31 @@ class ContextRuntime:
         g = self._coerce_goal(goal, sources, constraints)
         # the fresh selection runs first (with a policy it raises PolicyDenied when nothing is permitted), then the cache
         plan, _, intent = self._make_plan(g)
-        key = build_key(intent, g)
+        key = build_key(intent, g, graph=self._graph_key(plan))
         cached = self.plan_cache.get(key)
         if cached is not None and self._may_replay(cached, plan, g):
             return replace(cached, cache="hit")
         self.plan_cache.put(key, plan)
         return plan
 
+    @staticmethod
+    def _graph_key(plan: Plan) -> str:
+        g = plan.extra.get("graph")
+        return f"{g['provider']}:{g['snapshot_id']}" if g else ""
+
     def _may_replay(self, cached: Plan, fresh: Plan, goal: Goal) -> bool:
         """Whether a cached plan may be executed NOW. The cache key covers the goal, its sources, constraints, tenant and
         permissions - not what policy decides. Policy can change while a process runs, and two identities can share a key,
         so a replayed plan is asked again: policy must still permit it, and the optimizer must not rank it infeasible when
-        it has a feasible plan to offer. Anything else falls back to the fresh selection, which then replaces it."""
+        it has a feasible plan to offer. Anything else falls back to the fresh selection, which then replaces it.
+
+        A plan that read a graph is replayed only while that graph is the one it was made against: the snapshot id is asked again,
+        not trusted from the key (the graph can change between the key and the replay, and a retention window moves with time)."""
+        recorded = cached.extra.get("graph")
+        if recorded is not None:
+            state = self._graph_state(goal)
+            if state is None or (state["provider"], state["snapshot_id"]) != (recorded["provider"], recorded["snapshot_id"]):
+                return False
         score = self.optimizer.score(cached.chosen, goal)
         policy = getattr(self.optimizer, "policy", None)
         if policy is not None and policy.feasible(cached.chosen, goal, score) is not None:
@@ -216,6 +289,42 @@ class ContextRuntime:
     # ──────────────────────────── context assembly ────────────────────────────
 
     def build_context(self, plan: Plan, goal: Goal | None = None) -> BuiltContext:
+        """Retrieve and assemble. A graph.closure plan that cannot be used - the provider failed, no node of the question is in the
+        graph, or its result is not exact / not complete where the request requires it - is DEMOTED, not trusted: the next-cheapest
+        feasible plan (the same selection with graph.closure excluded) is built instead, and the reason is carried to the trace
+        (``ctx.extra["graph_demotions"]``). If no other plan satisfies the request the context carries a typed ``Limitation``.
+        Nothing falls back silently."""
+        demotions: list[dict] = []
+        while True:
+            try:
+                ctx = self._build_context(plan, goal)
+                break
+            except _GraphDemotion as d:
+                demotions.append(d.record)
+                if goal is None:
+                    ctx = self._graph_limitation(plan, goal, demotions, "no alternative plan can be chosen without a goal")
+                    break
+                try:
+                    plan, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}))
+                except NoEligiblePlan as e:
+                    ctx = self._graph_limitation(plan, goal, demotions, e.reason)
+                    break
+        if demotions:
+            ctx = replace(ctx, extra={**ctx.extra, "graph_demotions": demotions})
+        return ctx
+
+    def _graph_limitation(self, plan: Plan, goal: Goal | None, demotions: list[dict], why: str) -> BuiltContext:
+        """No usable plan is left after demoting graph.closure: a typed limitation that says which graph reason made it so."""
+        last = demotions[-1]
+        reason = last.get("reason", "unusable")
+        incomplete = reason in ("incomplete", "not_exact")
+        text = (f"the graph result cannot satisfy the request ({reason}: {'; '.join(map(str, last.get('gaps') or [])) or last.get('error', '')})"
+                f" and no other plan does: {why}")
+        kind = "incomplete_evidence" if incomplete else "no_eligible_plan"
+        return BuiltContext(plan=plan, graph=graphmod.build(plan.id, plan.chosen), hits=(), limitation=Limitation(kind, text, (GRAPH_CLOSURE,)),
+                            question=goal.text if goal is not None else None, extra={"graph_demotions": list(demotions)})
+
+    def _build_context(self, plan: Plan, goal: Goal | None = None) -> BuiltContext:
         steps = {s.type: s.params for s in plan.chosen.steps}
         method = steps.get("retrieve", {}).get("method", "hybrid")
         top_k = steps.get("retrieve", {}).get("top_k", self.config.top_k)
@@ -224,7 +333,11 @@ class ContextRuntime:
 
         natural = goal is not None and method in getattr(self.retriever, "natural_query_methods", ())
         query = goal.text if natural else (plan.intent.normalized or goal.text if goal else plan.intent.normalized)
-        hits = self.retriever.search(query, k=top_k, method=method)
+        graph_used = None
+        if method == GRAPH_CLOSURE and getattr(self.retriever, "search_with_receipt", None) is not None:
+            hits, graph_used = self._graph_retrieve(plan, goal, query, top_k, method)
+        else:
+            hits = self.retriever.search(query, k=top_k, method=method)
         if "rerank" in steps:
             hits = hits[:final_k]
 
@@ -245,12 +358,54 @@ class ContextRuntime:
             assembled_text=packed.text, token_budget=budget, limitation=limitation,
             question=(goal.text if goal is not None and (self.config.natural_question or goal.constraints.require_exact
                                                           or goal.constraints.require_complete) else None),
+            extra={"graph": graph_used} if graph_used is not None else {},
         )
+
+    def _graph_retrieve(self, plan: Plan, goal: Goal | None, query: str, top_k: int, method: str):
+        """Run the graph strategy and decide, from the RESULT, whether it may be used. ``exact`` (the traversal was exhaustive within
+        its bounds) and ``complete`` (every contributing source reports complete extraction) are checked separately against what the
+        request requires; a provider error, an unresolved question and an unmet requirement each raise ``_GraphDemotion``."""
+        planned = plan.extra.get("graph") or {}
+        base = {"outcome": "demoted", "provider": planned.get("provider"), "snapshot_id": planned.get("snapshot_id"),
+                "query": planned.get("query"), "semantic_verification": NOT_CLAIMED}
+        tenant = goal.constraints.tenant if goal is not None else None
+        try:
+            hits, receipt = self.retriever.search_with_receipt(query, top_k, method, tenant=tenant)
+        except Exception as e:                                       # noqa: BLE001 - demoted with the reason, never swallowed
+            raise _GraphDemotion({**base, "reason": "provider_error", "error": f"{type(e).__name__}: {str(e)[:200]}"}) from e
+        c = goal.constraints if goal is not None else None
+        reason = None
+        if not receipt.get("seeds"):
+            reason = "no_seed"
+        elif c is not None and c.require_complete and not receipt.get("complete"):
+            reason = "incomplete"
+        elif c is not None and (c.require_exact or c.require_complete) and not receipt.get("exact"):
+            reason = "not_exact"
+        if reason is not None:
+            raise _GraphDemotion({**base, **receipt_digest_fields(receipt), "outcome": "demoted", "reason": reason})
+        used = {**receipt_digest_fields(receipt), "outcome": "used", "edges_in_graph": planned.get("edges"),
+                "plan_snapshot_id": planned.get("snapshot_id")}
+        return hits, used
 
     # ──────────────────────────── execution ────────────────────────────
 
+    @staticmethod
+    def _trace_graph(ctx: BuiltContext, tb) -> None:
+        """What the graph strategy did, in the trace: provider id, snapshot id, named query and the parameters DIGEST (never the
+        parameters), exact and complete as separate facts, why a graph plan was demoted, and ``semantic_verification: not_claimed``."""
+        used, demoted = ctx.extra.get("graph"), ctx.extra.get("graph_demotions", ())
+        if used is None and not demoted:
+            return
+        t = traces.now()
+        for d in demoted:
+            tb.span("graph", "retrieve", dict(d), t, t)
+        if used is not None:
+            tb.span("graph", "retrieve", dict(used), t, t)
+        tb.set_extra("graph", {"used": used, "demotions": [dict(d) for d in demoted], "semantic_verification": NOT_CLAIMED})
+
     def execute(self, ctx: BuiltContext, goal: Goal | None = None, *, as_of=None) -> RunResult:
         tb = traces.TraceBuilder(ctx.plan.id, goal.text if goal else ctx.plan.intent.normalized)
+        self._trace_graph(ctx, tb)
         if ctx.limitation is not None:      # typed limitation: no model call, no prose answer
             return RunResult(answer="", plan=ctx.plan, trace=tb.finalize(), limitation=ctx.limitation, freshness=ctx.plan.score.freshness)
 

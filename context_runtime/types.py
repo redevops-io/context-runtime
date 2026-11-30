@@ -164,6 +164,9 @@ Retrieval = Literal[
     # graph DB — `cypher` (Neo4j/openCypher), `gremlin` (Neptune/TinkerPop). Distinct from the
     # LLM-extracted `graph` (HippoRAG/SimGraph) reasoning graph; a deployment binds whichever it has.
     "cypher", "gremlin",
+    # bounded closure over a LOCAL graph provider (the aos.graph/v1 port: an edge table in SQLite or DuckDB).
+    # Named, parameterized, bounded traversals only - it is neither Cypher nor Gremlin and implements neither.
+    "graph.closure",
     # structured-store methods (the `analytical` representation): relational + the NoSQL/search
     # backends a deployment may plug in where SQL is not applicable.
     "sql", "mongo", "elastic", "api", "logs", "file", "code", "temporal",
@@ -408,7 +411,7 @@ class Verdict:
 class Limitation:
     """A typed "cannot answer as required" result (instead of a prose guess). ``kind`` is one of: ``no_eligible_plan`` (no provider can
     satisfy the exactness/completeness requirement), ``empty_exact_result`` (the exact query returned no rows), ``incomplete_evidence``
-    (the exact result was cut at a row cap)."""
+    (the exact result was cut at a row cap, or a graph result was not exact / not complete as required)."""
     kind: str
     reason: str
     detail: tuple[str, ...] = ()
@@ -427,6 +430,9 @@ class BuiltContext:
     # The user's own question, carried to the reasoners ONLY for exactness-constrained requests (or when Config.natural_question is on). Left None
     # otherwise: reasoners then use plan.intent.normalized (the sorted, de-duplicated plan-cache key), exactly as before.
     question: str | None = None
+    # What happened while the context was built that the trace must say (e.g. the graph strategy's receipt, or why a graph
+    # plan was demoted). Empty for every request that does not use the graph strategy.
+    extra: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
