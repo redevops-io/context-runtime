@@ -21,8 +21,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -67,7 +67,7 @@ jobs:
         # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
         # outage never fails the build, and with no token (a fork) nothing is reported
         if: ${{ always() && github.event_name == 'push' }}
-        uses: redevops-io/agentic-os/.github/actions/report-qa@v0.4.12
+        uses: redevops-io/agentic-os/.github/actions/report-qa@d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a  # v0.4.12
         with:
           junit: ${{ runner.temp }}/context-runtime-tests.xml
           project: context-runtime
@@ -85,8 +85,8 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -125,7 +125,7 @@ jobs:
         # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
         # outage never fails the build, and with no token (a fork) nothing is reported
         if: ${{ always() && github.event_name == 'push' }}
-        uses: redevops-io/agentic-os/.github/actions/report-qa@v0.4.12
+        uses: redevops-io/agentic-os/.github/actions/report-qa@d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a  # v0.4.12
         with:
           junit: ${{ runner.temp }}/context-runtime-tests.xml
           project: context-runtime
@@ -139,8 +139,8 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -176,7 +176,7 @@ jobs:
         # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
         # outage never fails the build, and with no token (a fork) nothing is reported
         if: ${{ always() && github.event_name == 'push' }}
-        uses: redevops-io/agentic-os/.github/actions/report-qa@v0.4.12
+        uses: redevops-io/agentic-os/.github/actions/report-qa@d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a  # v0.4.12
         with:
           junit: ${{ runner.temp }}/context-runtime-tests.xml
           project: context-runtime
@@ -191,8 +191,8 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
           cache: pip
@@ -228,7 +228,7 @@ jobs:
         # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
         # outage never fails the build, and with no token (a fork) nothing is reported
         if: ${{ always() && github.event_name == 'push' }}
-        uses: redevops-io/agentic-os/.github/actions/report-qa@v0.4.12
+        uses: redevops-io/agentic-os/.github/actions/report-qa@d458e1fc8a2d8dbe4ec7f71c998b23c9af2e734a  # v0.4.12
         with:
           junit: ${{ runner.temp }}/context-runtime-tests.xml
           project: context-runtime

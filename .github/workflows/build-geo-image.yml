@@ -95,13 +95,16 @@ jobs:
           fi
           { echo "PUBLISH=$publish"; echo "VERSION=$version"; echo "SOURCE_REF=$source"; echo "SOURCE_REF_FULL=$source_full"; } >> "$GITHUB_ENV"
           echo "publish=$publish version=${version:-<none>} source=$source"
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - name: Check out the pinned context-runtime source (a release tag or a commit on main; named build context)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           ref: ${{ env.SOURCE_REF_FULL }}
           path: src
           fetch-depth: 0
+          persist-credentials: false   # public source; nothing pushes, and the job token can write packages
       - name: A commit source must be on main
         run: |
           set -euo pipefail
@@ -122,18 +125,18 @@ jobs:
             b="$(grep -E "^ARG $v=" src/Dockerfile | head -1)"
             [ -n "$a" ] && [ "$a" = "$b" ] || { echo "::error::$v differs from the source tag's Dockerfile ('$a' vs '$b')"; exit 1; }
           done
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
         with:
           python-version: "3.12"
       - name: Static invariants (Dockerfile, workflow)
         # --noconftest: these read files only, and this job installs nothing but pytest. The repo's conftest imports the
         # runtime (and so agent-harness), which made the first tag build after that import fail before building anything.
         run: python3 -m pip install --quiet pytest && python3 -m pytest tests/test_geo_image.py --noconftest -q -p no:cacheprovider
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f  # v3
 
       # 1. Build for CI only (loaded, not pushed), then scan and smoke-test the exact image that would ship.
       - name: Build (CI image, not pushed)
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
           file: deploy/geo-demo/Dockerfile.aks
@@ -177,7 +180,7 @@ jobs:
       # 2. Publish and sign (only when publishing; the plan step validated the version and the ref).
       - name: Log in to GHCR (publish only)
         if: env.PUBLISH == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9  # v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -192,7 +195,7 @@ jobs:
       - name: Build and push (SBOM + SLSA provenance attestations)
         id: push
         if: env.PUBLISH == 'true'
-        uses: docker/build-push-action@v6
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8  # v6
         with:
           context: .
           file: deploy/geo-demo/Dockerfile.aks
@@ -217,7 +220,7 @@ jobs:
           python3 -I deploy/geo-demo/scan_image.py "$REGISTRY/$IMAGE_NAME@$DIGEST"
       - name: Install cosign (publish only)
         if: env.PUBLISH == 'true'
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac  # v3
       - name: Sign the image by digest (keyless)
         if: env.PUBLISH == 'true'
         env:
@@ -225,7 +228,7 @@ jobs:
         run: cosign sign --yes "$REGISTRY/$IMAGE_NAME@$DIGEST"
       - name: Generate the SPDX SBOM from the pushed digest
         if: env.PUBLISH == 'true'
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610  # v0
         with:
           image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.push.outputs.digest }}
           format: spdx-json
