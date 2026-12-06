@@ -91,7 +91,7 @@ def test_S1_the_later_signed_change_wins_and_a_retroactive_answer_says_so():
     assert any("set retroactively" in b.detail and "2023-03-01" in b.detail for b in early.basis)
     known = fact_of(docs, "monthly fee", "2022-04-01", known_on="2022-04-01")         # the documents as they stood then
     assert (known.status.value, known.value.raw) == ("in_force", "USD 13,600")
-    assert not any(b.detail for b in fact_of(docs, "monthly fee", "2023-06-01").basis)
+    assert not any("set retroactively" in b.detail for b in fact_of(docs, "monthly fee", "2023-06-01").basis)
 
 
 def test_S2_a_title_only_amendment_counts_only_in_the_base_folder():

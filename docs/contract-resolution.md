@@ -76,7 +76,8 @@ Nothing that may change a slot is ignored.
 A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part: a document longer than
 the extractor's bound, a work budget exceeded, a sentence with change wording no rule reads, or a value an amending
 instrument states without change wording. In an instrument other than the base, every sentence that states a typed value or
-uses structural wording (inserted, renumbered, moved, superseded, ceases to apply) and that no rule reads counts too, with one
+uses structural wording (inserted, added, a new Section, renumbered, "Section 3 becomes …", moved, superseded, ceases to apply)
+and that no rule reads counts too, with one
 exception: a value sentence whose subject the extractor can name ("The professional services Day Rate is USD 1,200") is kept
 as a statement of that subject, and counts only when the subject is, or names, a slot of the family. In a restatement every
 such value sentence counts (a table row or an unnumbered sentence restating a figure). This holds whatever the partial instrument's effective date, because an unread
@@ -140,6 +141,17 @@ reader scope takes about 10 s and happens only when the scope changes.
   them against the workload's own answers; `--oracle gold.py` runs the workload's forward simulation over the verified items.
 
 ## Known limits
+
+**Differently worded amendments (disclosed limit; owner decision 2026-12-06, "disclose now, P5 must close").** An amending
+document that states a new value for a term in other words and without change wording ("The recurring monthly charge is USD
+15,000.", "Customer shall pay Supplier USD 15,000 each month.") is not recognised as changing that term, so the earlier value
+can be shown in force. A value sentence whose subject names a slot of the family, also in the plural ("The Monthly Fees are
+…"), makes the family `incomplete`; a broader rule withholds most correct answers (measured on the ER-01 development
+families: 162 correct to 35). Every `in_force` or `deleted` fact of a family that has any instrument besides its base therefore
+carries the disclosed limit, in its `gaps` and in the detail of its first basis: "disclosed limit: an amending document of this
+contract that words this term differently (a synonym or paraphrase, with no change wording) may not be recognised"
+(`context.UNRECOGNISED_WORDING`; runtime-contracts has no uncertainty kind for an in-force fact, so it is text). A consumer must
+show it with the value. Model-assisted extraction (P5) is gated on closing it.
 
 The resolver can only resolve what the extractor verified. Changes the extractor does not read stay invisible unless their
 sentence has change wording (then the instrument is partial and its family `incomplete`); see the extractor's known limits.

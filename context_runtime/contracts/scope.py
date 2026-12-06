@@ -147,6 +147,7 @@ class FamilyData:
     partial: List[str] = field(default_factory=list)          # in-scope reasons a member was read in part
     membership: Dict[str, str] = field(default_factory=dict)  # instrument -> its membership evidence item ref
     spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
+    amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
 
 
 @dataclass
@@ -395,7 +396,7 @@ class _Builder:
             base = L.facts[fam].instrument
             fref = X.family_ref(self.inst_ref(fam), [T.norm(p) for p in base.parties], base.executed)
             members = L.members(fam)
-            F = FamilyData(fam, fref, fam, members)
+            F = FamilyData(fam, fref, fam, members, amended=any(q != fam for q in members))
             S.families[fam] = F
             for q in members:
                 r, d = self.qual[q]

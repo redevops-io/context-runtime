@@ -1052,7 +1052,9 @@ def extract_document(doc: Document) -> DocumentFacts:
 #: Words that change a document's structure or end its terms: an instrument that uses them and is not read by a rule cannot be
 #: told to leave the family's facts alone (a renumbering moves every later clause reference).
 _STRUCTURAL = re.compile(r"\b(?:insert(?:ed|s)?|renumber\w*|re-?numbered|moved\s+to|added\s+as|ceases?\s+to\s+(?:apply|have\s+effect)|"
-                         r"shall\s+cease|supersed\w+|substitut\w+|in\s+(?:its|their)\s+entirety|terminat\w+\s+and\s+replac\w+)\b", re.I)
+                         r"shall\s+cease|supersed\w+|substitut\w+|in\s+(?:its|their)\s+entirety|terminat\w+\s+and\s+replac\w+|"
+                         r"(?:is|are)\s+(?:hereby\s+)?(?:added|inserted|included)|new\s+(?:Section|Clause|Article|Paragraph|Schedule)s?\b|"
+                         r"(?:Section|Clause|Article|Paragraph)\s+\d+(?:\.\d+)*\s+becomes)\b", re.I)
 
 
 _SUBJECT_START = re.compile(r"^(?:(?:A|An|The)\s+)?(?P<np>[A-Za-z][\w'’\-]*(?:\s+[A-Za-z][\w'’\-]*){0,6}?)"
@@ -1073,6 +1075,7 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
             sp = getattr(x, name, None)
             if isinstance(sp, Span):
                 spans.append((sp.start, sp.end))
+    read = list(spans)                    # what a rule read; an identity span (a title, a named base) excuses values only
     for sp in (inst.title_span, inst.executed_span, inst.parties_span, *(b.span for b in inst.base_refs)):
         if sp is not None:
             spans.append((sp.start, sp.end))
@@ -1082,10 +1085,12 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
         if len(u.text) > T.MAX_UNIT_CHARS:
             continue
         for s, e, sent in T.sentences(u.text, u.start):
-            if len(sent) > T.MAX_SENTENCE_CHARS or any(a < e and s < b for a, b in spans) or _is_identity_sentence(sent):
+            if len(sent) > T.MAX_SENTENCE_CHARS or any(a < e and s < b for a, b in read) or _is_identity_sentence(sent):
                 continue
             if _STRUCTURAL.search(sent):
                 out.append(LocalUnresolved(_span(doc, sha, s, e), "unread_structure"))
+                continue
+            if any(a < e and s < b for a, b in spans):
                 continue
             vals = T.value_matches(sent)
             if not vals:

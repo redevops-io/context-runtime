@@ -67,6 +67,11 @@ from .resolve import (
 )
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 
+#: The disclosed limit (owner decision 2026-12-06, "disclose now, P5 must close") carried by every in-force fact of a family with
+#: at least one instrument besides its base: a document that words the term differently is not recognised as changing it.
+UNRECOGNISED_WORDING = ("disclosed limit: an amending document of this contract that words this term differently (a synonym or "
+                        "paraphrase, with no change wording) may not be recognised")
+
 #: Resolutions the contract refused and that were withheld instead (should stay zero; tests assert it).
 DIAGNOSTICS: Counter = Counter()
 
@@ -282,7 +287,11 @@ class _SlotResolver:
                 rc = sub.controlling[0]
                 add(self._ev(rc.ref, EvidenceRole.REFERENCE, FactStatus.NOT_STATED, effective_from=eff(rc)))
             retro = sorted({(e.signed, S.items[e.ref].path) for e in out.retroactive})
-            note = ("; ".join(f"set retroactively by {p} signed {d}, after {self.as_of}" for d, p in retro))[:480]
+            notes = [f"set retroactively by {p} signed {d}, after {self.as_of}" for d, p in retro]
+            if F.amended:
+                notes.append(UNRECOGNISED_WORDING)
+                gaps.append(UNRECOGNISED_WORDING)
+            note = "; ".join(notes)[:480]
             for i, (kind, ref) in enumerate(out.basis):
                 basis.append(ResolutionBasis(BasisKind(kind), ref, note if i == 0 else ""))
         elif out.status == INCOMPLETE:
