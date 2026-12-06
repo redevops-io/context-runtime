@@ -68,9 +68,17 @@ from .resolve import (
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 
 #: The disclosed limit (owner decision 2026-12-06, "disclose now, P5 must close") carried by every in-force fact of a family with
-#: at least one instrument besides its base: a document that words the term differently is not recognised as changing it.
+#: at least one instrument besides its base that was not read with model assistance (P5): a document that words the term
+#: differently is not recognised as changing it. A family whose every amending member was read with model assistance does not
+#: carry it: each value sentence no rule read was mapped to a slot (that slot is then unresolved), cleared as a decoy, or left
+#: the slots it could change incomplete.
 UNRECOGNISED_WORDING = ("disclosed limit: an amending document of this contract that words this term differently (a synonym or "
                         "paraphrase, with no change wording) may not be recognised")
+
+#: Carried by the in-force facts of a family with a member the model-assisted reading (P5) could not read: that member was read
+#: by the rules only.
+PROPOSALS_UNAVAILABLE = ("model-assisted reading was unavailable for a document of this contract: it was read by the rules only, "
+                         "so a differently worded change in it may not be recognised")
 
 #: Resolutions the contract refused and that were withheld instead (should stay zero; tests assert it).
 DIAGNOSTICS: Counter = Counter()
@@ -187,7 +195,7 @@ class _SlotResolver:
         S = self.S
         sd = S.slots[sid]
         F = S.families[sid[0]]
-        if S.unavailable_registrations or S.unavailable or F.partial:
+        if S.unavailable_registrations or S.unavailable or F.partial or sd.partial:
             out = Outcome(INCOMPLETE, context=list(sd.events), reason="partial_coverage")
         else:
             def ref(key: str, d: int) -> Outcome:
@@ -215,7 +223,10 @@ class _SlotResolver:
     def _completeness(self, sid: Tuple[str, str]) -> Completeness:
         """The coverage of every instrument of the family, plus an ``unknown`` record for each registration of the reader
         scope whose facts are not available."""
-        cov = list(self.S.families[sid[0]].coverage)
+        sd = self.S.slots[sid]
+        cov = [CoverageRecord(c.source_id, c.source_version, c.relation_type, CoverageStatus.PARTIAL)
+               if (c.source_id, c.source_version) in sd.partial_records else c
+               for c in self.S.families[sid[0]].coverage]
         for reg in self.S.unavailable_registrations:
             cov.append(CoverageRecord(reg, "unindexed", COVERAGE_RELATION, CoverageStatus.UNKNOWN))
         return Completeness(tuple(cov), True)
@@ -288,9 +299,11 @@ class _SlotResolver:
                 add(self._ev(rc.ref, EvidenceRole.REFERENCE, FactStatus.NOT_STATED, effective_from=eff(rc)))
             retro = sorted({(e.signed, S.items[e.ref].path) for e in out.retroactive})
             notes = [f"set retroactively by {p} signed {d}, after {self.as_of}" for d, p in retro]
-            if F.amended:
+            if F.amended and not F.p5:
                 notes.append(UNRECOGNISED_WORDING)
                 gaps.append(UNRECOGNISED_WORDING)
+            if F.p5_unavailable:
+                gaps.append(PROPOSALS_UNAVAILABLE)
             note = "; ".join(notes)[:480]
             for i, (kind, ref) in enumerate(out.basis):
                 basis.append(ResolutionBasis(BasisKind(kind), ref, note if i == 0 else ""))
@@ -301,7 +314,7 @@ class _SlotResolver:
                 add(self._ev(d.ref, EvidenceRole.CONTEXT, FactStatus.INCOMPLETE))
             basis.append(ResolutionBasis(BasisKind.PARTIAL_COVERAGE))
             uncertainty.append(Uncertainty.PARTIAL_COVERAGE)
-            gaps += F.partial[:10] + S.unavailable[:10]
+            gaps += F.partial[:10] + sd.partial[:10] + S.unavailable[:10]
         else:
             for c in out.candidates:
                 add(self._ev(c.ref, EvidenceRole.CANDIDATE, st))

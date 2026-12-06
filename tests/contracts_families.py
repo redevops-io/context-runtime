@@ -449,6 +449,64 @@ def events_of(fam: Family):
 
 
 # ------------------------------------------------------------------------------------------------ documents
+#: Sets worded without change wording, by synonym or paraphrase (phase P5; the R2-B1 review cases and more). Each states the
+#: obligation's new value; none is read by a rule.
+PARAPHRASES = {
+    "fee": ["The recurring monthly charge is {v}.", "Fees payable each month shall be {v}.",
+            "The monthly service charge payable by the Customer is {v}.", "Customer shall pay Supplier {v} each month.",
+            "The Customer will pay {v} each month for the Services.", "The Monthly Fees are {v}.",
+            "The Fee is {v} each month.", "From the date of this Amendment the Customer pays {v} a month.",
+            "\"Service Charge\" means the monthly amount of {v}."],
+    "late": ["Each overdue invoice attracts a charge of {v}.", "The charge for an invoice paid late shall be {v}.",
+             "Customer shall pay {v} for every invoice it pays late."],
+    "cap": ["The aggregate liability of each party shall not exceed {v}.", "Neither party is liable for more than {v} in total.",
+            "Each party's total exposure is limited to {v}."],
+    "pay": ["Undisputed invoices are payable within {v} of receipt.", "Customer has {v} from receipt to pay each undisputed invoice."],
+    "warranty": ["The Services are warranted for {v} after delivery.", "Supplier's warranty on the Services lasts {v} from delivery."],
+    "notice": ["Either party may end this agreement for convenience on {v} written notice.",
+               "Termination for convenience requires {v} written notice."],
+    "cure": ["A breach may be remedied within {v} of notice of it."],
+}
+#: Sentences that state a figure of something else (the ER-01 DEV distractors and more): they change no obligation.
+DECOYS = ["A one-off Onboarding Fee of USD {n} applies to each new Statement of Work and is invoiced separately.",
+          "The professional services Day Rate is USD {n} and is quoted per person, not per month.",
+          "Service credits are calculated on the invoiced amount for the affected month and never exceed {p}% of it.",
+          "Interest on security deposits, if any, is credited to Customer at {p}% per year.",
+          "Disputes about a Statement of Work are first referred to the project leads, who meet within {d} business days.",
+          "The Customer's procurement office may escalate the quarterly usage report at least {d} days before the quarter ends.",
+          "Travel expenses above USD {n} per trip need the Customer's prior written approval."]
+
+
+def render_reworded(fam: Family, seed: int, *, paraphrase: float = 0.5, decoys: int = 2) -> Tuple[Dict[str, str], List[Tuple[str, str]]]:
+    """The family's documents with some amendment sets worded without change wording (a synonym or paraphrase) and decoy
+    sentences added to amendments. Returns the documents and the (document, obligation) pairs that were reworded. The family's
+    truth (``solver_view``) is unchanged: a reworded set is the same set."""
+    rng = random.Random(seed * 7919 + 17)
+    docs = render(fam)
+    reworded: List[Tuple[str, str]] = []
+    for inst in fam.insts[1:]:
+        if inst.kind != "amendment" or not inst.present:
+            continue
+        path = f"{inst.doc_id}_Amendment_No_{inst.k}.txt"
+        text = docs.get(path)
+        if text is None:
+            continue
+        for n, o in enumerate(inst.ops, 1):
+            if o.op != "set" or o.obligation_id not in PARAPHRASES or rng.random() >= paraphrase:
+                continue
+            old = f"{n}. " + _sentence(fam, o)
+            new = f"{n}. " + rng.choice(PARAPHRASES[o.obligation_id]).format(v=o.value)
+            if old in text:
+                text = text.replace(old, new)
+                reworded.append((path, o.obligation_id))
+        paras = text.split("\n\n")
+        for _ in range(decoys):
+            d = rng.choice(DECOYS).format(n=rng.randrange(5, 60) * 100, p=rng.choice(["0.5", "1.0", "8", "10"]), d=rng.choice([7, 14, 21]))
+            paras.insert(rng.randrange(2, len(paras)), d)
+        docs[path] = "\n\n".join(paras)
+    return docs, reworded
+
+
 def render(fam: Family) -> Dict[str, str]:
     """The family's documents (path -> text) in forms the rules-first extractor reads."""
     a, b = fam.parties

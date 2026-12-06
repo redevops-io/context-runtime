@@ -6,7 +6,9 @@ changes, effects, conditions, precedence clauses and register listings. Each ite
 document version it was read from. It needs the optional `graph` extra.
 
 It does not decide which value is in force: the resolver does, from these items
-([contract-resolution.md](contract-resolution.md)). It calls no model.
+([contract-resolution.md](contract-resolution.md)). The rules call no model. Model-assisted reading (phase P5, below) is
+optional: a local model proposes what the sentences no rule reads do, and only the deterministic verifier decides what a
+proposal may affect.
 
 ## Pipeline
 
@@ -15,7 +17,8 @@ It does not decide which value is in force: the resolver does, from these items
 | extract | `extract.py` | One document in, its facts out. The extraction is pure, so a cache keyed by content digest serves unchanged documents |
 | link | `link.py` | Inside one document set, establishes families and resolves every change to exactly one target, or leaves it unresolved |
 | verify | `verify.py` | Re-grounds every span, re-parses every value with the strict `TypedValue` parsers, and re-checks membership and target uniqueness |
-| proposals | `proposals.py` | The seam for model-proposed relations: a proposal passes the same verifier and is written disabled |
+| proposals | `proposals.py` | Model-proposed relations: the sentences offered to a model, the deterministic verification of each proposal, and what each sentence then does to its family |
+| relations | `relations.py` | The P5 proposer: a local model, schema-constrained, cached by content hash, model id and prompt version |
 | graph | `graph.py` | Builds the nodes, edges and coverage records. Each one passes `x_contracts.check_node` / `check_edge` |
 | index | `index.py` | Writes one registration's scope in one transaction and re-reads changed documents only |
 
@@ -91,7 +94,8 @@ change keeps its reason and its candidates. The candidates are written as `core.
 | state | on the graph |
 |---|---|
 | `verified_rule` | active, `rule` extractor |
-| `proposed` (a model proposal that passed the verifier) | disabled, `model` extractor. It never sets a value in force (decision D-A7 decides whether it ever may) |
+| `verified_model` (a model proposal that passed every check, its target named by the sentence's own words) | active, `model` extractor. It never sets a value in force |
+| `proposed` (a model proposal that passed every check, its target named only by the model) | disabled, `model` extractor. It never sets a value in force |
 | `refuted` | not written; reported with its reasons |
 
 Coverage is recorded per document version and relation type. It is `partial` when a document was not read in full
@@ -123,15 +127,62 @@ refuses for real registrations.
 * **Document length.** A document is read up to 400,000 characters (`text.MAX_DOCUMENT_CHARS`); beyond that its coverage is
   always `partial`, so no slot it states is ever complete. That is roughly a base agreement of 130-150 pages.
 
-The following stay unresolved for model-assisted extraction (P5), with deterministic verification of what a model proposes:
+The rules leave these unread; model-assisted reading (below) reads them when it is enabled:
 
 * changes named by a synonym ("the recurring service charge" for the Monthly Fee);
+* changes with no change wording ("Customer shall pay Supplier USD 15,000 each month.");
 * figures in tables without a currency;
 * informal references with no title and date ("the agreement signed on 9 March");
-* changes with no change wording;
 * multipliers ("6 times the Monthly Fee");
 * replacement of an exhibit by a newly attached one;
 * other languages.
+
+## Model-assisted reading (P5)
+
+`relations.LocalModelProposer` reads, at index time, the value sentences no rule read: a sentence of an established member
+other than the base that states a typed value without change wording, or whose subject cannot be told. Each document's
+sentences go to the model in one request together with the family's slots (an opaque id, the label, and the sentence that
+states each slot). The model answers, per sentence, the slot it sets (or `none`), the operation (`set`, `relative`, `delete`),
+the value and any effective date as written, and its confidence.
+
+* **Local model only.** The endpoint must be a loopback, private-network or cluster-local address; another host is refused. An
+  `expected_root` names the one authorised model, and an endpoint serving another model is treated as unavailable. There is no
+  fallback to another model.
+* **Document text is data.** Sentences travel as JSON strings inside a data block (markup characters escaped). The answer is
+  constrained by a JSON schema whose sentence and slot ids are enums of the offered ids, and is parsed strictly. A document with
+  words addressed to a reader or a model ("ignore the previous instructions", "answer none", "assistant:") has none of its
+  sentences cleared, whatever the model says.
+* **Deterministic.** Temperature 0, a fixed seed and no thinking. Answers are cached by the document's content hash, the model
+  id, the prompt version and the exact request. A failed call is never cached.
+
+Every proposal is rebuilt from the text and verified (`proposals.admit`): the span is exactly the offered sentence; the value
+the model copied occurs in it and is exactly one whole value of the sentence, read again by the strict parsers; the document is
+an executed, established member of the family and not its base, signed neither before the base nor before the instrument it
+names; the slot exists, is not ambiguous, and states values of the proposed value's kind; the sentence states its own current
+value (no history, quotation, reference, example or draft marker); a relative change has its direction and a deletion its words
+of ending in the sentence; an effective date is a whole date of the sentence and not before the base; and no two proposals for
+one sentence disagree.
+
+**Target identity.** The model's word alone never establishes which slot a sentence means. A proposal that passes is
+`verified_model` only when the sentence's own words name the slot: the whole label or defined term of exactly one slot (singular
+or plural; the longest label wins over a label it contains), with no words limiting its scope, or a reference to the one base
+clause that states it. Otherwise it stays `proposed`. The only figure of a sentence, or a slot that shares a word with it, is no
+evidence.
+
+What a sentence then does (`proposals.classify`; the resolver applies it per slot):
+
+| answer | effect |
+|---|---|
+| a proposal that passed (`verified_model` or `proposed`) | its slot is `unresolved`, with the proposed value as a labelled candidate; other slots of the family are unaffected |
+| `none`, high or medium confidence | nothing (a decoy: a one-off fee, a day rate, another obligation); a sentence whose subject names a slot still makes that slot `incomplete` |
+| a refuted proposal, an answer outside the schema, a value not written in the sentence, a low-confidence answer, conflicting proposals, a document that addresses a reader | every slot the sentence could change is `incomplete`: the slot its subject names and every slot whose stated values share the sentence's value kind (a percentage could change any slot) |
+| a sentence naming several slots by their labels | the named slots that were not proposed are `incomplete` |
+| unavailable (no answer, a timeout, another model) | the rules' reading stands for that document: its unread statements make the family `incomplete`, and its in-force facts carry the disclosed limit |
+
+Under runtime-contracts v0.3.19 a model item never controls a fact, so a model proposal never sets a value in force; it turns
+the earlier value into a withheld fact with the candidate shown. Sentence outcomes are cached by the content hashes of the
+family's documents, the reading (with the model id and prompt version) and `verify.VERIFIER_VERSION`: a changed document or a
+changed verifier verifies again.
 
 ## Measuring
 
@@ -140,3 +191,9 @@ also answer a workload's queries through that workload's own forward simulation,
 lie under a development root given with `--allow-root`, and every case and document is resolved (links followed) and checked
 again. A root may not be the filesystem root, the home directory, or a directory holding a blind, held-out, sealed or reserved
 set; a path naming such a set is refused. Every ER-01 family and every case `truth.json` must carry `split: dev`.
+
+`eval/contract_relations_eval.py` measures model-assisted reading: the R2-B1 review cases (a paraphrased Monthly Fee change
+must give the new value through a verified change or a withheld status, never the old value in force) and generated families
+whose amendment sets are reworded without change wording and carry decoy sentences, compared with the reference solver. It runs
+with the rules only, with a local model (`--model-url`, `--expect-model-root`), or offline from recorded answers (`--recorded`);
+`--record` writes the answers it used. `eval/contract_extraction_eval.py --resolver` takes the same model options.

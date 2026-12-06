@@ -7,7 +7,8 @@ precedence clauses and register listings), each grounded in a verbatim evidence 
 * :func:`extract_document` (``extract``): one document, rules only, pure and cacheable by content digest.
 * :func:`link` (``link``): families and targets inside one document set; unique explicit evidence only, else unresolved.
 * :func:`verify_linked` (``verify``): re-grounding, strict value parsing, membership and unique-target checks.
-* :mod:`.proposals`: the seam for model-proposed relations; they pass the same verifier and never become active.
+* :mod:`.proposals`: model-proposed relations (phase P5) and their deterministic verification; only the verifier activates one,
+  and none ever sets a value in force. :mod:`.relations`: the local-model proposer.
 * :func:`build` / :class:`ContractGraph` (``graph``): the pipeline and the graph items; :class:`ContractIndexer` (``index``):
   writing one registration's scope in one transaction, re-reading changed documents only.
 
@@ -20,7 +21,7 @@ The resolver (phase P2c) reads these facts back per reader scope and decides whi
 * :func:`resolve_context` (``context``): the runtime-contracts ``ResolvedContext`` every consumer renders from, touching only the
   slots a question names or its passages show; :class:`ReaderScopeResolver` binds each answer to one snapshot.
 
-Nothing here calls a model. Needs the optional ``graph`` extra (runtime-contracts with ``runtime_contracts.graph``).
+The rules call no model; the optional P5 proposer calls only a local model endpoint. Needs the optional ``graph`` extra (runtime-contracts with ``runtime_contracts.graph``).
 """
 from __future__ import annotations
 
@@ -38,15 +39,17 @@ from .graph import ContractGraph, FactsCache, build
 from .index import ContractIndexer, IndexReport
 from .link import LinkPolicy, Linked, link
 from .model import Document, DocumentFacts, Span
-from .proposals import ProposalOutcome, ProposedRelation, RelationProposer, admit
+from .proposals import (Candidate, OutcomeCache, ProposalOutcome, ProposedRelation, Reading, RelationProposer, SentenceOutcome,
+                        SentenceProposer, admit, classify)
 from .resolve import Doubt, Event, Outcome, Rule, resolve_events
 from .scope import RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
-from .verify import PROPOSED, REFUTED, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
+from .verify import PROPOSED, REFUTED, VERIFIED_MODEL, VERIFIED_RULE, VERIFIER_VERSION, VerifiedAssertion, VerifiedChange, verify_linked
 
 __all__ = [
-    "CHANGE_FORMS", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "Doubt", "Event", "FactsCache", "IndexReport",
-    "LinkPolicy", "Linked", "Outcome", "PROPOSED", "PassageRef", "ProposalOutcome", "ProposedRelation", "REFUTED", "ReaderScopeResolver",
-    "RegistrationFacts", "RelationProposer", "Rule", "ScopeError", "ScopeSnapshot", "SnapshotChanged", "Span", "VERIFIED_RULE",
-    "VerifiedAssertion", "VerifiedChange", "admit", "build", "extract_document", "link", "link_scope", "resolve_context",
+    "CHANGE_FORMS", "Candidate", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "Doubt", "Event", "FactsCache", "IndexReport",
+    "LinkPolicy", "Linked", "Outcome", "OutcomeCache", "PROPOSED", "PassageRef", "ProposalOutcome", "ProposedRelation", "REFUTED", "ReaderScopeResolver", "Reading",
+    "RegistrationFacts", "RelationProposer", "Rule", "ScopeError", "ScopeSnapshot", "SentenceOutcome", "SentenceProposer", "SnapshotChanged", "Span",
+    "VERIFIED_MODEL", "VERIFIED_RULE", "VERIFIER_VERSION",
+    "VerifiedAssertion", "VerifiedChange", "admit", "build", "classify", "extract_document", "link", "link_scope", "resolve_context",
     "resolve_events", "verify_linked",
 ]

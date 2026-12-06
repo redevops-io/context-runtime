@@ -42,6 +42,7 @@ from runtime_contracts.graph.typed_value import (Comparison, TypedValue, TypedVa
 from context_runtime.contracts import Document, LinkPolicy, build  # noqa: E402
 
 POLICY = LinkPolicy()
+PROPOSER = None                  # P5: a LocalModelProposer when --model-url is given
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -398,7 +399,12 @@ def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
     g = build("eval", docs, policy=POLICY)
     scope = ScopeRef("eval", ScopeKind.SESSION_DOCUMENT, "eval")
     reader = X.ReaderScope((scope,))
-    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY, proposer=PROPOSER)
+    for so in snap.sentence_outcomes:
+        sc.c["p5_sentences"] += 1
+        sc.c[f"p5_{so.verdict}"] += 1
+        for o in so.verified:
+            sc.c[f"p5_{o.state}"] += 1
     base_path = next(iter(sorted(p for p, m in g.linked.memberships.items() if m.family == p and g.linked.facts[p].instrument.kind == "base")), None)
     base = next((k for k in snap.families if snap.instruments[k][1] == base_path), None)
     full = next(v for v in fam["variants"] if v["variant_id"] == "full")
@@ -421,6 +427,11 @@ def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
         gs = want["gold"] or {}
         if got is None:
             sc.c["withheld"] += 1
+            if sd is not None and gs.get("value"):
+                cands = [e.value for e in f.evidence if e.value is not None and e.verification.value == "proposed"
+                         and e.extractor.kind.value == "model"]
+                if cands and any(same_value(v, gold_value(gs["value"])) for v in cands):
+                    sc.c["withheld_model_candidate_correct"] += 1
             continue
         if gs.get("status") == "DELETED":
             sc.c["correct" if got == "deleted" else "wrong"] += 1
@@ -442,7 +453,7 @@ def resolver_gate_case(case: dict, folder: pathlib.Path, sc: Score, notes: List[
     g = build("gate", [Document(f.name, f.read_text(encoding="utf-8")) for f in files], policy=POLICY)
     scope = ScopeRef("gate", ScopeKind.SESSION_DOCUMENT, "gate")
     reader = X.ReaderScope((scope,))
-    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY, proposer=PROPOSER)
     m = re.search(r"\bAs of (\d{4}-\d{2}-\d{2})", case.get("question", ""))
     as_of = m.group(1) if m else "2026-06-30"
     ctx = resolve_context(case.get("question", ""), reader, as_of, snap)
@@ -587,9 +598,17 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--resolver", action="store_true",
                     help="answer the ER-01 queries and the gate packs' legal cases with resolve_context and score them")
     ap.add_argument("--allow-root", type=pathlib.Path, action="append", default=[], help="a development data root")
+    ap.add_argument("--model-url", help="P5: a local OpenAI-compatible endpoint (…/v1) for model-assisted reading")
+    ap.add_argument("--model-name", default="", help="P5: the served model name")
+    ap.add_argument("--expect-model-root", default="", help="P5: the only model identity allowed to answer")
+    ap.add_argument("--proposal-cache", type=pathlib.Path, help="P5: a directory caching the model's answers")
     a = ap.parse_args(argv)
-    global POLICY
+    global POLICY, PROPOSER
     POLICY = LinkPolicy(parties=a.parties, mutual=a.mutual, title_only=a.title_only)
+    if a.model_url:
+        from context_runtime.contracts.relations import HttpTransport, LocalModelProposer, ProposalCache
+        PROPOSER = LocalModelProposer(HttpTransport(a.model_url), a.model_name, cache=ProposalCache(str(a.proposal_cache) if a.proposal_cache else None),
+                                      expected_root=a.expect_model_root)
     roots = [_gate_root(r) for r in [*a.allow_root, *(pathlib.Path(x) for x in
                                                      os.environ.get("CONTRACT_EVAL_DEV_ROOTS", "").split(os.pathsep) if x)]]
     ROOTS[:] = roots
@@ -663,6 +682,15 @@ def main(argv: Optional[List[str]] = None) -> int:
                                      "abstain_ok": sc.c["abstain_ok"], "abstain_violations": sc.c["abstain_violation"],
                                      "forbidden_linked": sc.c["forbidden_linked"],
                                      **({"notes": notes} if a.show else {})}
+    if PROPOSER is not None:
+        calls = [c for c in PROPOSER.calls if not c.cached and not c.error]
+        secs = sorted(c.seconds for c in calls)
+        out["p5_model"] = {"model": PROPOSER.model_root, "prompt": PROPOSER.extractor.version, "calls": len(calls),
+                           "cached": sum(c.cached for c in PROPOSER.calls), "errors": sum(bool(c.error) for c in PROPOSER.calls),
+                           "sentences": sum(c.sentences for c in PROPOSER.calls),
+                           "seconds_total": round(sum(secs), 2),
+                           "seconds_median": round(secs[len(secs) // 2], 3) if secs else None,
+                           "seconds_p95": round(secs[int(len(secs) * 0.95)], 3) if secs else None}
     print(json.dumps(out, indent=1))
     return 0
 

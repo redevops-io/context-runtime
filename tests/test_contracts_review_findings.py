@@ -201,7 +201,9 @@ def test_s3_a_proposal_from_an_amender_signed_before_the_base_is_refuted():
     assert [o.state for o in g.proposals] == ["refuted"] and "predating" in g.proposals[0].reasons
 
 
-def test_proposals_never_write_an_active_model_edge_or_node():
+def test_only_the_verifier_activates_a_model_edge_or_node():
+    # P5: a model proposal that passes every check and whose target the sentence names is written ACTIVE (model extractor);
+    # a failing one is never written
     a2 = amendment("Amendment No. 2", "June 1, 2022", "The Monthly Fee is amended to read USD 16,000.")
     s, v = a2.index("The Monthly Fee"), a2.index("USD 16,000")
     e = a2.index(".", v) + 1
@@ -210,10 +212,11 @@ def test_proposals_never_write_an_active_model_edge_or_node():
     rule = ProposedRelation("a2.txt", "change", s, e, a2[s:e], "Monthly Fee", Extractor(ExtractorKind.RULE, "x", "1"), "set", v, v + 10)
     in_amendment = ProposedRelation("a2.txt", "assertion", s, e, a2[s:e], "Monthly Fee", M, "set", v, v + 10)
     g = g_of(("msa.txt", BASE), ("a2.txt", a2), proposer=_Proposer([*good, bad_quote, rule, in_amendment]))
-    assert [o.state for o in g.proposals] == ["proposed", "refuted", "refuted", "refuted"]
+    assert [o.state for o in g.proposals] == ["verified_model", "refuted", "refuted", "refuted"]
     nodes, edges, _ = g.items(SCOPE.ref, recorded_at=AT)
-    assert not [x for x in edges if x.provenance.extractor.kind is ExtractorKind.MODEL and x.status is ItemStatus.ACTIVE]
-    assert all(n.status is ItemStatus.DISABLED for n in nodes if "#pc" in n.ref or "#pa" in n.ref)
+    model = [x for x in edges if x.provenance.extractor.kind is ExtractorKind.MODEL]
+    assert model and all(x.status is ItemStatus.ACTIVE for x in model)
+    assert all(x.provenance.evidence_span.matches(a2[s:e]) for x in model)        # the good proposal only, at its own span
 
 
 def test_n3_a_proposal_alone_creates_no_active_node():
@@ -225,7 +228,8 @@ def test_n3_a_proposal_alone_creates_no_active_node():
     before = {n.ref for n in g.items(SCOPE.ref, recorded_at=AT)[0]}
     p = ProposedRelation("a2.txt", "change", s, e, a2[s:e], "Late Fee", M, "delete")
     g2 = g_of(("msa.txt", base), ("a2.txt", a2), proposer=_Proposer([p]))
-    assert [o.state for o in g2.proposals] == ["proposed"]
+    # P5: a deletion the sentence's own words do not state is refuted, and a refuted proposal is never written
+    assert [o.state for o in g2.proposals] == ["refuted"] and "deletion_not_in_the_sentence" in g2.proposals[0].reasons
     for n in g2.items(SCOPE.ref, recorded_at=AT)[0]:
         if n.ref not in before:
             assert n.status is ItemStatus.DISABLED, n.ref

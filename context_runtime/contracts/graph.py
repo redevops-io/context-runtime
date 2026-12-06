@@ -5,8 +5,10 @@ verify every item, admit proposals, and return a :class:`ContractGraph`. :meth:`
 and coverage records; every node and edge passes ``x_contracts.check_node`` / ``check_edge`` before it is returned, and every
 edge carries graph ``Provenance`` whose evidence span is the verbatim text it was read from.
 
-States on the graph: a ``verified_rule`` item is written ACTIVE with a ``rule`` extractor; a ``proposed`` item DISABLED with the
-proposer's ``model`` extractor; a refuted item is not written. Ambiguous targets and memberships are written as ``core.unknown``
+States on the graph: a ``verified_rule`` item is written ACTIVE with a ``rule`` extractor; a ``verified_model`` change (a model
+proposal that passed every check, its target named by the sentence's own words) ACTIVE with the proposer's ``model`` extractor;
+a ``proposed`` item (the model's word alone names its target) DISABLED with that extractor; a refuted item is not written. A
+model item never sets a value in force (the resolver makes its slot ``unresolved``). Ambiguous targets and memberships are written as ``core.unknown``
 edges to every candidate, which a closure never follows. Coverage is recorded per document version and relation type:
 ``partial`` when the document was not read in full.
 """
@@ -27,7 +29,7 @@ from .extract import extract_document
 from .link import LinkPolicy, Linked, link, slot_of_assertion
 from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import ProposalOutcome, RelationProposer, admit
-from .verify import PROPOSED, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
+from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
 RULE_EXTRACTOR = Extractor(ExtractorKind.RULE, RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION)
 #: Relation types whose coverage a document version records.
@@ -228,7 +230,7 @@ class _Builder:
     def _assertions(self) -> None:
         items = [(a, RULE_EXTRACTOR, ItemStatus.ACTIVE, "1") for a in self.g.verified_assertions()]
         items += [(o.assertion, o.proposal.proposer, ItemStatus.DISABLED, o.proposal.confidence)
-                  for o in self.g.proposals if o.state == PROPOSED and o.assertion is not None]
+                  for o in self.g.proposals if o.state in (PROPOSED, VERIFIED_MODEL) and o.assertion is not None]
         counts: Dict[str, int] = {}
         for a, ex, st, conf in items:
             asr = a.assertion
@@ -247,8 +249,11 @@ class _Builder:
             self._change(v, RULE_EXTRACTOR, ItemStatus.ACTIVE, "1")
             done.add((v.path, v.index))
         for o in self.g.proposals:
-            if o.state == PROPOSED and o.change is not None:
-                self._change(o.change, o.proposal.proposer, ItemStatus.DISABLED, o.proposal.confidence)
+            if o.state in (PROPOSED, VERIFIED_MODEL) and o.change is not None:
+                # only the deterministic verifier activates a model item: verified_model (its target named by the sentence's own
+                # words) is ACTIVE with the model extractor; proposed (the model's word alone) stays DISABLED
+                st = ItemStatus.ACTIVE if o.state == VERIFIED_MODEL else ItemStatus.DISABLED
+                self._change(o.change, o.proposal.proposer, st, o.proposal.confidence)
         for u in L.unresolved:    # a target that is ambiguous, or that failed a check: core.unknown to every candidate that exists
             if not u.candidates:
                 continue

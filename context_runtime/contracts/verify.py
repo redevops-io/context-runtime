@@ -1,6 +1,7 @@
 """The deterministic verifier: an extracted or proposed item becomes *verified* only if every check below passes on the
 document text itself. The same checks run on rule items and on model-proposed items (:mod:`.proposals`); only the state a
-passing item gets differs (``verified_rule`` for the rule extractor, ``proposed`` for a model, decision D-A7).
+passing item gets differs (``verified_rule`` for the rule extractor; ``verified_model`` or ``proposed`` for a model, see
+:mod:`.proposals`; decision D-A7).
 
 Checks (all must pass; the first failures are kept as reasons):
 
@@ -28,8 +29,13 @@ from .link import Linked, slot_of_assertion
 from .model import Assertion, Change, Document, Span
 
 VERIFIED_RULE = "verified_rule"
+#: A model proposal that passed every check, including deterministic evidence of its target (:mod:`.proposals`).
+VERIFIED_MODEL = "verified_model"
+#: A model proposal that passed every check except that only the model's word names its target: kept as a proposal.
 PROPOSED = "proposed"
 REFUTED = "refuted"
+#: The version of the verification rules. Cached relationship outcomes are keyed by it, so a change of the rules re-verifies.
+VERIFIER_VERSION = "2"
 
 
 @dataclass(frozen=True)

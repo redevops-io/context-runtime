@@ -3,7 +3,7 @@
 `context_runtime.contracts` resolves contract facts: for each slot (a defined term or captioned fact of one contract family) it
 decides which value is in force as of a date, from the verified statements and changes the extractor wrote
 ([contract-facts-extraction.md](contract-facts-extraction.md)). Its output is the runtime-contracts v0.3.19 `ResolvedContext`,
-the one contract every answer-producing consumer renders from. It calls no model.
+the one contract every answer-producing consumer renders from. It calls no model; model-assisted reading happens when a reader scope is linked, never per question.
 
 ## Pipeline
 
@@ -69,11 +69,16 @@ Nothing that may change a slot is ignored.
   across every folder the reader may read. One that names another date or other parties is another contract and has no effect.
 * A change whose new value is of another kind than every original statement of its slot (a duration for a money slot) cannot
   be a change of that slot: the slot is `unresolved`.
-* A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`); it never sets a value.
+* A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`), with the proposed value as a
+  labelled candidate; it never sets a value. With model-assisted reading (P5,
+  [contract-facts-extraction.md](contract-facts-extraction.md#model-assisted-reading-p5)) a value sentence no rule read makes
+  only the slots it could change `incomplete`, instead of the whole family.
 
 ## Coverage
 
-A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part: a document longer than
+A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part, or, with model-assisted
+reading, when a value sentence of an amending member that could change that slot was neither proposed for a slot nor cleared as
+a decoy (its completeness then records that member as partial for this slot only). Read in part means: a document longer than
 the extractor's bound, a work budget exceeded, a sentence with change wording no rule reads, or a value an amending
 instrument states without change wording. In an instrument other than the base, every sentence that states a typed value or
 uses structural wording (inserted, added, a new Section, renumbered, "Section 3 becomes …", moved, superseded, ceases to apply)
@@ -142,16 +147,19 @@ reader scope takes about 10 s and happens only when the scope changes.
 
 ## Known limits
 
-**Differently worded amendments (disclosed limit; owner decision 2026-12-06, "disclose now, P5 must close").** An amending
-document that states a new value for a term in other words and without change wording ("The recurring monthly charge is USD
-15,000.", "Customer shall pay Supplier USD 15,000 each month.") is not recognised as changing that term, so the earlier value
-can be shown in force. A value sentence whose subject names a slot of the family, also in the plural ("The Monthly Fees are
-…"), makes the family `incomplete`; a broader rule withholds most correct answers (measured on the ER-01 development
-families: 162 correct to 35). Every `in_force` or `deleted` fact of a family that has any instrument besides its base therefore
-carries the disclosed limit, in its `gaps` and in the detail of its first basis: "disclosed limit: an amending document of this
-contract that words this term differently (a synonym or paraphrase, with no change wording) may not be recognised"
-(`context.UNRECOGNISED_WORDING`; runtime-contracts has no uncertainty kind for an in-force fact, so it is text). A consumer must
-show it with the value. Model-assisted extraction (P5) is gated on closing it.
+**Differently worded amendments (owner decision 2026-12-06, "disclose now, P5 must close").** Without model-assisted reading, an
+amending document that states a new value for a term in other words and without change wording ("The recurring monthly charge is
+USD 15,000.", "Customer shall pay Supplier USD 15,000 each month.") is not recognised as changing that term, so the earlier value
+can be shown in force. A value sentence whose subject names a slot of the family, also in the plural ("The Monthly Fees are …"),
+makes the family `incomplete`. Every `in_force` or `deleted` fact of a family with an instrument besides its base that was not
+read with model assistance therefore carries the disclosed limit, in its `gaps` and in the detail of its first basis:
+"disclosed limit: an amending document of this contract that words this term differently (a synonym or paraphrase, with no
+change wording) may not be recognised" (`context.UNRECOGNISED_WORDING`). A consumer must show it with the value.
+
+With model-assisted reading every such sentence is offered to the local model, and the family's facts no longer carry the limit:
+a paraphrased change makes its slot `unresolved` with the new value as a candidate; a sentence the model cannot read safely makes
+the slots it could change `incomplete`. When the model is unavailable for a document, that document is read by the rules only
+and the facts carry the limit and `context.PROPOSALS_UNAVAILABLE`.
 
 The resolver can only resolve what the extractor verified. Changes the extractor does not read stay invisible unless their
 sentence has change wording (then the instrument is partial and its family `incomplete`); see the extractor's known limits.
