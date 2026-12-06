@@ -31,6 +31,10 @@ from .model import Document
 from .proposals import RelationProposer
 
 
+#: Registration ids ending in this suffix are reserved: the indexer stages a replacement there (and refuses such an id).
+STAGING_SUFFIX = "~contract-index-staging"
+
+
 @dataclass(frozen=True)
 class IndexReport:
     snapshot_id: str
@@ -47,6 +51,8 @@ class ContractIndexer:
     """Builds and writes one registration's contract facts. Not thread-safe; one indexer per registration."""
 
     def __init__(self, registration_id: str, *, proposer: Optional[RelationProposer] = None) -> None:
+        if registration_id.endswith(STAGING_SUFFIX):
+            raise ValueError(f"registration ids ending in {STAGING_SUFFIX!r} are reserved for index staging")
         self.registration_id = registration_id
         self.cache = FactsCache()
         self.proposer = proposer
@@ -98,7 +104,7 @@ class ContractIndexer:
 
     def _staged_replace(self, provider: GraphProvider, scope: GraphScope, g: ContractGraph, recorded_at: str,
                         nodes, edges, coverage):
-        staging = GraphScope(scope.tenant, scope.kind, registration_id=f"{scope.registration_id}~staging")
+        staging = GraphScope(scope.tenant, scope.kind, registration_id=f"{scope.registration_id}{STAGING_SUFFIX}")
         provider.drop(staging)
         try:
             self._write(provider, staging, *g.items(staging.ref, recorded_at=recorded_at))

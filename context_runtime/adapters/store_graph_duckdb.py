@@ -789,7 +789,7 @@ class DuckDBGraphProvider:
         with self._writing(scope) as (h, conn):
             conn.begin()
             try:
-                for table in ("edges", "nodes", "coverage", "tombstones"):
+                for table in ("edges", "nodes", "coverage"):   # tombstones (deletion records of expire) are kept
                     conn.execute(f"DELETE FROM {table}")     # constant table names, no input
                 if _has_values(conn):
                     conn.execute("DELETE FROM node_values")

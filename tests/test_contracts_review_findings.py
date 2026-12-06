@@ -282,10 +282,21 @@ def test_s1_fuzzed_hostile_documents_stay_within_a_time_bound():
         assert time.perf_counter() - t < 2.0
 
 
-def test_s1_a_document_over_its_time_budget_is_partial(monkeypatch):
-    monkeypatch.setattr(EX, "MAX_DOCUMENT_SECONDS", 0.0)
-    f = extract_document(Document("msa.txt", BASE))
-    assert any("time budget" in r for r in f.partial_reasons)
+def test_s1_a_document_over_its_work_budget_is_partial_deterministically(monkeypatch):
+    monkeypatch.setattr(EX, "MAX_DOCUMENT_WORK", 3)
+    f1 = extract_document(Document("msa.txt", BASE))
+    f2 = extract_document(Document("msa.txt", BASE))
+    assert any("work budget" in r for r in f1.partial_reasons) and f1 == f2 and f1.cacheable
+
+
+def test_s1_the_watchdog_marks_partial_and_is_never_cached(monkeypatch):
+    from context_runtime.contracts import FactsCache
+    monkeypatch.setattr(EX, "WATCHDOG_SECONDS", -1.0)
+    cache = FactsCache()
+    f = cache.facts([Document("msa.txt", BASE)])[0]
+    assert any("watchdog" in r for r in f.partial_reasons) and not f.cacheable
+    cache.facts([Document("msa.txt", BASE)])
+    assert cache.extracted == ["msa.txt"]                    # read again: a watchdog result is never kept
 
 
 # ------------------------------------------------------------------------------------------------ S2
@@ -390,10 +401,11 @@ def test_s6_the_eval_refuses_held_out_files_blind_paths_and_unlisted_roots(tmp_p
     (blind / "docs").mkdir(parents=True)
     (blind / "truth.json").write_text('{"amendment_edges": []}', encoding="utf-8")
     r = _run("--cases", str(blind.parent), "--allow-root", str(tmp_path / "dev"))
-    assert r.returncode != 0 and "blind" in r.stderr
+    assert r.returncode != 0 and "blind" in r.stderr                # a root that contains a blind set is refused too
+    (tmp_path / "dev2").mkdir()
     other = tmp_path / "elsewhere" / "c1"
     (other / "docs").mkdir(parents=True)
     (other / "truth.json").write_text('{"split": "blind", "amendment_edges": []}', encoding="utf-8")
-    assert "not under an allowed" in _run("--cases", str(other.parent), "--allow-root", str(tmp_path / "dev")).stderr
+    assert "not under an allowed" in _run("--cases", str(other.parent), "--allow-root", str(tmp_path / "dev2")).stderr
     assert "refusing" in _run("--cases", str(other.parent), "--allow-root", str(tmp_path / "elsewhere")).stderr
     assert "--allow-root" in _run("--cases", str(other.parent)).stderr

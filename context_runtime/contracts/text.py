@@ -240,7 +240,7 @@ SIGNAL = re.compile(
     r"|\bin\s+(?:place|lieu|substitution)\s+(?:of|for)\b|\bno\s+longer\s+appl\w+|\bfrom\s+now\s+on\b|\bgoing\s+forward\b"
     r"|\bnow\s+(?:reads?|stands?)\b|\bshall\s+now\b|\b(?:is|are)\s+now\b|\bnotwithstanding\b|\bdespite\s+any\b|\badjustment\b"
     r"|\b(?:takes?\s+(?:priority|precedence)|prevails?)\b|\bceases?\s+to\s+apply\b|\bredefined\b|\bno\s+longer\s+applies\b"
-    r"|\b(?:becomes|shall\s+become|will\s+become)\b", re.I)
+    r"|\b(?:becomes|shall\s+become|will\s+become)\b|^\s*with\s+effect\s+from\b", re.I)
 
 
 def change_signals(sentence: str) -> List[str]:

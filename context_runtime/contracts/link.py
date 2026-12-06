@@ -123,6 +123,7 @@ class Linked:
     unresolved: List[UnresolvedChange] = field(default_factory=list)
     conditions: List[ConditionLink] = field(default_factory=list)
     unresolved_conditions: List[Tuple[str, int, str]] = field(default_factory=list)
+    unread_statements: List[Tuple[str, int, str]] = field(default_factory=list)   # (path, statement index, slot key)
     precedences: List[PrecedenceLink] = field(default_factory=list)
     registers: List[RegisterLink] = field(default_factory=list)
 
@@ -412,8 +413,9 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             doc, why, cands = named, "", ()
             if named == p:
                 doc, why = None, "no_candidate"
-            elif _restated_before(L, named, inst.executed):
-                doc, why, cands = None, "ambiguous", (f"instrument:{named}",)
+        if doc is not None and _restated_before(L, doc, inst.executed):
+            # whichever form names it, an instrument restated before the amender was signed may have moved its clauses
+            doc, why, cands = None, "ambiguous", (f"instrument:{doc}",)
         if doc is not None:
             target_doc = doc
             tgt, why, cands = _target_of_provision(L, fam, doc, t.clause, t.caption)
@@ -453,6 +455,11 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
         if not any(compare(c.old, v) is Comparison.EQUAL for v in stated):
             L.unresolved.append(UnresolvedChange(p, idx, "old_value_mismatch", (tgt,)))
             return
+    if c.form == "relative_to" and c.delta is not None:
+        stated = _value_of_target(L, fam, tgt)
+        if not any(_applies(x, c.delta, c.value) for x in stated):
+            L.unresolved.append(UnresolvedChange(p, idx, "inconsistent_figures", (tgt,)))
+            return
     ref = ""
     if c.op == "setref":
         if c.ref is None:
@@ -464,6 +471,21 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             return
         ref = r
     L.resolved.append(ResolvedChange(p, idx, tgt, ref))
+
+
+def _applies(base: TypedValue, pct: TypedValue, result: Optional[TypedValue]) -> bool:
+    """``base`` changed by ``pct`` percent is exactly ``result`` (same kind, currency or unit)."""
+    from decimal import Decimal
+    if result is None or base.kind is not result.kind or pct.kind.value != "percent":
+        return False
+    factor = (Decimal(100) + Decimal(pct.amount)) / Decimal(100)
+    if base.kind.value == "money":
+        return base.currency == result.currency and Decimal(base.amount_minor) * factor == Decimal(result.amount_minor)
+    if base.kind.value in ("duration", "percent"):
+        return getattr(base, "unit", None) == getattr(result, "unit", None) and Decimal(base.amount) * factor == Decimal(result.amount)
+    if base.kind.value == "count":
+        return Decimal(base.n) * factor == Decimal(result.n)
+    return False
 
 
 def _restated_before(L: Linked, path: str, when: str) -> bool:
@@ -503,6 +525,16 @@ def _conditions(L: Linked) -> None:
             L.conditions.append(ConditionLink(p, ci, notices[0], sats[0]))
 
 
+def _statements(L: Linked) -> None:
+    """A value an amending instrument of the family states with no change wording, for a slot of the family: it may be a
+    change that no rule reads, so it is recorded as unread and the instrument's coverage is partial."""
+    for p in sorted(L.memberships):
+        fam = L.memberships[p].family
+        for i, s in enumerate(L.facts[p].statements):
+            if s.key in L.slots.get(fam, {}):
+                L.unread_statements.append((p, i, s.key))
+
+
 def _precedence(L: Linked) -> None:
     for p in sorted(L.memberships):
         fam = L.memberships[p].family
@@ -531,6 +563,7 @@ def link(facts: Sequence[DocumentFacts], policy: Optional[LinkPolicy] = None) ->
     _slots(L)
     _changes(L)
     _conditions(L)
+    _statements(L)
     _precedence(L)
     _registers(L)
     return L

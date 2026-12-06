@@ -39,8 +39,11 @@ model.
   `Section 3.2 (Payment Period).`, `"Cure Period" means ...`, `- Seats: ...`).
 * **Assertions** come only from the base and from an instrument that says it restates it. A provision states a slot's value
   when it has exactly one typed value and the slot is named by its caption, its defined term or, in the base, the subject of
-  its sentence; a restatement may state an existing slot, never create one. A sentence that is history ("previously", "was"),
-  a quotation, a remark about another contract, a reference or an example states nothing.
+  its sentence; a restatement may state an existing slot, never create one. A sentence that is history ("previously", "prior
+  to", "historic", "initial" or "original" when not part of the slot's own name), a quotation, a remark about another
+  contract ("under the Cedar Corp agreement"), a reference or an example states nothing. In an amending instrument a numbered
+  "The Monthly Fee is USD 15,000." is read as a change; any other plain statement of a family slot's value is kept as unread
+  and makes the instrument's coverage `partial`.
 * **Changes**: the forms in `extract.CHANGE_FORMS`. They cover:
   * set by name, by clause number or by defined term;
   * replace an old figure with a new one;
@@ -54,14 +57,19 @@ model.
   A change that waits for something ("subject to", "if", "unless", "upon", "provided that", "until", "when") is read with its
   condition recorded verbatim (a `x-contracts.condition` node, `core.condition_of` the change), so it can never be read as
   unconditional. A change limited to part of what it changes ("in respect of", "for the period of", "except", "no longer
-  applies to <a subset>", "for orders placed by ...") is `partial_scope` and unresolved. A value may only be followed by
+  applies to/at <a subset>", "excluding", "apart from", "as regards", "with the exception of", "for orders placed by ...") is
+  `partial_scope` and unresolved. Deletions get the same anchored tail: after "is deleted", "is removed" or "no longer
+  applies" only "in its entirety", a "[Reserved]" marker, "from the Agreement" or an effective date may follow. "Increased by
+  5% to USD 14,280" is a set of the stated figure, kept only when the percentage applied to a value the slot states gives it
+  exactly; otherwise it is unresolved (`inconsistent_figures`). A value may only be followed by
   nothing, the place of the provision, "respectively", an effective date or a condition; any other text after it leaves the
   change unread. Every sentence with change wording that yields no change is kept (`unparsed`, `partial_scope`, ...) and makes
   its document's coverage `partial`.
 * **Clause numbers** resolve in the instrument the amender's own words name (its title and date): "Clause 3.1" in an
-  amendment of the Amended and Restated Agreement is that agreement's clause 3.1. If the named instrument is not registered the
-  change is unresolved, never moved to another instrument; if it was restated before the amender was signed, the number is
-  ambiguous. An amender signed before the instrument it names, or before the family's base, changes nothing, whatever form
+  amendment of the Amended and Restated Agreement is that agreement's clause 3.1. A clause reference that names an instrument
+  ("of the Master Services Agreement", "of the Agreement", "§ 3.1 of ...") resolves in that instrument when it is registered
+  and in the family, else it is unresolved, never moved to another instrument. Whichever form names it, an instrument
+  restated before the amender was signed makes the number ambiguous. An amender signed before the instrument it names, or before the family's base, changes nothing, whatever form
   names its target.
 * **Effects**: on signature, on a date, a number of days after signature or after a named notice, the later of several, until
   a date, and retroactive. **Conditions** are the notices an effect waits for. A notice that is in the family and names the
@@ -92,11 +100,17 @@ with new refs, so its old items disappear. A deleted document's items, relations
 scope. Each of these changes the scope's `snapshot_id`; an index run over unchanged documents keeps it. Links across
 registrations belong to the reader-scope linker (P2c).
 
-The replacement is atomic on the Context Runtime DuckDB provider (`replace_scope`: one transaction). On the plain port (the
+Reading is bounded deterministically: a work budget (rule attempts per document) marks coverage `partial` when exceeded, so
+the same text always gives the same facts. A wall-clock watchdog only guards against a stall; when it fires the coverage is
+`partial` and the result is never cached.
+
+The replacement is atomic on the Context Runtime DuckDB provider (`replace_scope`: one transaction; deletion tombstones are
+kept). On the plain port (the
 runtime-contracts SQLite and in-memory providers) the new content is first committed to a staging scope, which catches every
 validation and storage failure before the live scope is touched; a later failure writes the previous content back. A process
 killed between that drop and that commit leaves the scope empty: incomplete, never stale. A port-level replace would close
-that window and needs a runtime-contracts release.
+that window and needs a runtime-contracts release. The staging scope uses a reserved registration-id suffix that the indexer
+refuses for real registrations.
 
 ## Known limits
 
@@ -114,5 +128,6 @@ The following stay unresolved for model-assisted extraction (P5), with determini
 
 `eval/contract_extraction_eval.py` scores verified links against labelled development sets given on the command line. It can
 also answer a workload's queries through that workload's own forward simulation, using only verified items. Every input must
-lie under a development root given with `--allow-root`; a path naming a blind, held-out, sealed or reserved set and any
-`split` marker other than `dev` are refused.
+lie under a development root given with `--allow-root`, and every case and document is resolved (links followed) and checked
+again. A root may not be the filesystem root, the home directory, or a directory holding a blind, held-out, sealed or reserved
+set; a path naming such a set is refused. Every ER-01 family and every case `truth.json` must carry `split: dev`.

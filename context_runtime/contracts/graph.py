@@ -49,10 +49,13 @@ class FactsCache:
         for d in docs:
             k = (d.path, d.sha256)
             live.add(k)
-            if k not in self._d:
-                self._d[k] = extract_document(d)
+            f = self._d.get(k)
+            if f is None:
+                f = extract_document(d)
                 self.extracted.append(d.path)
-            out.append(self._d[k])
+                if f.cacheable:                # a result cut by the wall-clock watchdog is never kept
+                    self._d[k] = f
+            out.append(f)
         for k in [k for k in self._d if k not in live]:      # a removed or replaced version is forgotten
             del self._d[k]
         return out
@@ -359,7 +362,8 @@ class _Builder:
             f = self.g.linked.facts.get(path)
             if f is None:
                 continue
-            status = CoverageStatus.PARTIAL if f.partial_reasons else CoverageStatus.COMPLETE
+            unread = any(u[0] == path for u in self.g.linked.unread_statements)
+            status = CoverageStatus.PARTIAL if (f.partial_reasons or unread) else CoverageStatus.COMPLETE
             for rel in COVERED_RELATIONS:
                 out.append(CoverageRecord(self.g.registration_id, f.sha256, rel, status))
         return out

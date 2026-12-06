@@ -153,6 +153,8 @@ def check_change(docs: Dict[str, Document], L: Linked, v: VerifiedChange) -> Lis
         why.append("value_does_not_parse_from_its_span")
     if c.old is not None and not value_holds(docs, c.old, c.old_span, c.span):
         why.append("old_value_does_not_parse_from_its_span")
+    if c.delta is not None and not value_holds(docs, c.delta, c.delta_span, c.span):
+        why.append("delta_does_not_parse_from_its_span")
     for cond in c.conditions:
         if not regrounds(docs, cond) or not _inside(cond, c.span):
             why.append("condition_does_not_reground")

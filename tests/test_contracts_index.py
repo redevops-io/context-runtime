@@ -133,7 +133,8 @@ def test_a_document_not_read_in_full_records_partial_coverage(provider):
     cov = ix.last.items(SCOPE.ref, recorded_at=AT)[2]
     huge = Document("huge.txt", docs[-1].text).sha256
     assert {c.status for c in cov if c.source_version == huge} == {CoverageStatus.PARTIAL}
-    complete = {f.sha256 for f in ix.last.linked.facts.values() if not f.partial_reasons}
+    unread = {u[0] for u in ix.last.linked.unread_statements}
+    complete = {f.sha256 for p, f in ix.last.linked.facts.items() if not f.partial_reasons and p not in unread}
     assert complete and {c.status for c in cov if c.source_version in complete} == {CoverageStatus.COMPLETE}
 
 

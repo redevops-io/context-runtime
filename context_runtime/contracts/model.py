@@ -154,6 +154,8 @@ class Change:
     old_span: Optional[Span] = None
     ref: Optional[Target] = None          # setref: the slot whose value it takes
     conditions: Tuple[Span, ...] = ()     # the conditions it waits for ("subject to ...", "if ...", "unless ..."), verbatim
+    delta: Optional[TypedValue] = None    # "increased by 5% to USD 14,280": the percentage the stated figure must agree with
+    delta_span: Optional[Span] = None
 
 
 @dataclass(frozen=True)
@@ -209,3 +211,5 @@ class DocumentFacts:
     register_entries: Tuple[RegisterEntry, ...] = ()
     unresolved: Tuple[LocalUnresolved, ...] = ()
     partial_reasons: Tuple[str, ...] = field(default=())   # non-empty: the document was not read in full
+    cacheable: bool = True                                 # False when a wall-clock watchdog stopped the reading
+    statements: Tuple["Assertion", ...] = ()               # values an amending instrument states without change wording

@@ -26,9 +26,12 @@ from .model import (Assertion, BaseRef, Change, Condition, Document, DocumentFac
                     LocalUnresolved, Precedence, Provision, RegisterEntry, Satisfaction, Span, Target, Term)
 
 MAX_FACTS_PER_DOCUMENT = 2_000
-#: Wall-clock budget for one document. Exceeding it stops the reading and marks the document's coverage partial; ordinary
-#: documents take milliseconds, so it only fires on pathological input.
-MAX_DOCUMENT_SECONDS = 5.0
+#: Deterministic work budget for one document: the number of rule attempts (one per form tried on one sentence, plus one per
+#: unit). Exceeding it stops the reading and marks the coverage partial; the same text always gives the same facts.
+MAX_DOCUMENT_WORK = 250_000
+#: A wall-clock watchdog that only guards against a crash-like stall. When it fires the coverage is partial and the result
+#: is marked not cacheable (``DocumentFacts.cacheable``), so it never stands for the text. Ordinary documents take milliseconds.
+WATCHDOG_SECONDS = 120.0
 
 #: The change forms this extractor reads (documentation and tests; the order is the order they are tried).
 CHANGE_FORMS = (
@@ -278,22 +281,29 @@ _SKIP_NP = re.compile(r"^(?:rebate|day\s+rate|fee\s+for|period\s+of|sum|total|am
 #: Sentences that do not state the instrument's own current value: history, quotations of or remarks about other contracts,
 #: references, comparisons and examples. They never become assertions.
 _NON_ASSERTING = re.compile(
-    r"\b(?:previously|formerly|originally|was|were|had\s+been|used\s+to|before\s+this|prior\s+to\s+this|until\s+now|"
+    r"\b(?:previously|formerly|originally|original|initial(?:ly)?|historic(?:al|ally)?|earlier|old|superseded|existing|"
+    r"at\s+signing|was|were|had\s+been|used\s+to|before\s+(?:this|the)\b|prior\s+to|until\s+now|"
     r"for\s+(?:reference|comparison|information|illustration)(?:\s+only)?|by\s+way\s+of\s+(?:example|illustration)|for\s+example|e\.g\.|"
     r"example|illustrat\w*|notes?\s+that|reads?\s*:|(?:contract|agreement|arrangement)\s+with|under\s+(?:its|their|a|an|another)\s+"
-    r"(?:contract|agreement)|proposed|draft|quoted?)\b", re.I)
+    r"(?:contract|agreement)|under\s+the\s+(?:[A-Z][\w&.\-]*\s+){1,4}(?:agreement|contract)|proposed|draft|quoted?)\b", re.I)
 #: Instruments whose own statements are facts of the family: the base and an instrument that says it restates it.
 ASSERTING_KINDS = ("base", "restatement")
 
 
-def _asserting(sentence: str, defined: str = "") -> bool:
-    """The sentence states its instrument's own current value: no history, reference, example or quotation marker."""
+def _asserting(sentence: str, defined: str = "", key: str = "") -> bool:
+    """The sentence states its instrument's own current value: no history, reference, example or quotation marker. Words that
+    are part of the slot's own name ("Initial Term") are not markers."""
     s = sentence.replace(f'"{defined}"', "").replace(f"“{defined}”", "") if defined else sentence
+    for w in (key or "").split():
+        s = re.sub(rf"\b{re.escape(w)}\b", " ", s, flags=re.I)
     return not _NON_ASSERTING.search(s) and not re.search(r"[\"“”]", s)
 
 
 def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Unit,
-                terms: List[Term], out: List[Assertion], kind: str = "", refs: Optional[List[Change]] = None) -> None:
+                terms: List[Term], out: List[Assertion], kind: str = "", refs: Optional[List[Change]] = None,
+                statement: bool = False) -> None:
+    """Assertions of a base or restatement provision. With ``statement``, the same reading of another instrument's provision,
+    kept only so an unread statement of a family slot can be reported (never a fact)."""
     if kind not in ASSERTING_KINDS:
         return
     body_start = u.start + body_at
@@ -307,7 +317,7 @@ def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Uni
             term = m.group("t").strip()
             terms.append(Term(prov.clause, term, _span(doc, sha, s, e)))
             v, vspan, n = one_value(doc, sha, s + m.end(), e)
-            if v is not None and not T.change_signals(T.BOILERPLATE.sub(" ", sent)) and _asserting(sent, m.group("t")):
+            if v is not None and not T.change_signals(T.BOILERPLATE.sub(" ", sent)) and _asserting(sent, m.group("t"), T.slot_key_of(m.group("t"))):
                 out.append(Assertion(prov.clause, T.slot_key_of(term), term, "term", v, vspan, _span(doc, sha, s, e)))
                 return
     if not vals:
@@ -320,19 +330,23 @@ def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Uni
     vstart = body_start + vm.start
     sent = next(((s, e) for s, e, _ in T.sentences(doc.text[u.start:u.end], u.start) if s <= vstart < e), (u.start, u.end))
     sentence = doc.text[sent[0]:sent[1]]
-    if T.change_signals(sentence) or not _asserting(sentence):
-        return                      # a change is read as a change; history, quotes and references state nothing
+    if T.change_signals(sentence):
+        return                      # a change is read as a change
     vspan = _span(doc, sha, vstart, body_start + vm.end)
     if prov.caption:
+        if not _asserting(sentence, key=T.slot_key_of(prov.caption)):
+            return                  # history, quotes, references and examples state nothing
         out.append(Assertion(prov.clause, T.slot_key_of(prov.caption), prov.caption, "caption" if prov.numbered else "label",
                              v, vspan, _span(doc, sha, *sent)))
         return
-    if not prov.numbered:
+    if not prov.numbered and not statement:
         return
     before = doc.text[sent[0]:vstart]
     m = _SUBJECT_OF.search(before[-120:])
     if m and not _SKIP_NP.match(m.group("np")):
         np_ = re.sub(r"\s+of\s+this\s+\w+$", "", m.group("np"))
+        if not _asserting(sentence, key=T.slot_key_of(np_)):
+            return
         out.append(Assertion(prov.clause, T.slot_key_of(np_), np_, "subject" if prov.numbered else "subject_unnumbered", v, vspan,
                              _span(doc, sha, *sent)))
 
@@ -362,7 +376,7 @@ def _caption_ref(doc: Document, sha: str, prov: Provision, body_start: int, u: T
 # ------------------------------------------------------------------------------------------------ changes
 _NP = r"(?:[A-Za-z][\w'’\-]*)(?:\s+[A-Za-z][\w'’\-]*){0,5}?"
 _LOCWORD = r"(?:Section|Clause|Paragraph|Article)"
-_LOC_RE = re.compile(rf"\b(?P<kind>{_LOCWORD})s?\s+(?P<n>\d+(?:\.\d+)*)(?:\s*\((?P<cap>[^()]{{2,60}})\))?"
+_LOC_RE = re.compile(rf"(?:\b(?P<kind>{_LOCWORD})s?\s+|(?P<para>§)\s*)(?P<n>\d+(?:\.\d+)*)(?:\s*\((?P<cap>[^()]{{2,60}})\))?"
                      rf"(?:\s+of\s+(?:the\s+)?(?P<t>(?!this\b|that\b)(?:{TITLE}?))(?:\s+dated\s+(?P<d>{T.DATE_RE.pattern}))?(?=\s+(?:is|are|and|has|shall|was)\b|\s*[,:;.]|$))?", re.I)
 #: Wording that limits a change to part of what it changes (some orders, some parties, a period, a subset). Such a change
 #: cannot be represented as a change of the whole slot, so it is left unresolved (``partial_scope``).
@@ -370,7 +384,8 @@ _QUALIFIED = re.compile(
     r"\bfor\s+(?:orders|purchases|services|work|deliveries|invoices|customers|users)\s+(?:placed|made|provided|issued|by|of|under)\b"
     r"|\b(?:only\s+)?for\s+(?:the\s+)?(?:affiliates?|subsidiar(?:y|ies))\b|\bin\s+respect\s+of\b|\bwith\s+respect\s+to\b|\bin\s+relation\s+to\b"
     r"|\bto\s+the\s+extent\b|\bfor\s+the\s+(?:period|duration|term)\s+of\b|\bduring\b|\bonly\s+(?:for|to|in|where|as\s+regards)\b"
-    r"|\bexcept\b|\bsave\s+(?:for|that|as)\b|\bother\s+than\b|\bno\s+longer\s+appl(?:y|ies)\s+to\b|\bin\s+the\s+case\s+of\b", re.I)
+    r"|\bexcept\b|\bsave\s+(?:for|that|as)\b|\bother\s+than\b|\bno\s+longer\s+appl(?:y|ies)\s+(?:to|at|in|for)\b|\bin\s+the\s+case\s+of\b"
+    r"|\bexcluding\b|\bapart\s+from\b|\bas\s+regards\b|\bwith\s+the\s+exception\s+of\b|\bat\s+(?:the\s+)?site\b|\bfor\s+site\b", re.I)
 #: Words that make a change wait for something ("subject to ...", "if ...", "unless ...", "upon ..."). The change is read with its
 #: condition recorded verbatim (``Change.conditions``); a resolver can then never treat it as unconditional.
 _CONDITION = re.compile(r"\b(?:subject\s+to|if|unless|upon|on\s+condition\s+that|provided\s+(?:that|always)|conditional\s+(?:on|upon)|"
@@ -380,9 +395,15 @@ _ALLOWED_TAIL = re.compile(rf"^\s*(?:in\s+the\s+(?:Agreement|{TITLE}?))?\s*(?:fo
                            rf"\s*(?:,?\s*with\s+effect\s+from\s+(?:{T.DATE_RE.pattern}|the\s+date\s+of\s+(?:this\s+\w+|signature)))?\s*[.;]?\s*$")
 
 
+_IS_VALUE = re.compile(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are)\s+(?P<n>(?:[A-Z]{{3}}\s?|[€£])?\d.*?)\.?$")
 _SHALL_BE = re.compile(rf"^(?:The\s+)?(?P<s>{_NP})\s+shall\s+(?:now\s+)?be\s+(?P<n>(?:[A-Z]{{3}}\s?|[€£])?\d.*?)\.?$")
 
 
+#: What may follow "is deleted" / "is removed" / "no longer applies": nothing, "in its entirety", a "[Reserved]" marker, "from the
+#: Agreement", or an effective date. Anything else ("for Site B", "excluding ...", "at Site B") limits the deletion.
+_DELETE_TAIL = re.compile(rf"^\s*(?:in\s+(?:its|their)\s+entirety)?\s*(?:and\s+(?:is\s+)?(?:replaced\s+with|marked)\s+[\"“]\[?Reserved\]?[\"”])?"
+                          rf"\s*(?:and\s+is\s+removed\s+from\s+the\s+Agreement|from\s+the\s+Agreement)?"
+                          rf"\s*(?:,?\s*with\s+effect\s+from\s+(?:{T.DATE_RE.pattern}|the\s+date\s+of\s+(?:this\s+\w+|signature)))?\s*[.;]?\s*$", re.I)
 #: A tail that starts with a condition word: the condition is recorded on the change (``_conditions``), so the value stands.
 _CONDITION_TAIL = re.compile(rf"^\s*,?\s*(?:{_CONDITION.pattern})", re.I)
 #: A leading condition clause ("If the Customer exercises the option, the Monthly Fee is now ...").
@@ -406,8 +427,9 @@ class _SentenceReader:
     """Reads the changes of one sentence. Each ``form_*`` method returns the changes it read, or ``None`` if it does not apply."""
 
     def __init__(self, doc: Document, sha: str, clause: str, start: int, end: int, base_titles: Sequence[BaseRef],
-                 kind: str = "") -> None:
-        self.doc, self.sha, self.clause, self.kind = doc, sha, clause, kind
+                 kind: str = "", numbered: bool = True) -> None:
+        self.doc, self.sha, self.clause, self.kind, self.numbered = doc, sha, clause, kind, numbered
+        self.work = 0
         raw = doc.text[start:end]
         lead = re.match(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+|\([a-z0-9]{1,4}\)\s+|[-*•]\s+)?", raw)
         self.start = start + (lead.end() if lead else 0)
@@ -461,10 +483,11 @@ class _SentenceReader:
         if len(s) > T.MAX_SENTENCE_CHARS:
             return [], "unread"
         sig = T.change_signals(s)
-        shall_be = self.kind in ("amendment", "restatement") and bool(_SHALL_BE.match(s))
+        amending = self.kind == "amendment" and self.numbered       # a restatement states, an amendment changes
+        shall_be = amending and bool(_SHALL_BE.match(s) or _IS_VALUE.match(s))
         names: Tuple[str, ...] = CHANGE_FORMS if sig else ("same_as", "equals_ref")   # a reference needs no word of change
         if not sig and shall_be:
-            names = ("shall_be",)
+            names = ("shall_be", "is_value")
         bare = _without_quotes(s)
         if (sig or shall_be) and _QUALIFIED.search(bare):
             return [], "partial_scope"
@@ -472,9 +495,10 @@ class _SentenceReader:
         reader = self
         if lead:                                          # read the forms after the condition; the condition is kept below
             reader = _SentenceReader(self.doc, self.sha, self.clause, self.start + lead.end(), self.end, self.base_titles, self.kind)
-            if not sig and self.kind in ("amendment", "restatement") and _SHALL_BE.match(reader.s):
-                names = ("shall_be",)
+            if not sig and amending and (_SHALL_BE.match(reader.s) or _IS_VALUE.match(reader.s)):
+                names = ("shall_be", "is_value")
         for name in names:
+            self.work += 1
             got = getattr(reader, "form_" + name)()
             if got is None:
                 continue
@@ -662,6 +686,9 @@ class _SentenceReader:
         m = locs[0]
         tgt = self._loc_target(m)
         if re.search(r"\b(?:deleted|struck\s+out|removed)\b", s, re.I) and not re.search(r"\b(?:substituted|replaced\s+(?:it\s+)?with\s+[\"“](?!\[?Reserved)|inserted|to\s+read)\b", s, re.I):
+            d = re.search(r"\b(?:is|are)\s+(?:hereby\s+)?(?:deleted|struck\s+out|removed)(?P<tail>.*)$", s, re.I | re.S)
+            if not d or d.start() < m.end() or not _DELETE_TAIL.match(d.group("tail")):
+                return []                              # a deletion limited to part of the provision is not read
             return [self.change("delete", tgt, "locator_delete")]
         q = T.quoted(s)
         r = re.search(r"\bdeleting\s+[\"“](?P<o>[^\"”]+)[\"”]\s+and\s+replacing\s+it\s+with\s+[\"“](?P<n>[^\"”]+)[\"”]", s, re.I) or \
@@ -704,13 +731,26 @@ class _SentenceReader:
                 unit = re.match(r"\s*(?:%|per\s?cent\b|percent\b)", s[m.end("p"):])
                 pe = m.end("p") + (unit.end() if unit else 0)
                 pct = TypedValue.percent(sign + m.group("p"), raw=s[m.start("p"):pe])
+                to = re.match(r"\s+to\s+(?P<n>.+?)\.?$", s[pe:])
+                if to:
+                    # "increased by 5% to USD 14,280": a set of the stated figure, the percentage kept as corroboration; the
+                    # linker refuses it when the figures disagree with the value it replaces
+                    v, vs, _ = self.val(pe + to.start("n"), pe + to.end("n"))
+                    if v is None:
+                        return []
+                    return [Change(self.clause, "set", self.name_target(m), self.span, "relative_to", v, vs,
+                                   delta=pct, delta_span=self.sp(m.start("p"), pe))]
+                if p is pats[0] and not _ALLOWED_TAIL.match(s[pe:]) and not re.match(r"\s+over\s+the\s+(?P<x>.+)$", s[pe:]):
+                    return []
                 return [self.change("relative", self.name_target(m), "relative", pct, self.sp(m.start("p"), pe))]
         return None
 
     def form_delete_by_name(self):
-        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:provision\s+)?(?:no\s+longer\s+applies|is\s+(?:deleted|removed)(?:\s+in\s+its\s+entirety)?)\b", self.s, re.I)
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:provision\s+)?(?:no\s+longer\s+applies|is\s+(?:hereby\s+)?(?:deleted|removed))(?P<tail>.*)$", self.s, re.I | re.S)
         if not m or re.search(r"\bpreviously\b", self.s, re.I):
             return None
+        if not _DELETE_TAIL.match(m.group("tail")):
+            return []                                  # "... is deleted for Site B": not a deletion of the whole slot
         return [self.change("delete", self.name_target(m), "delete_by_name")]
 
     def form_reinstate_by_name(self):
@@ -781,6 +821,14 @@ class _SentenceReader:
             return None
         v, vs, _ = self.val(m.start("n"), m.end("n"))
         return [self.change("set", self.name_target(m), "shall_be", v, vs)] if v is not None else []
+
+    def form_is_value(self):
+        """In a numbered provision of an amending instrument, "The Monthly Fee is USD 15,000." states the new value."""
+        m = _IS_VALUE.match(self.s)
+        if not m:
+            return None
+        v, vs, _ = self.val(m.start("n"), m.end("n"))
+        return [self.change("set", self.name_target(m), "is_value", v, vs)] if v is not None else []
 
     def form_now_is(self):
         m = re.match(rf"^(?:From\s+now\s+on|Going\s+forward|With\s+effect\s+from\s+[^,]+),\s+the\s+(?P<s>{_NP})\s+(?:is|shall\s+be|will\s+be)\s+(?P<n>.+?)\.?$", self.s, re.I) or \
@@ -871,10 +919,17 @@ _PREC_RANKED = re.compile(rf"\bIn\s+the\s+event\s+of\s+(?:any\s+)?conflict\s+bet
                           rf"(?:the\s+)?(?P<o2>{TITLE}?)\s+(?:controls|prevails|shall\s+prevail)\b")
 
 
+_PREC_WORDS = re.compile(r"\b(?:prevail\w*|precedence|priority|controls|satisf\w+|occurred|conflict)\b", re.I)
+
+
 def _precedence_and_satisfaction(doc: Document, sha: str, prov: Provision, u: T.Unit,
-                                 precs: List[Precedence], sats: List[Satisfaction]) -> None:
+                                 precs: List[Precedence], sats: List[Satisfaction]) -> List[LocalUnresolved]:
+    """Precedence clauses and satisfaction statements of a unit; an over-long sentence that may be one is returned unread."""
+    unread: List[LocalUnresolved] = []
     for s, e, sent in T.sentences(u.text, u.start):
         if len(sent) > T.MAX_SENTENCE_CHARS:
+            if _PREC_WORDS.search(sent[:20_000]):
+                unread.append(LocalUnresolved(_span(doc, sha, s, min(e, s + 200)), "unread", "precedence"))
             continue
         if re.search(r"\b(?:neither|not|no)\b[^.;]{0,40}\bprevails?\b", sent, re.I):
             continue
@@ -892,6 +947,7 @@ def _precedence_and_satisfaction(doc: Document, sha: str, prov: Provision, u: T.
             ds = T.dates_in(m.group("d"))
             sats.append(Satisfaction(prov.clause, m.group("t").strip(), ds[0][2], _span(doc, sha, s, e),
                                      _span(doc, sha, s + m.start("d"), s + m.end("d"))))
+    return unread
 
 
 _REGISTER_ROW = re.compile(rf"^(?P<id>[A-Z]{{2,6}}-[0-9A-Fa-f]{{3,12}}|[A-Z][\w .()\-]{{2,60}}?):\s*(?P<what>[^;\n]{{1,80}});\s*(?:executed|signed)\s+(?P<d>{T.DATE_RE.pattern})", re.M)
@@ -916,10 +972,18 @@ def extract_document(doc: Document) -> DocumentFacts:
     precs: List[Precedence] = []
     sats: List[Satisfaction] = []
     regs: List[RegisterEntry] = []
-    deadline = _monotonic() + MAX_DOCUMENT_SECONDS
+    deadline = _monotonic() + WATCHDOG_SECONDS
+    work = 0
+    cacheable = True
+    statements: List[Assertion] = []
     for u in units:
-        if _monotonic() > deadline:
-            partial.append(f"time budget of {MAX_DOCUMENT_SECONDS} s exceeded: read up to unit {u.index}")
+        work += 1
+        if work > MAX_DOCUMENT_WORK:
+            partial.append(f"work budget of {MAX_DOCUMENT_WORK} rule attempts exceeded: read up to unit {u.index}")
+            break
+        if _monotonic() >= deadline:
+            partial.append(f"watchdog of {WATCHDOG_SECONDS} s fired: read up to unit {u.index}")
+            cacheable = False
             break
         if len(u.text) > T.MAX_UNIT_CHARS:
             unresolved.append(LocalUnresolved(_span(doc, sha, u.start, u.start + 200), "unread"))
@@ -932,11 +996,13 @@ def extract_document(doc: Document) -> DocumentFacts:
                 regs.append(RegisterEntry(prov.clause, m.group("id"), T.dates_in(m.group("d"))[0][2],
                                           _span(doc, sha, u.start + m.start(), u.start + m.end())))
             continue
-        _precedence_and_satisfaction(doc, sha, prov, u, precs, sats)
+        long_ = _precedence_and_satisfaction(doc, sha, prov, u, precs, sats)
+        unresolved.extend(long_)
         read_change = False
         for s, e, _sent in T.sentences(u.text, u.start):
-            r = _SentenceReader(doc, sha, prov.clause, s, e, inst.base_refs, inst.kind)
+            r = _SentenceReader(doc, sha, prov.clause, s, e, inst.base_refs, inst.kind, numbered=prov.numbered)
             got, why = r.read()
+            work += r.work
             if got:
                 changes.extend(got)
                 read_change = True
@@ -945,7 +1011,12 @@ def extract_document(doc: Document) -> DocumentFacts:
                 unresolved.append(LocalUnresolved(r.span, why, (T.change_signals(r.s) or [""])[0]))
                 read_change = True          # a sentence that reads like a change is never also read as a statement
         if not read_change:
-            _assertions(doc, sha, prov, body_at, u, terms, assertions, inst.kind, changes)
+            if inst.kind in ASSERTING_KINDS:
+                _assertions(doc, sha, prov, body_at, u, terms, assertions, inst.kind, changes)
+            else:
+                # an amending instrument that states a value with no change wording: kept as a statement; the linker records
+                # it as unread when it names a slot of the family, so it never passes silently
+                _assertions(doc, sha, prov, body_at, u, [], statements, "base", None, statement=True)
         if len(assertions) + len(changes) > MAX_FACTS_PER_DOCUMENT:
             partial.append(f"more than {MAX_FACTS_PER_DOCUMENT} facts: read up to that point")
             break
@@ -953,12 +1024,13 @@ def extract_document(doc: Document) -> DocumentFacts:
     conditions: List[Condition] = []
     if inst.kind != "register":
         _effects(doc, sha, inst.executed, units, changes, effects, conditions)
-    unread = [x for x in unresolved if x.reason != "unread"]
+    unread = list(unresolved)
     if unread:
         # change wording no rule could read: the document's coverage is partial, so nothing it may change is complete
         partial.append(f"{len(unread)} sentence(s) with change wording were not read ({', '.join(sorted({x.reason for x in unread}))})")
     return DocumentFacts(doc.path, sha, inst, tuple(provisions), tuple(terms), tuple(assertions), tuple(changes), tuple(effects),
-                         tuple(conditions), tuple(sats), tuple(precs), tuple(regs), tuple(unresolved), tuple(dict.fromkeys(partial)))
+                         tuple(conditions), tuple(sats), tuple(precs), tuple(regs), tuple(unresolved), tuple(dict.fromkeys(partial)),
+                         cacheable, tuple(statements))
 
 
 def _is_identity_sentence(s: str) -> bool:

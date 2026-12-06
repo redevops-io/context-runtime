@@ -13,9 +13,11 @@ Two kinds of labelled sets are read, from paths given on the command line (nothi
 Only verified links count as predictions (the extractor's verified graph). Unresolved items are abstentions: they lower recall
 and never count as errors.
 
-Only development data is read. Every input path must lie under a root named with ``--allow-root`` (or the os.pathsep-separated
-``CONTRACT_EVAL_DEV_ROOTS``); a path with a component naming a blind, held-out, sealed or reserved set is refused; a ``split``
-marker other than ``dev`` at any level (file, family, case) is refused, and ER-01 families must carry ``split: dev``.
+Only development data is read. Every input path, every case directory and every document is resolved (links followed) and
+must lie under a root named with ``--allow-root`` (or the os.pathsep-separated ``CONTRACT_EVAL_DEV_ROOTS``). A root may not be
+the filesystem root, the home directory, or a directory with a blind, held-out, sealed or reserved set within three levels; a
+path naming such a set is refused. A ``split`` marker other than ``dev`` at any level is refused; ER-01 families and every
+case ``truth.json`` must carry ``split: dev``.
 """
 from __future__ import annotations
 
@@ -381,10 +383,14 @@ def _line_of(text: str, pos: int) -> int:
 
 def score_cases(root: pathlib.Path, sc: Score, notes: List[str]) -> None:
     for case in sorted(p for p in root.iterdir() if (p / "truth.json").exists()):
+        _gate_path(case, ROOTS)                        # every case and every document, resolved: no way out through a link
+        _gate_path(case / "truth.json", ROOTS)
         truth = json.loads((case / "truth.json").read_text(encoding="utf-8"))
-        _gate_split(truth, str(case / "truth.json"))
-        docs = [Document(f.relative_to(case / "docs").as_posix(), f.read_text(encoding="utf-8"))
-                for f in sorted((case / "docs").rglob("*")) if f.is_file()]
+        _gate_split(truth, str(case / "truth.json"), required=True)
+        files = [f for f in sorted((case / "docs").rglob("*")) if f.is_file()]
+        for f in files:
+            _gate_path(f, ROOTS)
+        docs = [Document(f.relative_to(case / "docs").as_posix(), f.read_text(encoding="utf-8")) for f in files]
         text = {d.path: d.text for d in docs}
         g = build("eval", docs, policy=POLICY)
         pred: Dict[Tuple[str, int], set] = defaultdict(set)
@@ -431,8 +437,35 @@ def score_cases(root: pathlib.Path, sc: Score, notes: List[str]) -> None:
 _SEALED = re.compile(r"blind|held[-_ ]?out|sealed|reserved|holdout", re.I)
 
 
+ROOTS: List[pathlib.Path] = []
+
+
+def _gate_root(root: pathlib.Path) -> pathlib.Path:
+    """An allowed root: not the filesystem root or the home directory, and no blind, held-out, sealed or reserved directory
+    within three levels of it."""
+    r = pathlib.Path(os.path.realpath(root))
+    if r == pathlib.Path(r.anchor) or r == pathlib.Path(os.path.realpath(pathlib.Path.home())):
+        raise SystemExit(f"refusing: {root} is too broad to be a development root")
+    if any(_SEALED.search(part) for part in r.parts):
+        raise SystemExit(f"refusing: {root} names a blind or held-out set")
+    frontier = [(r, 0)]
+    while frontier:
+        d, depth = frontier.pop()
+        try:
+            entries = list(os.scandir(d))
+        except OSError:
+            continue
+        for e in entries:
+            if e.is_dir(follow_symlinks=False):
+                if _SEALED.search(e.name):
+                    raise SystemExit(f"refusing: {root} contains {e.name}, a blind or held-out set")
+                if depth < 3:
+                    frontier.append((pathlib.Path(e.path), depth + 1))
+    return r
+
+
 def _gate_path(path: pathlib.Path, roots: List[pathlib.Path]) -> None:
-    rp = path.resolve()
+    rp = pathlib.Path(os.path.realpath(path))
     if any(_SEALED.search(part) for part in rp.parts):
         raise SystemExit(f"refusing: {path} names a blind or held-out set")
     if not roots:
@@ -463,8 +496,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     global POLICY
     POLICY = LinkPolicy(parties=a.parties, mutual=a.mutual, title_only=a.title_only)
-    roots = [r.resolve() for r in a.allow_root] + [pathlib.Path(x).resolve() for x in
-                                                    os.environ.get("CONTRACT_EVAL_DEV_ROOTS", "").split(os.pathsep) if x]
+    roots = [_gate_root(r) for r in [*a.allow_root, *(pathlib.Path(x) for x in
+                                                     os.environ.get("CONTRACT_EVAL_DEV_ROOTS", "").split(os.pathsep) if x)]]
+    ROOTS[:] = roots
     for path in [x for x in (a.er01, a.oracle) if x] + a.pack + a.cases:
         _gate_path(path, roots)
     out: Dict[str, object] = {}
@@ -493,6 +527,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     for pk in a.pack:
         ids = []
         for c in sorted((pk / "cases" / "legal").glob("*.json")):
+            _gate_path(c, ROOTS)
             case = json.loads(c.read_text(encoding="utf-8"))
             _gate_split(case, str(c))
             src = case.get("source", "")
