@@ -16,6 +16,10 @@ runtime-contracts; a different engine. Where it differs, and why it is here:
 * ``drop(scope)`` closes every cursor and the connection, deletes the database file and its ``.wal`` and
   verifies that nothing of the scope remains (``dropped`` / ``drop_failed`` / ``none``). It is file deletion.
   ``expire`` is a logical delete: DuckDB does not overwrite freed blocks, so physical erasure is ``drop`` only.
+* ``Node.value`` (runtime-contracts v0.3.19): the canonical JSON of a node's ``TypedValue`` sits in a
+  ``node_values`` table keyed by the node's **id**, which covers the value, as in the SQLite provider. A ref cannot
+  change its value (the commit is refused), the snapshot covers values only when some exist, and a store written
+  before the table existed gains it on its first valued write and reads as value-free until then.
 * Honest limits: one writing process per file (DuckDB's own file lock), no covering indexes (the recursive
   step is a hash join over an adjacency CTE: it scans the edge table once per traversal), files are
   ``chmod 0600`` after each commit (DuckDB creates them with the process umask).
@@ -37,7 +41,7 @@ from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
 try:
-    from runtime_contracts.canonical import content_hash
+    from runtime_contracts.canonical import canonical_json, content_hash
     from runtime_contracts.graph import (MAX_DEPTH_HARD_CAP, MAX_EDGES_HARD_CAP, MAX_NODES_HARD_CAP,
                                          MAX_TIMEOUT_MS_HARD_CAP, ActivationResult, CommitResult, Completeness,
                                          CoverageRecord, CoverageStatus, DeletionResult, DeletionSemantics,
@@ -50,6 +54,7 @@ try:
                                          UndeclaredRelationType, UnknownNamedQuery, Vocabulary,
                                          default_named_queries, estimate_node_tokens, parameters_digest)
     from runtime_contracts.graph.models import SNAPSHOT_SCHEMA
+    from runtime_contracts.graph.typed_value import TypedValue
 except ImportError as exc:                                       # pragma: no cover - exercised without the extra
     from ..graphcontracts import GraphContractsUnavailable
     raise GraphContractsUnavailable(
@@ -128,6 +133,14 @@ _SCHEMA: Tuple[str, ...] = (
         relation_type VARCHAR NOT NULL, status VARCHAR NOT NULL, PRIMARY KEY (source_id, source_version, relation_type))""",
     "CREATE TABLE tombstones (id VARCHAR PRIMARY KEY, kind VARCHAR NOT NULL, deleted_at VARCHAR NOT NULL)",
 )
+#: ``Node.value``: keyed by node id (an id covers its value), so a value can only attach to the node it was written
+#: with. Created with a new store, or on the first valued write to a store made before it existed.
+_NODE_VALUES_TABLE = "CREATE TABLE IF NOT EXISTS node_values (id VARCHAR PRIMARY KEY, value_json VARCHAR NOT NULL)"
+_HAS_VALUES = "SELECT count(*) FROM information_schema.tables WHERE table_name = 'node_values'"
+_VALUES_BY_REF = ("SELECT n.ref, n.id, v.value_json FROM nodes n JOIN node_values v ON v.id = n.id "
+                  "WHERE n.ref IN (SELECT unnest($refs))")
+_VALUED_NODES = "SELECT n.id, n.status FROM nodes n JOIN node_values v ON v.id = n.id WHERE n.recorded_us > ?"
+_ORPHAN_VALUES = "DELETE FROM node_values WHERE id NOT IN (SELECT id FROM nodes)"
 
 _EDGE_COLUMNS = ("id, relation_type, src, dst, status, imported_from, source_id, source_version, content_hash, "
                  "locator, quote_hash, extractor_kind, extractor_id, extractor_version, confidence, recorded_at, "
@@ -220,9 +233,29 @@ def _edge_from_row(row: Sequence[Any], scope: ScopeRef) -> Edge:
     return Edge(rel, src, dst, prov, ItemStatus(status), imported)
 
 
-def _node_from_row(row: Sequence[Any], scope: ScopeRef) -> Node:
+def _node_from_row(row: Sequence[Any], scope: ScopeRef,
+                   values: Optional[Mapping[str, Tuple[str, str]]] = None) -> Node:
     ref, node_type, label, rec, status = row
-    return Node(ref, node_type, scope, rec, label, ItemStatus(status))
+    stored = values.get(ref) if values else None
+    if stored is None:
+        return Node(ref, node_type, scope, rec, label, ItemStatus(status))
+    node_id, raw = stored
+    node = Node(ref, node_type, scope, rec, label, ItemStatus(status), TypedValue.from_dict(json.loads(raw)))
+    if node.id != node_id:                                         # a tampered or corrupted value row
+        raise GraphStoreError(f"the stored value of node {ref!r} does not match the node's id")
+    return node
+
+
+def _has_values(cur: Any) -> bool:
+    return bool(cur.execute(_HAS_VALUES).fetchone()[0])
+
+
+def _values_of(cur: Any, refs: Iterable[str]) -> Dict[str, Tuple[str, str]]:
+    """``ref -> (node id, value JSON)`` for each of ``refs`` that has a value (joined on the node id)."""
+    refs = list(refs)
+    if not refs or not _has_values(cur):
+        return {}
+    return {r: (i, v) for r, i, v in cur.execute(_VALUES_BY_REF, {"refs": refs}).fetchall()}
 
 
 # ---------------------------------------------------------------------------------------------- handles
@@ -409,7 +442,7 @@ class DuckDBGraphProvider:
             if not have:
                 conn.begin()
                 try:
-                    for stmt in _SCHEMA:
+                    for stmt in (*_SCHEMA, _NODE_VALUES_TABLE):
                         conn.execute(stmt)
                     retention = json.dumps(scope.retention.to_dict(), sort_keys=True) if scope.retention else ""
                     conn.executemany("INSERT INTO meta VALUES (?, ?)", [
@@ -649,6 +682,9 @@ class DuckDBGraphProvider:
                         conn.execute("DELETE FROM edges WHERE id IN (SELECT unnest(?))", [dead_edges])
                     if dead_nodes:
                         conn.execute("DELETE FROM nodes WHERE ref IN (SELECT unnest(?))", [[r for r, _ in dead_nodes]])
+                        if _has_values(conn):
+                            conn.execute("DELETE FROM node_values WHERE id IN (SELECT unnest(?))",
+                                         [[i for _, i in dead_nodes]])
                     if dead_nodes or dead_edges:
                         self._bump(conn)
                     conn.commit()
@@ -670,12 +706,15 @@ class DuckDBGraphProvider:
                coverage: Sequence[CoverageRecord]) -> _Plan:
         plan = _Plan()
         for n in nodes:
-            row = conn.execute("SELECT node_type FROM nodes WHERE ref = ?", [n.ref]).fetchone()
-            have_type = row[0] if row else (plan.nodes[n.ref].node_type if n.ref in plan.nodes else None)
-            if have_type is None:
+            row = conn.execute("SELECT node_type, id FROM nodes WHERE ref = ?", [n.ref]).fetchone()
+            if row is None and n.ref in plan.nodes:
+                row = (plan.nodes[n.ref].node_type, plan.nodes[n.ref].id)
+            if row is None:
                 plan.nodes[n.ref] = n
-            elif have_type != n.node_type:
-                plan.rejected.append((n.id, f"node {n.ref!r} already exists with type {have_type!r}"))
+            elif row[0] != n.node_type:
+                plan.rejected.append((n.id, f"node {n.ref!r} already exists with type {row[0]!r}"))
+            elif row[1] != n.id:
+                plan.rejected.append((n.id, f"node {n.ref!r} already exists with a different value"))
             else:
                 plan.nodes_unchanged += 1
 
@@ -702,6 +741,12 @@ class DuckDBGraphProvider:
         if plan.nodes:
             conn.executemany(_INSERT_NODE, [(n.ref, n.id, n.node_type, n.label, n.recorded_at, _us(n.recorded_at),
                                              n.status.value) for n in plan.nodes.values()])
+        valued = [(n.id, canonical_json(n.value.to_dict())) for n in plan.nodes.values() if n.value is not None]
+        if valued or _has_values(conn):
+            conn.execute(_NODE_VALUES_TABLE)
+            conn.execute(_ORPHAN_VALUES)
+            if valued:                     # keyed by node id, which covers the value: a row already there is this value
+                conn.executemany("INSERT OR REPLACE INTO node_values VALUES (?, ?)", valued)
         if plan.edges:
             conn.executemany(_INSERT_EDGE, [_edge_values(e) for e in plan.edges.values()])
         for c in coverage:
@@ -780,7 +825,7 @@ class DuckDBGraphProvider:
             cutoff = self._cutoff(h, self._clock())
             row = cur.execute(f"SELECT {_NODE_COLUMNS} FROM nodes WHERE ref = ? AND recorded_us > ?",
                               [ref, cutoff]).fetchone()
-            return None if row is None else _node_from_row(row, h.scope)
+            return None if row is None else _node_from_row(row, h.scope, _values_of(cur, [ref]))
 
     def _snapshot(self, h: _Handle, cur: Any, now: datetime, *, cacheable: bool = True) -> str:
         """The contract's ``compute_snapshot_id`` of what ``cur`` sees (cached by revision without retention)."""
@@ -792,8 +837,9 @@ class DuckDBGraphProvider:
         edges = sorted([i, s] for i, s in cur.execute("SELECT id, status FROM edges WHERE recorded_us > ?", [cutoff]).fetchall())
         cov = sorted([a, b, c, d] for a, b, c, d in cur.execute(
             "SELECT source_id, source_version, relation_type, status FROM coverage").fetchall())
+        values = sorted([i, s] for i, s in cur.execute(_VALUED_NODES, [cutoff]).fetchall()) if _has_values(cur) else []
         snap = content_hash({"schema": SNAPSHOT_SCHEMA, "scope": h.scope.canonical_form(), "edges": edges,
-                             "coverage": cov})
+                             "coverage": cov, "values": values or None})
         if use_cache:
             h.snapshot_cache = (rev, snap)
         return snap
@@ -904,7 +950,8 @@ class DuckDBGraphProvider:
                 reasons.add(TruncationReason.MAX_EDGES)
             edges = [_edge_from_row(r, scope_ref) for r in rows_e]
         node_rows = {r[0]: r for r in cur.execute(_NODES_BY_REF, _bind(_NODES_BY_REF, {"refs": order})).fetchall()}
-        nodes = tuple(_node_from_row(node_rows[r], scope_ref) for r in order)
+        node_values = _values_of(cur, order)
+        nodes = tuple(_node_from_row(node_rows[r], scope_ref, node_values) for r in order)
         sources = sorted(cur.execute(_SOURCES, _bind(_SOURCES, {"cutoff": cutoff})).fetchall())
         recorded = {(a, b, c): CoverageStatus(d) for a, b, c, d in cur.execute(_COVERAGE, _bind(_COVERAGE, {"types": base["types"]})).fetchall()}
         coverage = tuple(CoverageRecord(sid, ver, t, recorded.get((sid, ver, t), CoverageStatus.UNKNOWN))
@@ -919,7 +966,9 @@ class DuckDBGraphProvider:
     @staticmethod
     def _node_tokens(cur: Any, scope: ScopeRef, ref: str) -> int:
         row = cur.execute("SELECT node_type, label, recorded_at FROM nodes WHERE ref = ?", [ref]).fetchone()
-        return estimate_node_tokens(Node(ref, row[0], scope, row[2], row[1]))
+        stored = _values_of(cur, [ref]).get(ref)
+        value = TypedValue.from_dict(json.loads(stored[1])) if stored is not None else None
+        return estimate_node_tokens(Node(ref, row[0], scope, row[2], row[1], value=value))
 
     def run_named_query(self, scope: GraphScope, name: str, params: Mapping[str, Any]) -> TraversalResult:
         spec = self._queries.get(name) if isinstance(name, str) else None
@@ -953,8 +1002,10 @@ class DuckDBGraphProvider:
         with self._reading(scope) as (h, cur):
             now = self._clock()
             cutoff = self._cutoff(h, now)
-            nodes = tuple(_node_from_row(r, h.scope) for r in cur.execute(
-                f"SELECT {_NODE_COLUMNS} FROM nodes WHERE status = 'active' AND recorded_us > ?", [cutoff]).fetchall())
+            rows = cur.execute(f"SELECT {_NODE_COLUMNS} FROM nodes WHERE status = 'active' AND recorded_us > ?",
+                               [cutoff]).fetchall()
+            node_values = _values_of(cur, [r[0] for r in rows])
+            nodes = tuple(_node_from_row(r, h.scope, node_values) for r in rows)
             edges = tuple(_edge_from_row(r, h.scope) for r in cur.execute(
                 f"SELECT {_EDGE_COLUMNS} FROM edges WHERE status = 'active' AND recorded_us > ?", [cutoff]).fetchall())
             return GraphPack.build(scope.ref, nodes, edges, snapshot_id=self._snapshot(h, cur, now))
@@ -965,7 +1016,8 @@ class DuckDBGraphProvider:
             raise PackError("a pack of one scope kind cannot be imported into another")
         with self._writing(scope) as (h, conn):
             stamp = format_ts(self._clock())
-            nodes = [Node(n.ref, n.node_type, scope.ref, stamp, n.label, ItemStatus.DISABLED) for n in p_nodes]
+            nodes = [Node(n.ref, n.node_type, scope.ref, stamp, n.label, ItemStatus.DISABLED, n.value)
+                     for n in p_nodes]
             edges: List[Edge] = []
             rejected: List[Tuple[str, str]] = []
             for e in p_edges:

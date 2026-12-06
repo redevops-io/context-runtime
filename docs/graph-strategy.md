@@ -13,7 +13,7 @@ runtime or the cost model imports it; the tests that need it skip without it.
 | Piece | Where |
 |---|---|
 | `GraphClosureRetriever(provider, scope, query=...)`: any `GraphProvider` as a `RetrieverPlugin` | `adapters/store_graph_closure.py` |
-| `DuckDBGraphProvider`: the same port over one DuckDB file per scope | `adapters/store_graph_duckdb.py` |
+| `DuckDBGraphProvider`: the same port over one DuckDB file per scope, including `Node.value` (a `node_values` table keyed by node id, as in the SQLite provider) | `adapters/store_graph_duckdb.py` |
 | SQLite provider | `runtime_contracts.graph.sqlite_provider` (runtime-contracts) |
 | `graph.closure` capability, registered with `register_graph_closure(registry, binding)` | `planner/graph_strategy.py` |
 | Measured cost of local graph providers | `costmodel/graph_stats.py` |
