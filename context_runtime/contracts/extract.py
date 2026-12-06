@@ -391,12 +391,10 @@ _QUALIFIED = re.compile(
 _CONDITION = re.compile(r"\b(?:subject\s+to|if|unless|upon|on\s+condition\s+that|provided\s+(?:that|always)|conditional\s+(?:on|upon)|"
                         r"until|once|when|whenever|in\s+the\s+event\s+(?:of|that)|as\s+soon\s+as|after)\b", re.I)
 #: What may follow a value at the end of a change sentence: nothing, the place of the provision, "respectively", or an effective date.
-_ALLOWED_TAIL = re.compile(rf"^\s*(?:in\s+the\s+(?:Agreement|{TITLE}?))?\s*(?:for\s+all\s+purposes\s+of\s+the\s+Agreement)?\s*(?:respectively)?"
+_ALLOWED_TAIL = re.compile(rf"^\s*(?:in\s+the\s+Agreement)?\s*(?:for\s+all\s+purposes\s+of\s+the\s+Agreement)?\s*(?:respectively)?"
                            rf"\s*(?:,?\s*with\s+effect\s+from\s+(?:{T.DATE_RE.pattern}|the\s+date\s+of\s+(?:this\s+\w+|signature)))?\s*[.;]?\s*$")
 
 
-_IS_VALUE = re.compile(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are)\s+(?P<n>(?:[A-Z]{{3}}\s?|[€£])?\d.*?)\.?$")
-_SHALL_BE = re.compile(rf"^(?:The\s+)?(?P<s>{_NP})\s+shall\s+(?:now\s+)?be\s+(?P<n>(?:[A-Z]{{3}}\s?|[€£])?\d.*?)\.?$")
 
 
 #: What may follow "is deleted" / "is removed" / "no longer applies": nothing, "in its entirety", a "[Reserved]" marker, "from the
@@ -460,9 +458,20 @@ class _SentenceReader:
         tail = self.s[end:quote[1]] if quote else self.s[end:]
         if quote:
             tail = self.s[quote[1] + 1:]
-        if not _ALLOWED_TAIL.match(tail) and not _CONDITION_TAIL.match(tail):
+        if not self._tail_ok(tail) and not _CONDITION_TAIL.match(tail):
             return None, None, n
         return v, vs, n
+
+    def _tail_ok(self, tail: str) -> bool:
+        """An allowed tail; "in the <title>" only when the title is the instrument this document's own opening names (its
+        dated base reference) or "the Agreement". A figure stated "in the Cedar Supply Agreement" is about another contract."""
+        m = re.match(rf"^\s*in\s+the\s+(?P<t>{TITLE}?)(?=\s*(?:,|\.|;|$|\s+for\s+all|\s+respectively|\s+with\s+effect))", tail)
+        if m and T.norm_title(m.group("t")) != "agreement":
+            own = {T.norm_title(b.title) for b in self.base_titles if b.date}
+            if T.norm_title(m.group("t")) not in own:
+                return False
+            tail = tail[m.end():]
+        return bool(_ALLOWED_TAIL.match(tail))
 
     def change(self, op: str, target: Target, form: str, value=None, vspan=None, old=None, ospan=None, ref=None) -> Change:
         return Change(self.clause, op, target, self.span, form, value, vspan, old, ospan, ref)
@@ -483,20 +492,17 @@ class _SentenceReader:
         if len(s) > T.MAX_SENTENCE_CHARS:
             return [], "unread"
         sig = T.change_signals(s)
-        amending = self.kind == "amendment" and self.numbered       # a restatement states, an amendment changes
-        shall_be = amending and bool(_SHALL_BE.match(s) or _IS_VALUE.match(s))
+        # only explicit change wording makes a change. A plain "The Monthly Fee is USD 15,000." or "... shall be ..." in an
+        # amending instrument is not read as one (its provision may be a recital, an example or about another contract); it
+        # is kept as a statement, recorded as unread by the linker when it names a family slot
         names: Tuple[str, ...] = CHANGE_FORMS if sig else ("same_as", "equals_ref")   # a reference needs no word of change
-        if not sig and shall_be:
-            names = ("shall_be", "is_value")
         bare = _without_quotes(s)
-        if (sig or shall_be) and _QUALIFIED.search(bare):
+        if sig and _QUALIFIED.search(bare):
             return [], "partial_scope"
         lead = _LEADING_CONDITION.match(bare)
         reader = self
         if lead:                                          # read the forms after the condition; the condition is kept below
             reader = _SentenceReader(self.doc, self.sha, self.clause, self.start + lead.end(), self.end, self.base_titles, self.kind)
-            if not sig and amending and (_SHALL_BE.match(reader.s) or _IS_VALUE.match(reader.s)):
-                names = ("shall_be", "is_value")
         for name in names:
             self.work += 1
             got = getattr(reader, "form_" + name)()
@@ -740,7 +746,7 @@ class _SentenceReader:
                         return []
                     return [Change(self.clause, "set", self.name_target(m), self.span, "relative_to", v, vs,
                                    delta=pct, delta_span=self.sp(m.start("p"), pe))]
-                if p is pats[0] and not _ALLOWED_TAIL.match(s[pe:]) and not re.match(r"\s+over\s+the\s+(?P<x>.+)$", s[pe:]):
+                if p is pats[0] and not self._tail_ok(s[pe:]) and not re.match(r"\s+over\s+the\s+(?P<x>.+)$", s[pe:]):
                     return []
                 return [self.change("relative", self.name_target(m), "relative", pct, self.sp(m.start("p"), pe))]
         return None
@@ -814,24 +820,8 @@ class _SentenceReader:
         v, vs, _ = self.val(m.start("n"), m.end("n"))
         return [self.change("set", self.name_target(m), "becomes", v, vs)] if v is not None else []
 
-    def form_shall_be(self):
-        """In an amending instrument, "The Monthly Fee shall be USD 15,000." sets the slot (a base states, an amendment changes)."""
-        m = _SHALL_BE.match(self.s)
-        if not m:
-            return None
-        v, vs, _ = self.val(m.start("n"), m.end("n"))
-        return [self.change("set", self.name_target(m), "shall_be", v, vs)] if v is not None else []
-
-    def form_is_value(self):
-        """In a numbered provision of an amending instrument, "The Monthly Fee is USD 15,000." states the new value."""
-        m = _IS_VALUE.match(self.s)
-        if not m:
-            return None
-        v, vs, _ = self.val(m.start("n"), m.end("n"))
-        return [self.change("set", self.name_target(m), "is_value", v, vs)] if v is not None else []
-
     def form_now_is(self):
-        m = re.match(rf"^(?:From\s+now\s+on|Going\s+forward|With\s+effect\s+from\s+[^,]+),\s+the\s+(?P<s>{_NP})\s+(?:is|shall\s+be|will\s+be)\s+(?P<n>.+?)\.?$", self.s, re.I) or \
+        m = re.match(rf"^(?:From\s+now\s+on|Going\s+forward),\s+the\s+(?P<s>{_NP})\s+(?:is|shall\s+be|will\s+be)\s+(?P<n>.+?)\.?$", self.s, re.I) or \
             re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are)\s+now\s+(?P<n>.+?)\.?$", self.s, re.I)
         if not m:
             return None

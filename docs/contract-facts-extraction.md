@@ -41,9 +41,10 @@ model.
   when it has exactly one typed value and the slot is named by its caption, its defined term or, in the base, the subject of
   its sentence; a restatement may state an existing slot, never create one. A sentence that is history ("previously", "prior
   to", "historic", "initial" or "original" when not part of the slot's own name), a quotation, a remark about another
-  contract ("under the Cedar Corp agreement"), a reference or an example states nothing. In an amending instrument a numbered
-  "The Monthly Fee is USD 15,000." is read as a change; any other plain statement of a family slot's value is kept as unread
-  and makes the instrument's coverage `partial`.
+  contract ("under the Cedar Corp agreement"), a reference or an example states nothing. In an amending instrument (amendment,
+  side letter, notice) a plain statement of a family slot's value ("The Monthly Fee is USD 15,000.", "... shall be ...") is
+  never read as a change: its provision may be a recital, an example or about another contract. It is kept as an unread
+  statement and makes the instrument's coverage `partial`. Only explicit change wording makes a change.
 * **Changes**: the forms in `extract.CHANGE_FORMS`. They cover:
   * set by name, by clause number or by defined term;
   * replace an old figure with a new one;
@@ -60,10 +61,13 @@ model.
   applies to/at <a subset>", "excluding", "apart from", "as regards", "with the exception of", "for orders placed by ...") is
   `partial_scope` and unresolved. Deletions get the same anchored tail: after "is deleted", "is removed" or "no longer
   applies" only "in its entirety", a "[Reserved]" marker, "from the Agreement" or an effective date may follow. "Increased by
-  5% to USD 14,280" is a set of the stated figure, kept only when the percentage applied to a value the slot states gives it
-  exactly; otherwise it is unresolved (`inconsistent_figures`). A value may only be followed by
-  nothing, the place of the provision, "respectively", an effective date or a condition; any other text after it leaves the
-  change unread. Every sentence with change wording that yields no change is kept (`unparsed`, `partial_scope`, ...) and makes
+  5% to USD 14,280" is a set of the stated figure, kept only when the percentage applied to the value in force immediately
+  before it (the latest earlier change of the slot, or the value every base and restatement statement agrees on) gives it
+  exactly; otherwise, or when no single prior value is established, it is unresolved (`inconsistent_figures`). Effective
+  dates are not used for this check; the resolver orders the chain. A value may only be followed by
+  nothing, "in the Agreement" or "in the <title>" of the instrument the amender itself names, "respectively", an effective date
+  or a condition; any other text after it ("in the Cedar Supply Agreement", "for Site B") leaves the change unread. Two
+  provisions of one instrument that give one slot different values are both unresolved (`ambiguous`). Every sentence with change wording that yields no change is kept (`unparsed`, `partial_scope`, ...) and makes
   its document's coverage `partial`.
 * **Clause numbers** resolve in the instrument the amender's own words name (its title and date): "Clause 3.1" in an
   amendment of the Amended and Restated Agreement is that agreement's clause 3.1. A clause reference that names an instrument
@@ -113,6 +117,9 @@ that window and needs a runtime-contracts release. The staging scope uses a rese
 refuses for real registrations.
 
 ## Known limits
+
+* **Document length.** A document is read up to 400,000 characters (`text.MAX_DOCUMENT_CHARS`); beyond that its coverage is
+  always `partial`, so no slot it states is ever complete. That is roughly a base agreement of 130-150 pages.
 
 The following stay unresolved for model-assisted extraction (P5), with deterministic verification of what a model proposes:
 

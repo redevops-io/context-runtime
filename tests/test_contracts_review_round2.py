@@ -107,7 +107,7 @@ def test_holds_scope_and_unknown_condition_wording_is_not_verified(body):
     "The Monthly Fee is amended to read USD 15,000 conditional upon approval by the Board.",
     "The Monthly Fee is amended to read USD 15,000 in the event that the Customer renews.",
     "In the event that the Customer renews, the Monthly Fee is amended to read USD 15,000.",
-    "Conditional upon approval by the Board, the Monthly Fee shall be USD 15,000.",
+    "Conditional upon approval by the Board, the Monthly Fee is amended to read USD 15,000.",   # round 3: no plain "shall be"
 ])
 def test_holds_condition_words_are_recorded(body):
     assert changes(g_of(("msa.txt", BASE), ("a1.txt", amendment(body)))) == [("set", "monthly fee", "15000", 1)]
@@ -185,7 +185,7 @@ def test_fixed_relative_change_with_a_contradicting_stated_result_is_unresolved(
     ("The Monthly Fee is amended to read USD 15,000 with effect from 1 March 2024.", ("set", "monthly fee", "15000", 0)),
     ("The Monthly Fee is increased by 5% to USD 14,280.", ("set", "monthly fee", "14280", 0)),   # the stated figure, corroborated
     ("The Monthly Fee is increased to USD 15,000.", ("set", "monthly fee", "15000", 0)),
-    ("The Monthly Fee shall be USD 15,000.", ("set", "monthly fee", "15000", 0)),
+    ("The Monthly Fee is lowered to USD 15,000.", ("set", "monthly fee", "15000", 0)),   # round 3: "shall be" is not a set
     ("Section 3.1 is amended to read USD 15,000.", ("set", "monthly fee", "15000", 0)),
 ])
 def test_holds_legitimate_changes_still_verify(body, want):

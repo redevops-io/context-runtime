@@ -456,8 +456,8 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             L.unresolved.append(UnresolvedChange(p, idx, "old_value_mismatch", (tgt,)))
             return
     if c.form == "relative_to" and c.delta is not None:
-        stated = _value_of_target(L, fam, tgt)
-        if not any(_applies(x, c.delta, c.value) for x in stated):
+        prior = _prior_value(L, fam, tgt, p)
+        if prior is None or not _applies(prior, c.delta, c.value):
             L.unresolved.append(UnresolvedChange(p, idx, "inconsistent_figures", (tgt,)))
             return
     ref = ""
@@ -471,6 +471,42 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             return
         ref = r
     L.resolved.append(ResolvedChange(p, idx, tgt, ref))
+
+
+def _prior_value(L: Linked, fam: str, tgt: str, amender: str) -> Optional[TypedValue]:
+    """The value of slot ``tgt`` in force immediately before ``amender`` was signed, from the chain resolved so far (changes are
+    resolved in signing order): the latest earlier set (or patch with a value) of the slot; with no earlier change, the value
+    every base and restatement statement of the slot agrees on. ``None`` when no single value is established (a relative,
+    reference, deletion or patch-less step, disagreeing statements, or nothing)."""
+    when = L.facts[amender].instrument.executed
+    earlier = []
+    for r in L.resolved:
+        if r.path == amender:
+            continue
+        d = L.facts[r.path].instrument.executed
+        if not d or not when or d > when:
+            continue
+        ch = L.facts[r.path].changes[r.index]
+        if r.target == tgt or (r.target.startswith("change:") and _patches_slot(L, r.target, tgt)):
+            earlier.append((d, r.path, r.index, ch))
+    if earlier:
+        d, _, _, ch = max(earlier, key=lambda x: (x[0], x[1], x[2]))
+        same_day = [x for x in earlier if x[0] == d]
+        if len({x[3].value.value_key().__repr__() if x[3].value else None for x in same_day}) != 1:
+            return None
+        return ch.value if ch.op in ("set", "patch") else None
+    key = tgt[5:] if tgt.startswith("slot:") else ""
+    vals = [a.value for q in L.members(fam) if L.facts[q].instrument.kind in ("base", "restatement")
+            and (not when or not L.facts[q].instrument.executed or L.facts[q].instrument.executed <= when)
+            for a in L.facts[q].assertions if slot_of_assertion(L, q, a.key, a.clause) == key]
+    if not vals or any(compare(v, vals[0]) is not Comparison.EQUAL for v in vals):
+        return None
+    return vals[0]
+
+
+def _patches_slot(L: Linked, target: str, slot: str) -> bool:
+    path, idx = target[7:].rsplit("#", 1)
+    return any(r.path == path and r.index == int(idx) and r.target == slot for r in L.resolved)
 
 
 def _applies(base: TypedValue, pct: TypedValue, result: Optional[TypedValue]) -> bool:
@@ -504,8 +540,30 @@ def _changes(L: Linked) -> None:
     # patches resolve against other members' changes, so read them in a fixed order (by signing date, then path)
     order = sorted(L.facts, key=lambda q: (L.facts[q].instrument.executed or "9999", q))
     for p in order:
+        before = len(L.resolved)
         for idx, c in enumerate(L.facts[p].changes):
             _resolve_change(L, p, idx, c)
+        _one_value_per_slot(L, p, before)
+
+
+def _one_value_per_slot(L: Linked, p: str, start: int) -> None:
+    """Two provisions of one instrument that give one slot different values: which one holds cannot be told, so both are
+    unresolved (``ambiguous``), never two verified changes."""
+    mine = L.resolved[start:]
+    by_target: Dict[str, List[ResolvedChange]] = {}
+    for r in mine:
+        if L.facts[p].changes[r.index].op in ("set", "relative", "delete", "setref"):
+            by_target.setdefault(r.target, []).append(r)
+    bad = set()
+    for tgt, rs in by_target.items():
+        vals = {repr(L.facts[p].changes[r.index].value.value_key()) if L.facts[p].changes[r.index].value else
+                L.facts[p].changes[r.index].op for r in rs}
+        if len(rs) > 1 and len(vals) > 1:
+            bad.update(id(r) for r in rs)
+            for r in rs:
+                L.unresolved.append(UnresolvedChange(p, r.index, "ambiguous", (tgt,)))
+    if bad:
+        L.resolved[start:] = [r for r in mine if id(r) not in bad]
 
 
 # ------------------------------------------------------------------------------------------------ conditions, precedence, registers

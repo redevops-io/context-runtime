@@ -248,11 +248,16 @@ def test_s4_a_truncated_value_span_is_refuted(text, cut):
 @pytest.mark.parametrize("body,amount", [("The Monthly Fee is increased to USD 15,000.", 1500000),
                                          ("The Late Fee is reduced to USD 50.", 5000),
                                          ("The Monthly Fee becomes USD 15,000.", 1500000),
-                                         ("The Monthly Fee shall be USD 15,000.", 1500000),
                                          ("The Late Fee is lowered to USD 50.", 5000)])
 def test_s5_set_forms_are_read(body, amount):
     g = g_of(("msa.txt", BASE), ("a1.txt", amendment("Amendment No. 1", "June 1, 2022", body)))
     assert [c.change.value.amount_minor for c in verified_changes(g, "a1.txt")] == [amount]
+
+
+def test_s5_a_plain_shall_be_in_an_amendment_is_recorded_not_read():
+    # owner decision (review round 3): only explicit change wording makes a change; a plain statement is an unread statement
+    g = g_of(("msa.txt", BASE), ("a1.txt", amendment("Amendment No. 1", "June 1, 2022", "The Monthly Fee shall be USD 15,000.")))
+    assert verified_changes(g, "a1.txt") == [] and [u[2] for u in g.linked.unread_statements] == ["monthly fee"]
 
 
 def test_s5_change_wording_that_yields_nothing_is_recorded_and_marks_coverage_partial():
