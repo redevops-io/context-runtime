@@ -51,8 +51,9 @@ jobs:
             tests/test_graph_duckdb_provider.py tests/test_graph_snapshot_consistency_providers.py tests/test_graph_ci_guard.py \
             tests/test_dependency_closure_graph.py tests/test_graph_duckdb_node_values.py tests/test_contracts_extract.py \
             tests/test_contracts_properties.py tests/test_contracts_index.py tests/test_contracts_review_findings.py \
-            tests/test_contracts_review_round2.py tests/test_contracts_review_round3.py -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
-          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 393
+            tests/test_contracts_review_round2.py tests/test_contracts_review_round3.py tests/test_contracts_resolver.py \
+            tests/test_contracts_resolver_invariants.py tests/test_contracts_resolver_review.py tests/test_contracts_resolver_review_round2.py -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
+          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 476
       - name: Test
         # Tests needing a live service are guarded by skipif on credential env vars, which are intentionally never set in CI.
         # No docker/GPU tests are collected. -X warn_default_encoding + the pytest filterwarnings turn an implicit

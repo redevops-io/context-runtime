@@ -1,0 +1,708 @@
+"""The reader-scope linker: one reader's registrations linked together, and every slot's history indexed for the resolver.
+
+A *reader scope* (runtime-contracts ``ReaderScope``) is the set of registrations one reader (a person, or an agent) may read.
+:func:`link_scope` runs when that set or one of its registrations changes, never per question. It:
+
+* takes each registration's extraction output as indexed (:class:`RegistrationFacts`: the documents, their ``DocumentFacts``
+  and the snapshot id of the registration's graph scope), so nothing is re-read;
+* links the union of the reader's documents (:func:`.link.link`) and verifies it (:func:`.verify.verify_linked`): an amendment
+  registered in one folder joins a contract registered in another only when the reader may read both (decision D-A9), and a
+  folder the reader may not read cannot add, change or withhold anything;
+* builds, for every slot of every family, the list of verified events (:class:`.resolve.Event`) with their effective dates, the
+  verified precedence clauses of the family, the doubts that may touch the slot (:class:`.resolve.Doubt`) and the family's
+  coverage;
+* indexes slot labels (for questions) and the spans of every statement and change (for retrieved passages), so a question
+  touches only the slots it names or its passages show.
+
+Doubts (an unresolved or unread change is never ignored):
+
+* a change the linker could not resolve makes every slot it may name ``unresolved`` once it can apply: its candidate slots
+  when they are known; **every slot of the family when they are not** (no candidate, a candidate instrument or clause that
+  states no slot, a target of another kind). This is the conservative reading of the oracle's scoped mode;
+* a change the verifier refuted makes its target slot (or, for another target, every slot of the family) ``unresolved``;
+* an instrument that names a family instrument by title, without a date or parties that contradict it, but whose membership
+  cannot be established (or rests only on a measurement-only ``LinkPolicy`` rule), makes the slots its changes name
+  ``unresolved``; an instrument whose words name another date or other parties has no effect (it is another contract);
+* a model proposal that passed the verifier makes the slot it names ``unresolved`` (``proposed_only``; it never sets a value).
+
+Coverage: a member document read only in part (length bounds, work budget, sentences with change wording no rule reads, values
+stated without change wording) makes every slot of its family ``incomplete``; a registration of the reader scope whose facts are
+not available (not indexed yet, emptied by a failed re-index, a restart) makes every slot ``incomplete``. Neither is ever read
+as "no amendments".
+
+The snapshot id names the reader scope, the snapshot id of every member registration and the resolver version: any change of a
+member's graph scope gives a new one.
+"""
+from __future__ import annotations
+
+import bisect
+import json
+from dataclasses import dataclass, field, fields, is_dataclass, replace
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+
+from runtime_contracts.canonical import content_hash
+from runtime_contracts.graph import (
+    CoverageRecord,
+    CoverageStatus,
+    EvidenceSpan,
+    Extractor,
+    ScopeRef,
+)
+from runtime_contracts.graph import x_contracts as X
+from runtime_contracts.graph.typed_value import TypedValue
+
+from . import text as T
+from .graph import RULE_EXTRACTOR, ContractGraph
+from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
+from .model import Document, DocumentFacts, Span
+from .proposals import RelationProposer, admit
+from .resolve import Doubt, Event, Rule
+from .verify import PROPOSED, VERIFIED_RULE, verify_linked
+
+RESOLVER_VERSION = "2"
+MAX_REVOCATION_DEPTH = 16
+SCOPE_SCHEMA = "context-runtime.contract-scope/v1"
+#: The relation type coverage is reported for in a fact's completeness (one record per family instrument version).
+COVERAGE_RELATION = X.CHANGES
+
+
+class ScopeError(ValueError):
+    """The registrations do not match the reader scope, or a passage lies outside it."""
+
+
+@dataclass(frozen=True)
+class RegistrationFacts:
+    """One registration as indexed: its graph scope, that scope's snapshot id, and the extraction of every document version.
+    ``available`` False: the registration is in the reader scope but its facts cannot be read (not indexed yet, an emptied
+    scope after a failed re-index, a restart without the index cache); every fact of the reader scope is then ``incomplete``."""
+
+    registration_id: str
+    scope: ScopeRef
+    snapshot_id: str
+    documents: Tuple[Document, ...] = ()
+    facts: Tuple[DocumentFacts, ...] = ()
+    available: bool = True
+    reason: str = ""
+
+    @classmethod
+    def from_graph(cls, graph: ContractGraph, scope: ScopeRef, snapshot_id: str) -> "RegistrationFacts":
+        if scope.subject != graph.registration_id:
+            raise ScopeError("the scope belongs to another registration")
+        docs = tuple(graph.documents[p] for p in sorted(graph.documents))
+        return cls(graph.registration_id, scope, snapshot_id, docs, tuple(graph.linked.facts[p] for p in sorted(graph.linked.facts)))
+
+    @classmethod
+    def unavailable(cls, scope: ScopeRef, snapshot_id: str, reason: str) -> "RegistrationFacts":
+        return cls(scope.subject, scope, snapshot_id, (), (), False, reason)
+
+
+@dataclass(frozen=True)
+class Item:
+    """Where an event, a doubt, a statement or a clause comes from: everything a ``ResolvedFact`` evidence item needs."""
+
+    ref: str
+    scope: ScopeRef
+    registration_id: str
+    path: str                     # the path inside its registration
+    sha256: str
+    content_hash: str
+    start: int
+    end: int
+    quote: str
+    kind: str                     # clause | definition | restatement | change | precedence_clause | heading | recital | contract_id | passage
+    extractor: Extractor = RULE_EXTRACTOR
+    verified: bool = True
+    value: Optional[TypedValue] = None
+
+    @property
+    def locator(self) -> str:
+        return f"{self.path}#c{self.start}-{self.end}"
+
+    @property
+    def span(self) -> EvidenceSpan:
+        return EvidenceSpan.of_quote(self.locator, self.quote)
+
+
+@dataclass
+class SlotData:
+    """Everything the resolver needs for one slot, built once per reader scope."""
+
+    family: str                   # family key (the base's qualified path)
+    family_ref: str
+    key: str
+    label: str
+    term: str = ""
+    events: List[Event] = field(default_factory=list)
+    doubts: List[Doubt] = field(default_factory=list)
+
+
+@dataclass
+class FamilyData:
+    key: str
+    ref: str
+    base: str
+    members: List[str]
+    rules: List[Rule] = field(default_factory=list)
+    coverage: List[CoverageRecord] = field(default_factory=list)
+    partial: List[str] = field(default_factory=list)          # in-scope reasons a member was read in part
+    membership: Dict[str, str] = field(default_factory=dict)  # instrument -> its membership evidence item ref
+    spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
+    amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
+
+
+@dataclass
+class ScopeSnapshot:
+    """One reader scope, linked and indexed. Immutable once built; a member change builds a new one."""
+
+    reader_scope: X.ReaderScope
+    snapshot_id: str
+    members: Dict[str, str]                                    # scope key -> member snapshot id
+    families: Dict[str, FamilyData] = field(default_factory=dict)
+    slots: Dict[Tuple[str, str], SlotData] = field(default_factory=dict)
+    items: Dict[str, Item] = field(default_factory=dict)
+    instruments: Dict[str, Tuple[str, str]] = field(default_factory=dict)    # instrument key -> (registration id, path)
+    documents: Dict[Tuple[str, str], Tuple[str, str]] = field(default_factory=dict)   # (registration, path) -> (sha, text)
+    spans: Dict[Tuple[str, str], List[Tuple[int, int, Tuple[str, str], str]]] = field(default_factory=dict)
+    labels: Dict[str, List[Tuple[Tuple[str, ...], Tuple[str, str]]]] = field(default_factory=dict)
+    unavailable: List[str] = field(default_factory=list)       # reasons, naming in-scope registrations only
+    unavailable_registrations: List[str] = field(default_factory=list)
+    scopes: Dict[str, ScopeRef] = field(default_factory=dict)  # registration id -> scope
+    by_ref: Dict[str, Tuple[str, str]] = field(default_factory=dict)   # slot ref -> slot id
+
+    # ------------------------------------------------------------------ lookups (question time; no corpus scan)
+    def slots_named(self, question: str) -> List[Tuple[str, str]]:
+        """Slots whose label (a caption or defined term) the question names, as words."""
+        words = T.norm(question).split()
+        out: Set[Tuple[str, str]] = set()
+        for i, w in enumerate(words):
+            for toks, sid in self.labels.get(w, ()):
+                if tuple(words[i:i + len(toks)]) == toks:
+                    out.add(sid)
+        return sorted(out)
+
+    def slots_in(self, registration_id: str, path: str, start: int, end: int) -> List[Tuple[str, str]]:
+        """Slots stated or changed by a statement whose span overlaps ``[start, end)`` of a document."""
+        idx = self.spans.get((registration_id, path), [])
+        out: Set[Tuple[str, str]] = set()
+        lo = bisect.bisect_left(idx, (start - _MAX_ITEM_CHARS,))
+        for s, e, sid, _ref in idx[lo:]:
+            if s >= end:
+                break
+            if e > start:
+                out.add(sid)
+        return sorted(out)
+
+    def slot_by_ref(self, slot_ref: str) -> Optional[Tuple[str, str]]:
+        return self.by_ref.get(slot_ref)
+
+
+_MAX_ITEM_CHARS = 25_000
+
+
+# ------------------------------------------------------------------------------------------------ path qualification
+def _requalify(obj: Any, path: str, memo: Dict[int, Any]) -> Any:
+    """``obj`` with every ``Span.path`` (and ``DocumentFacts.document_path``) replaced by ``path``."""
+    if isinstance(obj, Span):
+        return replace(obj, path=path)
+    if isinstance(obj, tuple):
+        return tuple(_requalify(x, path, memo) for x in obj)
+    if is_dataclass(obj) and not isinstance(obj, type) and type(obj).__module__.endswith("contracts.model"):
+        key = id(obj)
+        if key in memo:
+            return memo[key]
+        changes = {}
+        for f in fields(obj):
+            v = getattr(obj, f.name)
+            nv = _requalify(v, path, memo)
+            if nv is not v:
+                changes[f.name] = nv
+        if isinstance(obj, DocumentFacts):
+            changes["document_path"] = path
+        out = replace(obj, **changes) if changes else obj
+        memo[key] = out
+        return out
+    return obj
+
+
+def _new_value(c) -> Optional[TypedValue]:
+    """The value a change gives its slot, when it states one: a set's or a patch's figure. A relative change's delta, a
+    deletion and a reference give none (a percent delta can change money, a duration or a count)."""
+    return c.value if c.op in ("set", "patch") else None
+
+
+def _kind_group(v: Optional[TypedValue]) -> Optional[str]:
+    """The kind a value belongs to for "could this change that slot": a rate counts as its quantity's kind. None for no value,
+    ``none`` and ``text`` (they could become anything)."""
+    if v is None:
+        return None
+    k = v.kind.value
+    if k == "rate":
+        k = v.quantity.kind.value if v.quantity is not None else "rate"
+    return None if k in ("none", "text") else k
+
+
+# ------------------------------------------------------------------------------------------------ timing
+@dataclass(frozen=True)
+class Timing:
+    effective: Optional[str]
+    earliest: str
+    expires: Optional[str]
+    condition: str = "n/a"        # met | unknown | n/a
+
+
+def _timing(L: Linked, q: str) -> Timing:
+    """When an instrument takes effect, from its own effect statements and the satisfaction statements of its family."""
+    f = L.facts[q]
+    ex = f.instrument.executed or ""
+    eff = [(i, e) for i, e in enumerate(f.effects) if e.applies_to < 0]
+    until = sorted(e.value.date for _, e in eff if e.kind == "until" and e.value is not None)
+    expires = until[0] if until else None
+    sat = {cl.index: L.facts[cl.notice].satisfactions[cl.satisfaction].date for cl in L.conditions if cl.path == q}
+    by_effect: Dict[int, List[Optional[str]]] = {}
+    for ci, c in enumerate(f.conditions):
+        by_effect.setdefault(c.effect, []).append(sat.get(ci))
+    later = [i for i, e in eff if e.kind == "later_of"]
+    if later:
+        li = later[0]
+        parts = [e.value.date for i, e in eff if i > li and e.kind == "on_date" and e.value is not None]
+        conds = by_effect.get(li, [])
+        if not conds or any(d is None for d in conds):
+            return Timing(None, max(parts) if parts else ex, expires, "unknown")
+        return Timing(max(parts + [d for d in conds if d]), ex, expires, "met")
+    dates: List[str] = []
+    unknown, cond = False, "n/a"
+    for i, e in eff:
+        if e.kind == "on_signature" and ex:
+            dates.append(ex)
+        elif e.kind == "after" and e.value is not None:
+            n = int(float(e.value.amount))
+            if e.counts_from == "signature":
+                if ex:
+                    dates.append(T.add_days(ex, n))
+                else:
+                    unknown = True
+            else:
+                ds = by_effect.get(i, [])
+                if not ds or any(d is None for d in ds):
+                    unknown, cond = True, "unknown"
+                else:
+                    dates.append(T.add_days(ds[0], n))
+                    cond = "met"
+        elif e.kind in ("on_date", "retroactive") and e.value is not None:
+            dates.append(e.value.date)
+    if unknown:
+        return Timing(None, ex, expires, "unknown")
+    if len(set(dates)) > 1:
+        return Timing(None, min(dates), expires, "unknown")      # two different effective dates stated: which one is not told
+    if dates:
+        return Timing(dates[0], dates[0] if not ex else min(ex, dates[0]), expires, cond)
+    return Timing(ex or None, ex, expires, "n/a" if ex else "unknown")
+
+
+def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
+    f = L.facts[q]
+    c = f.changes[index]
+    own = sorted({e.value.date for e in f.effects if e.applies_to == index and e.kind == "on_date" and e.value is not None})
+    if c.conditions:
+        return Timing(None, inst.effective or inst.earliest, inst.expires, "unknown")
+    if own and inst.effective is not None:
+        if len(own) > 1:
+            return Timing(None, own[0], inst.expires, "unknown")
+        return Timing(own[0], own[0], inst.expires, inst.condition)
+    return inst
+
+
+# ------------------------------------------------------------------------------------------------ the linker
+class _Builder:
+    def __init__(self, reader: X.ReaderScope, regs: Sequence[RegistrationFacts], policy: Optional[LinkPolicy],
+                 proposer: Optional[RelationProposer]) -> None:
+        self.reader, self.regs, self.policy, self.proposer = reader, regs, policy, proposer
+        self.qual: Dict[str, Tuple[RegistrationFacts, Document]] = {}
+        self.docs: Dict[str, Document] = {}
+        self.chash: Dict[str, str] = {}
+
+    def run(self) -> ScopeSnapshot:
+        reader = self.reader
+        members = {r.scope.key(): r.snapshot_id for r in self.regs}
+        snap_id = content_hash({"schema": SCOPE_SCHEMA, "reader_scope": reader.digest, "resolver": RESOLVER_VERSION,
+                                "members": sorted([k, v] for k, v in members.items())})
+        S = ScopeSnapshot(reader, snap_id, members)
+        S.scopes = {r.registration_id: r.scope for r in self.regs}
+        facts: List[DocumentFacts] = []
+        for i, r in enumerate(sorted(self.regs, key=lambda r: r.scope.key())):
+            if not r.available:
+                S.unavailable_registrations.append(r.registration_id)
+                S.unavailable.append(f"the folder registered as {r.registration_id} is not indexed ({r.reason or 'no facts'}): "
+                                     "re-register it")
+                continue
+            by_path = {f.document_path: f for f in r.facts}
+            for d in r.documents:
+                f = by_path.get(d.path)
+                if f is None or f.sha256 != d.sha256:
+                    S.unavailable.append(f"{r.registration_id}: {d.path} was not indexed in this version")
+                    continue
+                q = f"r{i}/{d.path}"
+                self.qual[q] = (r, d)
+                self.docs[q] = Document(q, d.text)
+                self.chash[q] = content_hash({"text": d.text})
+                facts.append(_requalify(f, q, {}))
+                S.documents[(r.registration_id, d.path)] = (d.sha256, d.text)
+                S.instruments[q] = (r.registration_id, d.path)
+        L = link(facts, self.policy)
+        assertions, changes = verify_linked(self.docs, L)
+        proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], L), self.docs, L) \
+            if self.proposer is not None else []
+        self.L, self.S = L, S
+        self._families(assertions, changes, proposals)
+        for sid, sd in S.slots.items():
+            S.by_ref[X.slot_ref(sd.family_ref, sd.key)] = sid
+            if "§" in sd.key:
+                continue
+            toks = tuple(sd.key.split())
+            if toks:
+                S.labels.setdefault(toks[0], []).append((toks, sid))
+        for k in S.spans:
+            S.spans[k].sort()
+        return S
+
+    # refs ---------------------------------------------------------------------------------------------------------------
+    def inst_ref(self, q: str) -> str:
+        r, d = self.qual[q]
+        return X.instrument_ref(r.registration_id, d.path, d.sha256)
+
+    def item(self, ref: str, span: Span, kind: str, *, value: Optional[TypedValue] = None, verified: bool = True,
+             extractor: Extractor = RULE_EXTRACTOR) -> str:
+        if ref in self.S.items:
+            return ref
+        r, d = self.qual[span.path]
+        self.S.items[ref] = Item(ref, r.scope, r.registration_id, d.path, d.sha256, self.chash[span.path], span.start, span.end,
+                                 span.quote, kind, extractor, verified, value)
+        return ref
+
+    def index(self, span: Span, sid: Tuple[str, str], ref: str) -> None:
+        r, d = self.qual[span.path]
+        self.S.spans.setdefault((r.registration_id, d.path), []).append((span.start, span.end, sid, ref))
+
+    # families -----------------------------------------------------------------------------------------------------------
+    def _families(self, assertions, changes, proposals) -> None:
+        L, S = self.L, self.S
+        timing = {q: _timing(L, q) for q in L.facts}
+        established = {q for q, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")}
+        verified_changes = {(c.path, c.index): c for c in changes if c.state == VERIFIED_RULE and c.path in established}
+        refuted_changes = [c for c in changes if c.state != VERIFIED_RULE]
+        resolved = {(r.path, r.index): r for r in L.resolved}
+        fams = sorted({m.family for m in L.memberships.values()})
+        for fam in fams:
+            base = L.facts[fam].instrument
+            fref = X.family_ref(self.inst_ref(fam), [T.norm(p) for p in base.parties], base.executed)
+            members = L.members(fam)
+            F = FamilyData(fam, fref, fam, members, amended=any(q != fam for q in members))
+            S.families[fam] = F
+            for q in members:
+                r, d = self.qual[q]
+                F.spans.add(r.scope)
+                f = L.facts[q]
+                unread = [s for (p, _i, _k) in L.unread_statements if p == q for s in [_k]]
+                partial = bool(f.partial_reasons or unread)
+                F.coverage.append(CoverageRecord(r.registration_id, d.sha256, COVERAGE_RELATION,
+                                                 CoverageStatus.PARTIAL if partial else CoverageStatus.COMPLETE))
+                if partial:
+                    why = list(f.partial_reasons) + ([f"{len(unread)} value statement(s) without change wording"] if unread else [])
+                    F.partial.append(f"{d.path} was read in part: {'; '.join(why)}"[:480])
+                m = L.memberships[q]
+                kind = {"heading": "heading", "dated": "recital", "contract_id": "contract_id"}.get(m.evidence, "")
+                span = m.span if m.span is not None and m.span.path == q else (f.instrument.title_span or f.instrument.executed_span)
+                if kind and span is not None:
+                    if m.evidence == "dated" and f.instrument.title_span is not None and span.start == f.instrument.title_span.start:
+                        kind = "heading"
+                    F.membership[q] = self.item(f"{self.inst_ref(q)}#instrument_of", span, kind)
+            for pl in L.precedences:
+                if pl.path not in members:
+                    continue
+                pr = L.facts[pl.path].precedences[pl.index]
+                ref = self.item(f"{self.inst_ref(pl.path)}#p{pl.index}", pr.span, "precedence_clause")
+                F.rules.append(Rule(ref, pr.kind, pl.path, timing[pl.path].effective, L.facts[pl.path].instrument.executed or "",
+                                    pl.higher, pl.lower))
+            for key, _info in sorted(L.slots.get(fam, {}).items()):
+                label = key
+                S.slots[(fam, key)] = SlotData(fam, fref, key, label)
+        # statements
+        counts: Dict[str, int] = {}
+        for a in assertions:
+            if a.state != VERIFIED_RULE or a.path not in established:
+                continue
+            q, asr = a.path, a.assertion
+            prov = X.provision_ref(self.inst_ref(q), asr.clause)
+            counts[prov] = k = counts.get(prov, 0) + 1
+            sid = (a.family, a.key)
+            sd = S.slots.get(sid)
+            if sd is None:
+                continue
+            inst = L.facts[q].instrument
+            base = q == a.family and inst.kind == "base"
+            kind = "definition" if asr.via == "term" else ("clause" if base else "restatement")
+            ref = self.item(f"{prov}#a{k}", asr.span, kind, value=asr.value)
+            t = timing[q]
+            if asr.via == "term":
+                sd.term = asr.label
+            sd.label = asr.label if sd.label == sd.key else sd.label
+            sd.events.append(Event(ref, "state" if base else "set", q, kind, asr.value, t.effective, t.earliest, t.expires,
+                                   inst.executed or "", len(sd.events), condition=t.condition))
+            self.index(asr.span, sid, ref)
+        # changes
+        root_slot: Dict[Tuple[str, int], Optional[str]] = {}
+
+        def slot_of_change(path: str, idx: int, d: int = 0) -> Optional[str]:
+            if (path, idx) in root_slot:
+                return root_slot[(path, idx)]
+            r = resolved.get((path, idx))
+            out = None
+            if r is not None and d < 8:
+                if r.target.startswith("slot:"):
+                    out = r.target[5:]
+                elif r.target.startswith("change:"):
+                    p2, i2 = r.target[7:].rsplit("#", 1)
+                    out = slot_of_change(p2, int(i2), d + 1)
+            root_slot[(path, idx)] = out
+            return out
+
+        def change_ref(path: str, idx: int) -> str:
+            c = L.facts[path].changes[idx]
+            return f"{X.provision_ref(self.inst_ref(path), c.clause)}#c{idx}"
+
+        revokes, restates = [], []
+        for (q, idx), v in sorted(verified_changes.items()):
+            c = v.change
+            fam = v.family
+            t = _change_timing(L, q, idx, timing[q])
+            inst = L.facts[q].instrument
+            ref = self.item(change_ref(q, idx), c.span, "change", value=c.value)
+            if v.target_kind == "instrument":
+                if c.op == "revoke":
+                    revokes.append((fam, q, idx, v.target_path, ref, t))
+                elif c.op == "restate":
+                    restates.append((fam, q, idx, ref, t))
+                continue
+            key = v.target_key if v.target_kind == "slot" else slot_of_change(q, idx)
+            sd = S.slots.get((fam, key or ""))
+            if sd is None:
+                self._family_doubt(fam, Doubt(ref, q, "ambiguous_target", t.effective, t.earliest, _new_value(c)), c.span)
+                continue
+            target = change_ref(v.target_path, v.target_index) if v.target_kind == "change" else ""
+            op = "patch" if v.target_kind == "change" else c.op
+            sd.events.append(Event(ref, op, q, "change", c.value, t.effective, t.earliest, t.expires, inst.executed or "", idx,
+                                   target=target, ref_slot=v.ref_key, condition=t.condition))
+            self.index(c.span, (fam, sd.key), ref)
+        # a restatement that restates and supersedes ends every slot of the family from its effective date; what it states again
+        # (its own statements, after the marker) applies from then on
+        for fam, q, idx, ref, t in restates:
+            for sid, sd in S.slots.items():
+                if sid[0] == fam:
+                    sd.events.append(Event(ref, "restate", q, "change", None, t.effective, t.earliest, t.expires,
+                                           L.facts[q].instrument.executed or "", -1 - idx, condition=t.condition))
+        # a change whose new value is of another kind than every original statement of its slot cannot be a change of it (S4)
+        for sd in S.slots.values():
+            kinds = {_kind_group(e.value) for e in sd.events if e.op == "state" or (e.op == "set" and e.kind == "restatement")}
+            kinds.discard(None)
+            if not kinds:
+                continue
+            keep = []
+            for e in sd.events:
+                g = _kind_group(e.value) if e.op in ("set", "patch") and e.kind == "change" else None
+                if g is not None and g not in kinds:
+                    sd.doubts.append(Doubt(e.ref, e.instrument, "ambiguous_target", e.effective, e.earliest))
+                else:
+                    keep.append(e)
+            sd.events = keep
+        # revocations, to a fixed point: a revocation of an instrument that itself revokes reaches every slot that one reaches
+        for _ in range(MAX_REVOCATION_DEPTH):
+            added = False
+            for fam, q, idx, target_path, ref, t in revokes:
+                for sid, sd in S.slots.items():
+                    if sid[0] == fam and any(e.instrument == target_path for e in sd.events) and not any(e.ref == ref for e in sd.events):
+                        sd.events.append(Event(ref, "revoke", q, "change", None, t.effective, t.earliest, t.expires,
+                                               L.facts[q].instrument.executed or "", idx, target=target_path))
+                        added = True
+            if not added:
+                break
+        # doubts: unresolved and refuted changes of members, instruments of unknown membership, proposals
+        for u in L.unresolved:
+            fam = L.family_of(u.path)
+            if fam is None:
+                continue
+            c = L.facts[u.path].changes[u.index]
+            t = _change_timing(L, u.path, u.index, timing[u.path])
+            ref = self.item(change_ref(u.path, u.index), c.span, "change", value=c.value, verified=False)
+            keys = self._candidate_slots(fam, u.candidates, slot_of_change)
+            if u.reason == "old_value_mismatch" and c.old is not None and keys is not None:
+                # the stated old value names the slot actually meant: every slot that ever stated it is in doubt too
+                old_key = json.dumps(c.old.value_key(), sort_keys=True)
+                keys = sorted(set(keys) | {sid[1] for sid, sd in S.slots.items() if sid[0] == fam and any(
+                    e.value is not None and json.dumps(e.value.value_key(), sort_keys=True) == old_key for e in sd.events)})
+            self._doubt(fam, keys, Doubt(ref, u.path, "ambiguous_target", t.effective, t.earliest, _new_value(c)), c.span)
+        for v in refuted_changes:
+            if v.family not in S.families:
+                continue
+            t = _change_timing(L, v.path, v.index, timing[v.path])
+            ref = self.item(change_ref(v.path, v.index), v.change.span, "change", value=v.change.value, verified=False)
+            key = v.target_key if v.target_kind == "slot" else (slot_of_change(v.path, v.index) if v.target_kind == "change" else None)
+            self._doubt(v.family, [key] if key else None, Doubt(ref, v.path, "ambiguous_target", t.effective, t.earliest,
+                                                                 _new_value(v.change)), v.change.span)
+        for q, m in sorted(L.memberships.items()):
+            if m.evidence in ("heading", "dated", "contract_id"):
+                continue
+            # membership by a measurement-only policy rule: the instrument's changes never apply, they make their slots doubtful
+            self._unestablished(q, [m.family], timing[q], change_ref)
+        for u in L.unknown_memberships:
+            cands = self._unknown_candidates(u.path)
+            if cands:
+                self._unestablished(u.path, cands, timing[u.path], change_ref)
+        for o in proposals:
+            if o.state != PROPOSED:
+                continue
+            x = o.change or o.assertion
+            fam = L.family_of(o.proposal.path)
+            if x is None or fam is None:
+                continue
+            span = o.change.change.span if o.change is not None else o.assertion.assertion.span
+            key = o.change.target_key if o.change is not None else o.assertion.key
+            ref = self.item(f"{X.provision_ref(self.inst_ref(o.proposal.path), (o.change.change if o.change else o.assertion.assertion).clause)}"
+                            f"#p{'c' if o.change else 'a'}{span.start}", span, "change" if o.change else "clause",
+                            verified=False, extractor=o.proposal.proposer,
+                            value=(o.change.change.value if o.change else o.assertion.value))
+            t = timing[o.proposal.path]
+            self._doubt(fam, [key], Doubt(ref, o.proposal.path, "proposed_only", t.effective, t.earliest), span)
+
+    def _candidate_slots(self, fam: str, candidates: Sequence[str], slot_of_change) -> Optional[List[str]]:
+        """The slots an unresolved change may name; None when they cannot be told (then: every slot of the family)."""
+        if not candidates:
+            return None
+        L = self.L
+        out: List[str] = []
+        for cand in candidates:
+            if cand.startswith("slot:"):
+                out.append(cand[5:])
+            elif cand.startswith("change:"):
+                p, i = cand[7:].rsplit("#", 1)
+                k = slot_of_change(p, int(i))
+                if k is None:
+                    return None
+                out.append(k)
+            elif cand.startswith("instrument:"):
+                return None
+            elif "#" in cand:
+                p, clause = cand.rsplit("#", 1)
+                if p not in L.facts:
+                    return None
+                f = L.facts[p]
+                keys = {slot_of_assertion(L, p, a.key, a.clause) for a in f.assertions if a.clause == clause}
+                keys |= {T.slot_key_of(pr.caption) for pr in f.provisions if pr.clause == clause and pr.caption}
+                keys |= {T.slot_key_of(t.term) for t in f.terms if t.clause == clause}
+                keys = {k for k in keys if (fam, k) in self.S.slots}
+                if not keys:
+                    return None
+                out.extend(sorted(keys))
+            else:
+                return None
+        out = [k for k in out if (fam, k) in self.S.slots]
+        return out or None
+
+    def _doubt(self, fam: str, keys: Optional[Sequence[str]], d: Doubt, span: Span) -> None:
+        if keys is None:
+            self._family_doubt(fam, d, span)
+            return
+        for k in keys:
+            sd = self.S.slots.get((fam, k))
+            if sd is not None:
+                sd.doubts.append(d)
+                self.index(span, (fam, k), d.ref)
+
+    def _family_doubt(self, fam: str, d: Doubt, span: Optional[Span] = None) -> None:
+        """A doubt whose slot cannot be told: every slot of the family it could change. A change that states a typed value can
+        only change a slot whose value is of the same kind (money, duration, percent, count, date), so a slot whose every stated
+        value is of another kind is left alone; a slot with no typed value, or one that once stated "none", is always included,
+        and so is every slot when the change states no typed value (a deletion, a revocation)."""
+        group = _kind_group(d.value)
+        for sid, sd in self.S.slots.items():
+            if sid[0] != fam:
+                continue
+            if group is not None:
+                kinds = {_kind_group(e.value) for e in sd.events if e.value is not None and e.op in ("state", "set")}
+                if kinds and None not in kinds and group not in kinds:
+                    continue
+            sd.doubts.append(d)
+            if span is not None:
+                self.index(span, sid, d.ref)
+
+    def _unknown_candidates(self, q: str) -> List[str]:
+        """Families an instrument of unknown membership may belong to: its words name a member instrument by title, and no date
+        or parties it states contradict that instrument (a different date or other parties name another contract)."""
+        L = self.L
+        f = L.facts[q]
+        if not f.instrument.is_executed:
+            return []
+        out: Set[str] = set()
+        own = tuple(sorted({T.norm(p) for p in f.instrument.parties if T.norm(p)}))
+        for b in f.instrument.base_refs:
+            for p, m in L.memberships.items():
+                if p == q:
+                    continue
+                if not title_matches(b.title, L.facts[p].instrument):
+                    continue
+                if b.date and b.date != L.facts[p].instrument.executed:
+                    continue
+                if not b.date and self.qual[q][0].registration_id != self.qual[m.family][0].registration_id:
+                    continue                      # decision S2: a title-only reference counts only in the base's own folder
+                fam_parties = tuple(sorted({T.norm(x) for x in L.facts[m.family].instrument.parties if T.norm(x)}))
+                if (b.parties and tuple(sorted({T.norm(x) for x in b.parties})) != fam_parties) or (own and own != fam_parties):
+                    continue
+                out.add(m.family)
+        return sorted(out)
+
+    def _unestablished(self, q: str, families: Sequence[str], t: Timing, change_ref) -> None:
+        """The changes of an instrument whose membership is not established: each makes the slots it names unresolved."""
+        L = self.L
+        f = L.facts[q]
+        for idx, c in enumerate(f.changes):
+            ref = self.item(change_ref(q, idx), c.span, "change", value=c.value, verified=False)
+            for fam in families:
+                keys: Optional[List[str]] = None
+                if c.target.kind == "slot":
+                    keys = [c.target.key] if (fam, c.target.key) in self.S.slots else []
+                elif c.target.kind == "locator" and not c.target.title:
+                    keys = None
+                else:
+                    keys = None
+                if keys == []:
+                    continue
+                self._doubt(fam, keys, Doubt(ref, q, "membership_not_established", t.effective, t.earliest, _new_value(c)), c.span)
+
+
+def link_scope(reader_scope: X.ReaderScope, registrations: Iterable[RegistrationFacts], *,
+               policy: Optional[LinkPolicy] = None, proposer: Optional[RelationProposer] = None) -> ScopeSnapshot:
+    """Link one reader's registrations and index every slot. Every registration must be a scope of ``reader_scope``; a scope
+    of the reader scope with no registration given is reported unavailable (its facts are unknown, so every fact is
+    incomplete)."""
+    regs = list(registrations)
+    keys = {r.scope.key() for r in regs}
+    if len(keys) != len(regs):
+        raise ScopeError("a registration is given twice")
+    for r in regs:
+        if not reader_scope.contains(r.scope):
+            raise ScopeError(f"registration {r.registration_id!r} is not in the reader scope")
+        if r.scope.subject != r.registration_id:
+            raise ScopeError("a registration's scope names another registration")
+    for s in reader_scope.scopes:
+        if s.key() not in keys:
+            regs.append(RegistrationFacts.unavailable(s, content_hash({"unindexed": s.canonical_form()}), "not indexed"))
+    return _Builder(reader_scope, regs, policy, proposer).run()
+
+
+def registration_of(graph: ContractGraph, scope: ScopeRef, snapshot_id: str) -> RegistrationFacts:
+    return RegistrationFacts.from_graph(graph, scope, snapshot_id)
+
+
+__all__ = ["COVERAGE_RELATION", "FamilyData", "Item", "RESOLVER_VERSION", "RegistrationFacts", "ScopeError", "ScopeSnapshot",
+           "SlotData", "Timing", "link_scope", "registration_of"]
+
+

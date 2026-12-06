@@ -588,9 +588,26 @@ def _statements(L: Linked) -> None:
     change that no rule reads, so it is recorded as unread and the instrument's coverage is partial."""
     for p in sorted(L.memberships):
         fam = L.memberships[p].family
+        slots = L.slots.get(fam, {})
         for i, s in enumerate(L.facts[p].statements):
-            if s.key in L.slots.get(fam, {}):
-                L.unread_statements.append((p, i, s.key))
+            # the subject is a slot, or names one ("the Monthly Fee for Site B", "the Monthly Fees"): it may change that slot
+            words = f" {_singular(s.key)} "
+            hit = s.key if s.key in slots else next((k for k in sorted(slots) if "§" not in k and f" {_singular(k)} " in words), None)
+            if hit is not None:
+                L.unread_statements.append((p, i, hit))
+
+
+def _singular(key: str) -> str:
+    """Each word of a key in a singular form ("monthly fees" -> "monthly fee", "penalties" -> "penalty"), so a subject in the
+    plural names the same slot."""
+    out = []
+    for w in key.split():
+        if len(w) > 4 and w.endswith("ies"):
+            w = w[:-3] + "y"
+        elif len(w) > 3 and w.endswith("s") and not w.endswith(("ss", "us", "is")):
+            w = w[:-1]
+        out.append(w)
+    return " ".join(out)
 
 
 def _precedence(L: Linked) -> None:

@@ -5,8 +5,8 @@ runtime-contracts v0.3.19: instruments, families, parties, provisions, defined t
 changes, effects, conditions, precedence clauses and register listings. Each item is grounded in a verbatim span of the
 document version it was read from. It needs the optional `graph` extra.
 
-It does not decide which value is in force. That is the resolver's job (phase P2c), which reads these items. It calls no
-model.
+It does not decide which value is in force: the resolver does, from these items
+([contract-resolution.md](contract-resolution.md)). It calls no model.
 
 ## Pipeline
 
@@ -95,14 +95,16 @@ change keeps its reason and its candidates. The candidates are written as `core.
 | `refuted` | not written; reported with its reasons |
 
 Coverage is recorded per document version and relation type. It is `partial` when a document was not read in full
-(length bounds).
+(length bounds), or when an instrument other than the base has a sentence that states a typed value or uses structural wording
+(inserted, renumbered, moved, superseded, ceases to apply) that no rule reads; a value sentence whose subject can be named is
+kept as a statement instead, and the linker counts it only when the subject names a slot of the family.
 
 ## Updates, deletions, revocation
 
 The registration's scope content is replaced as a whole on every index run. A changed document is a new instrument version
 with new refs, so its old items disappear. A deleted document's items, relations and coverage disappear. Revocation drops the
 scope. Each of these changes the scope's `snapshot_id`; an index run over unchanged documents keeps it. Links across
-registrations belong to the reader-scope linker (P2c).
+registrations belong to the reader-scope linker ([contract-resolution.md](contract-resolution.md)).
 
 Reading is bounded deterministically: a work budget (rule attempts per document) marks coverage `partial` when exceeded, so
 the same text always gives the same facts. A wall-clock watchdog only guards against a stall; when it fires the coverage is

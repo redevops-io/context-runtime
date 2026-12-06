@@ -11,8 +11,16 @@ precedence clauses and register listings), each grounded in a verbatim evidence 
 * :func:`build` / :class:`ContractGraph` (``graph``): the pipeline and the graph items; :class:`ContractIndexer` (``index``):
   writing one registration's scope in one transaction, re-reading changed documents only.
 
-Nothing here resolves which value is in force (that is the resolver, phase P2c) or calls a model. Needs the optional ``graph``
-extra (runtime-contracts with ``runtime_contracts.graph``).
+The resolver (phase P2c) reads these facts back per reader scope and decides which value of each slot is in force as of a date:
+
+* :func:`link_scope` (``scope``): one reader's registrations linked together (a cross-folder amendment counts only for a reader of
+  both folders), every slot's verified events, doubts and coverage indexed once;
+* :func:`resolve_events` (``resolve``): one slot's status and value as of a date (the ER-01 rules under the runtime-contracts
+  chain rules);
+* :func:`resolve_context` (``context``): the runtime-contracts ``ResolvedContext`` every consumer renders from, touching only the
+  slots a question names or its passages show; :class:`ReaderScopeResolver` binds each answer to one snapshot.
+
+Nothing here calls a model. Needs the optional ``graph`` extra (runtime-contracts with ``runtime_contracts.graph``).
 """
 from __future__ import annotations
 
@@ -24,16 +32,21 @@ except ImportError as exc:                                   # pragma: no cover 
         "context_runtime.contracts needs runtime-contracts >= 0.3.19 (runtime_contracts.graph.x_contracts): "
         "`pip install context-runtime[graph]`") from exc
 
+from .context import PassageRef, ReaderScopeResolver, SnapshotChanged, resolve_context
 from .extract import CHANGE_FORMS, extract_document
 from .graph import ContractGraph, FactsCache, build
 from .index import ContractIndexer, IndexReport
 from .link import LinkPolicy, Linked, link
 from .model import Document, DocumentFacts, Span
 from .proposals import ProposalOutcome, ProposedRelation, RelationProposer, admit
+from .resolve import Doubt, Event, Outcome, Rule, resolve_events
+from .scope import RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 from .verify import PROPOSED, REFUTED, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
 __all__ = [
-    "CHANGE_FORMS", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "FactsCache", "IndexReport", "LinkPolicy", "Linked",
-    "PROPOSED", "ProposalOutcome", "ProposedRelation", "REFUTED", "RelationProposer", "Span", "VERIFIED_RULE",
-    "VerifiedAssertion", "VerifiedChange", "admit", "build", "extract_document", "link", "verify_linked",
+    "CHANGE_FORMS", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "Doubt", "Event", "FactsCache", "IndexReport",
+    "LinkPolicy", "Linked", "Outcome", "PROPOSED", "PassageRef", "ProposalOutcome", "ProposedRelation", "REFUTED", "ReaderScopeResolver",
+    "RegistrationFacts", "RelationProposer", "Rule", "ScopeError", "ScopeSnapshot", "SnapshotChanged", "Span", "VERIFIED_RULE",
+    "VerifiedAssertion", "VerifiedChange", "admit", "build", "extract_document", "link", "link_scope", "resolve_context",
+    "resolve_events", "verify_linked",
 ]
