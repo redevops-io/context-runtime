@@ -174,7 +174,7 @@ What a sentence then does (`proposals.classify`; the resolver applies it per slo
 | answer | effect |
 |---|---|
 | a proposal that passed (`verified_model` or `proposed`) | its slot is `unresolved`, with the proposed value as a labelled candidate; other slots of the family are unaffected |
-| `none`, high or medium confidence | nothing (a decoy: a one-off fee, a day rate, another obligation); a sentence whose subject names a slot still makes that slot `incomplete` |
+| `none`, high or medium confidence | nothing (a decoy: a one-off fee, a day rate, another obligation); a sentence whose subject names a slot still makes that slot `incomplete`, and a definition of a term with a value ('"Service Charge" means …') makes every slot it could change `incomplete` |
 | a refuted proposal, an answer outside the schema, a value not written in the sentence, a low-confidence answer, conflicting proposals, a document that addresses a reader | every slot the sentence could change is `incomplete`: the slot its subject names and every slot whose stated values share the sentence's value kind (a percentage could change any slot) |
 | a sentence naming several slots by their labels | the named slots that were not proposed are `incomplete` |
 | unavailable (no answer, a timeout, another model) | the rules' reading stands for that document: its unread statements make the family `incomplete`, and its in-force facts carry the disclosed limit |

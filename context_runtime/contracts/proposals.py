@@ -41,7 +41,8 @@ whether it ever may).
 
 **The gate** (:func:`classify`). A candidate sentence with an admitted proposal (``verified_model`` or ``proposed``) makes the
 slot it names unresolved. A ``no_slot`` answer given with high or medium confidence lets a sentence the rules tied to no slot
-pass (a decoy); it never clears a sentence whose subject names a slot. Everything else leaves every slot the sentence could
+pass (a decoy); it never clears a sentence whose subject names a slot, nor a definition of a term with a value
+('"Service Charge" means the monthly amount of USD 15,000.'). Everything else leaves every slot the sentence could
 change incomplete (the slot the rules tied it to, and every slot whose stated values share the sentence's value kind): a
 refuted or invalid answer, a low-confidence answer, conflicting proposals, and a sentence that addresses a reader like an
 instruction. When a sentence names several slots by their labels, the ones not proposed stay incomplete too. Outcomes are
@@ -127,6 +128,7 @@ class Candidate:
     rule_slot: str = ""           # the slot the rules tie it to (its subject names it), or ""
     kinds: Tuple[str, ...] = ()   # the kind groups of the values it states
     hostile: bool = False         # its document addresses a reader or a model somewhere: nothing in it is ever cleared
+    defines: bool = False         # it defines a term with a value ('"Service Charge" means ...'): never cleared as a decoy
 
 
 @dataclass(frozen=True)
@@ -221,7 +223,7 @@ def candidates_of(L: Linked, documents: Mapping[str, Document]) -> Dict[str, Lis
                 continue
             seen.add((sp.start, sp.end))
             rows.append(Candidate(f"{p}#c{sp.start}-{sp.end}", p, fam, sp.start, sp.end, sp.quote, "statement",
-                                  rule_hit.get((p, i), ""), _kinds_in(sp.quote), hostile))
+                                  rule_hit.get((p, i), ""), _kinds_in(sp.quote), hostile, s.via == "term"))
         for u in f.unresolved:
             if u.reason != "unread_value" or (u.span.start, u.span.end) in seen:
                 continue
@@ -545,6 +547,10 @@ def _classify_one(c: Candidate, r: Reading, docs: Dict[str, Document], L: Linked
     if r.verdict == "no_slot":
         if r.confidence == "low":
             return SentenceOutcome(c, "low_confidence", blocked=could, detail="no slot, with low confidence")
+        if c.defines:
+            # an amending instrument that defines a term with a value defines it for a reason: a "none" is not enough to
+            # clear it (the model's word alone never decides that a sentence changes nothing it could change)
+            return SentenceOutcome(c, "definition_not_cleared", blocked=could, detail="a definition with a value")
         return SentenceOutcome(c, "no_slot", blocked=(c.rule_slot,) if c.rule_slot else ())
     if r.verdict != "mapped" or not r.proposals:
         return SentenceOutcome(c, "invalid", blocked=could, detail=r.detail)

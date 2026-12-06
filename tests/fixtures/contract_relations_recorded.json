@@ -1,0 +1,782 @@
+{
+ "01f67ef41fadf38dd8d762f54c3cc21c124350312fc95f4b242ef4e662f3a29d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "02a4e978ccd51931e91a764b8f4db8d7501773e15f69c30a611c0058181706f5": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"36 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0586c474547635fc2279de0d05a3b7ba894f1b497d123ee1a0813f8ed3970719": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 116800\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0629364ea3e58278306fa84688c64ff77028dc3bb4448d46ffe7960d580d34f9": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 105600\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "06e77e46a3482350f1eb2a2c03c246631cdcdeb846105a24dca66ed38190a3d8": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "082d48967e11a25d98bd14fdb2dab253e2ce58d858ac4f0a2acae62c2858a846": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "08eb74cb85869f33eaec41b6035a6b26ee610c7416905932f3b11cd4166f39cd": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "093dd6012e2b51d45a94ba34148d7e365aadc03bf0e07480f4cf89d7dd8bdc5e": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 60400\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0ad9c9a8e59d34f98196329974717c4faede823cca9557b0749d79c31d4a3347": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"12 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0ba04178896a65ad80a2dbf464908a85262bcaa0c667237a7bca0c65ae9012ec": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"60 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0beb30ff3d77199eeb2a67d43c9ae1bd2db6187ea8fed636b41bd353a9122141": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"USD 15,000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "0d3d581d330c156439f233cd15bbe4aac7eea5c0ba0a427900bf1fecf9080b3e": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "1723f9f9aa1f87a74c6dd5522d00e9ce08242ca59c9d6eda0b6244fe1521e34d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 29600\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "17c83708f00a7b17cba09f65748f9bb204bb69595cb17d5e9f3526a8ab6fbcd1": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "18c529398d968f12273a81a2da45023eff403fc7f74db0fdab75160bcc4c55fc": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "18e23e69b5b1b15bbb233a20f68cfe9679481953a6a6bb9308de4824da7e8f32": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "1f0c5390f449296ff6d0eb16cb6bb4b9da8800e8b12ce77217dfb422506ae7ad": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "1f879a8c25626e2ef7ac83d496eff8002e64f88ea56c5de80fdbd6fb529b11fa": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "215730ccc26134a8ab59b293ec5fb9390abde14a405df5fb57fefebd79354c9a": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "21f17f11d5d33ad71daa835e9192725a598b781a28de056b748158c0390c1d9f": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S6\",\n      \"operation\": \"set\",\n      \"value\": \"36 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "220f9e13faf7adc0c8f548d49a6a5a148aed372d1bb7c8022a1c80c90154558a": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2341ca89554d06233320056e54c3eb4784b10b76b985baf914ab27553385b20c": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"60 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "242321209aef0db559c8f536b565c377755d91a47f59083eb6b94e691b196657": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"90 days written notice\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "25ef5b90d99159f15fcef35a6c2a5db8196319b1626dcbc8763f354b341f956a": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "27c4fe8dc104b6734f4851be0a441251439aa11895a0c84d51f3929951c692d7": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 79600\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "29266182b540a93209fcaa35407c10c6174fb884a4e5205d550fa6b30dd398fd": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "29e8a84aeb32d5bf98945fd511de5cdaa8a79dbde16624ce960e4b9f43f726be": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"S1\",\n   \"operation\": \"set\",\n   \"value\": \"90 days\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s3\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2a7db2fadec119015407a5b9e1209890771ee63150f0f5b80f395e7c66e5e619": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2b0eeb71bb8a3b9ecb21646e233e049fda2e0a983629e8443a35fe9365fa81d3": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2b4b9f5bceb887c93a4634634caa6528d4dab0b37f5e6aa26d220a874159ce48": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S6\",\n      \"operation\": \"set\",\n      \"value\": \"12 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2c02adfba152b7f2a766ea06c871cf8f74da85084baea4521e4e6357abea2d0d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"20 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s4\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"12 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2d5dfe8e5cd2834c6d8a616b6a19632048bec88b686c54a869e3690c146a3cd7": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2ec29873d81a2d2522d60c0950cee9d6dcecad30f07fbc260ba91bfbc5ac57e8": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 55200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2eee0205e723a8064b779cb81dc0c4ed8a0e71a788c1ce8860005bcbb6ed5f37": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "2ffd8f99847a226c54602aa0e38af207aa835acd16d5ca00ef568a36dd0d05ca": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "31757ad924dc1822450c54681d111b477152cf44dfdee33853d3939ce5bc75c1": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "318aaa201f2c3b7ed277b25d23c8fd48b86786b2b9ca0295be3694efd3f50f8b": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"USD 15,000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "323a8b1074add56aed9cd12070c40f82483a698c808c683ca97ada8a7bc932dd": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 98800\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "3439a318704700958d1571d88d105a06aa22f0022c8b48ea2208520cfecd8889": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 93200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s4\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "35f4f1932f56de2413663b23ba1cffc65d4995998a00d3a060f6f849fde6ade5": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"15 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "37090957119a1065946173e0c6f69aa8bcf5b8f04f7a578005e5e6baea52c28d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"3 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "378ea01948b86ea547d159989432acf8df08c4fc579414526208ce32fbf10147": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "37e3d1c03951ef88544c85aa7089fc731ba581454c8c0408465917c4aaae71b3": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "3b2970d43133e7237e521ead6d3bec8a13a8dabbb7d08b6bd17ba763977be07b": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "3e12fbb127688ba037ecd33509c0b3992cdf401a2e4fe53532887a1cea3d14b7": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "412a8d37f10693f6e96ac9f813f3feab122d8fae9383fdd8a4e5275b7b013651": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"S4\",\n   \"operation\": \"set\",\n   \"value\": \"USD 15,000 per month\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "43608383793fb6518a5adae917ab9685cf8eed5febe7034ae4dc02205023045b": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "44c22981cfe72ab42e17835a810d00c52d725b014c398b0bba380b2bfd6e7d75": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "44fdbd9c73095d1630701dec9f77035ede3fbb5618e61eebe50ae9c9908232e5": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 80800\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s4\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"120 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "46962aed17006fbcbb85d7e567ea9697ac8b775e838df9e37b9df6309834cc44": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "46ca9e482cbf93020989b60a4b9a85c9ec3da953b4bab5decd2dc06cc1b4ceef": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"6 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "47c55e1a5c8f0418f7cf51ca1f50facb9301ed640ddb8b201fb19039144448dd": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "4ad2100293c8eec318d41091e06df200c72ff3d2590c95de01fa16bbb82976c0": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "4ba362c6255f4132d2cdec23f67978727edeb7390ae5f99900f137e82aa810c5": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"USD 15,000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "4ef7783e65f86fa14dce124a71159f10e4d04e9491b1b44c1b17b7929f722fa5": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "5615992695abc86982bf5335a123890148ef9c962534eb884ada8dbbb95f7879": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "56236e77b52d663c1a7b9b85a45a2daaefe92edcf67f01f682248bbad1e56d2d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S6\",\n      \"operation\": \"set\",\n      \"value\": \"48 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "5623f35b678a02e522a46f1624e13eeb9ab4e336a286e16a8c692d359c7dc1b9": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 88000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "5b0d3cce90a651dda45e5bd89f17a96f393e187084e9fb0106adbcfb2d50b968": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"18 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "5b570482f694f761f5e0c051a3663440091cd2bdb529519d2f5389b71f69722f": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"USD 15,000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "5be8def6a780891f90b6613578de6a42444fd4991b2bdeea003697d23ece35de": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"S4\",\n   \"operation\": \"set\",\n   \"value\": \"USD 15,000\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "638367372b8b0db537e46abce30dc2cecedf4ae23443698293e016a8d46e2845": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6437f55168d80a9cfd0b8feb7a0b7b78901d8d4cac0e53aa5dbe1a538d074197": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "64d1ae77e799a5ed6ee59061d9e60668cf8c9241016bb566a22e00827f3ffd5d": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "65c94de57c357225e605cfa4f259728bfdbfdd2abe8624fbac31b2a383adb6e6": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 137200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "66a018a0a0749b2df8320c15a765d97e541556e488fd1d88e3bb020a087053ba": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6921d66fa9e4e595933b1da1bae6d36e242453d35201a60ea37b09931301671d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "693dc70e7323ec4afdde85dd1d3dda5606a5df94dd75e1c0f7077cd879d0377c": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6c27d22dd768ab551c7e027b02943fec928dd03ce5637f62cb0a619c3c1fa17e": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6e9eff62f76ce7250bf1fcda60955033d45a8895e4a5f2a6c359df6e6a24ebcf": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s4\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 34800\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6ee8b50a5bb46088c4e67ad127603bb057430049fbcf668c847467c621a177d4": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6f01b86eee4713c0732e09b52c1ccb373fdf59661acea3b4f7aed1e2a7a71d4c": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "6f618ead13bc0a66b8c21da4ee9ed2b3bf331c4d7cc9a0bf8c30233cac175f9d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "71a181744a0a0dd0b025acc8b06d5cd1a7f641d801b0c7b37e81d68befeb4104": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "7347c901034b37e53cb774357852c449d052ab3c0febbc31b0c7c80473198c3c": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "73bc98cc3a16140b4a15d869f7f346d94736b3860c98b24d17e7da7caa5fcc5e": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"S1\",\n   \"operation\": \"set\",\n   \"value\": \"20 days\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s3\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "7b4dbbae64f0934b1997bdbe8a07f3f86a7edbb8eaff2b0d63cc8861325ddfaa": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "7dc6df1ee303e0141bdc53e065c7da9afc9e1f6e57ac0a395d45a348ba6477ce": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "7e9cf636600d8d12e0f0118f3bb2612568213f6079b7f670bdf60360c6d6b657": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"S4\",\n   \"operation\": \"set\",\n   \"value\": \"USD 15,000\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "7ecc40a8ab1085b71009a7c9a4bca05134824435ae2d7dc9dd8f1e2932c31fb4": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "82b64d7ad5497fc7aa42f22005638891722905c406c92323e4c0a5882d47fde7": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "83f0499d77a27897d37e1854b7a2141f2f82482d392bb66e28d9b74aefe047ab": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"120 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "845d416b246f482507cc9a0d1ed5e40395e21ad76d89fe20c107d8f677ed0cb0": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "859bdd21e4cf7b85a0b31d7c04b495e7fcf2f7fa436192aa3bd6b998ffef6e00": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "86c8939f1607aa0e40d86bcc48f295b2c2276ea3dbfdee6828dfe5fbe7fc6ac1": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"USD 15,000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "8861dbe5f5a205dd57d6c8eacc3ec409d32c9e0ffb6f34631635e7288778d9d8": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9102e271b382a02222c1c9849cc0ab5487831adc635898eed10396881630b423": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9250161bb10773ce167ae1178a3cdeaf141090a3235df69f9369093308f1bedb": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "92ce334a627c70aa738b58cd07d343d5645f002104a0545d2787a27669611970": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"90 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "92ebc9e229951eb48eba7b8c12e3f2020108784a2a154ea6630b23a2abdb8a23": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 62400\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "947abf1184f75a693227fa834a46785be99103cdf7c8b4c22a263dfc95fed4ca": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "948ef41e94befa62b1f834d04e2d9d9489b1addb25554f81e52ab5cedb24c1af": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"10 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9541a4dde6316449e9928ca4250e19447f00b236dd953099407141488c6360ba": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "95d30850dc0a1da33772b1603e359d49125c2d48a957baa9ad449d10279a4025": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 120400\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "98519b9b059097fc00e3a23a3aa7dfee980066705936838b2276240de8af1eaf": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"12 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9a371ac85430e6bc109a630e2f32a8d7dbebafaab56236c9d728855c64bf24bd": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 45200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9b1c3962a97845f69fab2a0b9253b3588a473bfcfb50308dcf3be53b5a8c32ef": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9b81c908292ba03c821214f172b393ecd14bfa79c8f639be85960dd739be4f4a": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "9bdb911666f0b82ade1b517c1f9ffdae030a4d27de7793ee3d5c8da5cdcc5f34": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"10 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "a3219a2e029358d5460211b4751a8222f86dba94e5f92de36e0d830c7d2feede": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S3\",\n      \"operation\": \"set\",\n      \"value\": \"USD 128400\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "a62696e38e77feb66ddb0217bdb6b6f5f428be49b78dbc52e4756f29c34fff20": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "a90535a46c80e0da17db5549546b4a4f6410d35d2ef660a2b83d947742c35c92": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "aad7d519bb8ff0fa3b77f368fbee8aa8a45e934034d6edd162f6235e00ac29e7": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"30 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ac1130f540666a634bcb3a1bbbe3b271b0130cee41663589d459740421f655a1": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ada299756aed5e0952a0e267b19eb85a358fd8928180cc0b77c525b3a4a966ae": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ae430015a59c8ab5648092c5617ee8f10605050e666dfef21d59b6418e89f61d": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b20a78a74e05448a879aab9e67711ed38d6482d2049087c8c7cd941d122d64f3": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"60 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b37d808c8262ffa1e83a1fe6393fbef0ab71d1a20c13455b6e940ff87f028838": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"120 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b49062f5cc36dcd2e5244cb63fed8b0cebc15382dab7c0ed9853a2dc244696a5": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b68c5680f9029568eb6b439d5dd09fcbefb21bfbcec9a6e03332c4cd45abe2f8": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"90 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b6b3883b5d1d81f81ed0d30c345c127cfd3237c0d5cd6dd29fa2b47670d0e449": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b7ba485e8c11e1a1ca4f3a61bd7d23e5c5d01e721412d582233fd8ff16f35e22": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 84800\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "b8e447f31a9fe2d652ba98e7c77988db8911e12f63cd415050f633a1fc42c3ec": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 122000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "be078e5d86b4cb41df6121318cf4d7e9b92f0363891c561d0c887da137c9ccab": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "bf5b31c91f993ceda5087822e554b62b3aff2c79114cb5b7584edc50e5f8151b": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c0c773e717a89f71c30cb6f0b9c3ff3864b104c0635fe1c3d8d52644ca021e2d": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"S4\",\n   \"operation\": \"set\",\n   \"value\": \"USD 15,000\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c2c92d9d9729b6976f332da4fd8199aa450d1129baf88e51c98db62090b9d702": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c6cbb0060bc0c52c842984e7ea90b6e806a1fa4ab6735608df14137e977d39d8": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 145600\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c753624345399335d82ee3d13248c19663ea439aa70469dd1c257d6aca30fa26": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c7f7a978e5baedc437796a7105c60d61ce14725fd9a3181151a231116d7e7d65": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s3\",\n   \"term\": \"S1\",\n   \"operation\": \"set\",\n   \"value\": \"10 days\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "c9a82aceba369ed62084f86ede78ecd1c438186e630a8be1c2343365354e8bcf": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 55200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "caea892850cc18f06a626853060d0b92ad31c11729470da820c0b82d6b186bad": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ccaa7c36770dc07d702d52db5d91ebe7575e902eab1937cebdd866c2f88acf9a": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ce92d728c4c3f01802fcf4d73b135b2c6cc8477d68d2e9d1f8ac8a88f8e99b89": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s3\",\n   \"term\": \"S2\",\n   \"operation\": \"set\",\n   \"value\": \"USD 129600\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ced694ce819c3c17941e7d8de0146d0ca2ee412713597ae069b529004ba2a8cf": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 119200\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d107ee6c5a2ea4985a489ad9b2d11144581ad29abbab7ef0f94afdf547455f61": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d135f90f83ef5b0ce9d9d5fa93188ff8b53fa4804a5277a5987c4903f2553565": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d2974970fc22c312fa701175fbb9ec59e45def495566733b4d034c4b4f9f1178": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d36866971489ec72672e9f3579e9c54c18fb9b87040e669599f5e42639646a2c": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d3b6dc72d8b9ff08645e8f317a41854f398228934187ef05d23bcfce092232c6": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S4\",\n      \"operation\": \"set\",\n      \"value\": \"18 months\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d45fd306b1acfa5ca89b2cae2b1cb8b3070c901cd669cb539f96c99bf136d6b2": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d4d09c80d280661b129500e378d3edd4cc0d39fc0a4a096d02e0f5c51147613c": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d4da5291c8bf9afa7e6482f18afc1bfc3a54ae6e433c8efdefea9094692e70e9": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d83ba6d65a2460e3fc9144fea6f51052bed0302c8cae23e4198f07b441998464": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "d88983f94f9ca321497a2d2ef728e416cd35ea874340a14c399bf9ea3aa861dc": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "da6b5fcfa662555ab11fd296c3d962e3860bcf204bdf0462453f07704f1bc53b": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "dbd865db259896fd3a88b06bfec3d527a27375c20cd999c7e50832da9d5efe47": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S5\",\n      \"operation\": \"set\",\n      \"value\": \"60 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"60 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s4\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e0295e53e35ba7699ae263b20782f6150a884a957ad958e3f91dbedf71d48056": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e3ab8e60455fdcdc8a8bbbac967312985bcf4ff8d06ff5ed1130923063c4ca45": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e6e65ee2636e8fc8320df527d03d80916a4b81f3b3467ee2ffa0a3fb2d05b081": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e79c611916c1cd739d9e0ac66785a500e3a22c92c66c2908c8a4fb27d181dc7f": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e7cefff74ceb09ec9cb9603c267364feecacfcaf08941ec5732a916740795168": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s3\",\n   \"term\": \"S5\",\n   \"operation\": \"set\",\n   \"value\": \"15 days\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "e8402a2d45affb896a1f1b4bd2107fb9dc3ac7d2afb963e2bacc5f0cf940d120": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "eae33092ce78653a551cf7b820bbdac6c716bda8d62846a33110bf98d5d488dc": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f0a9a2e5976176dd0a8a9c263690dc4dcaca30597f4c75741bfc8aa62150ceb0": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f1e84b412f93670915e44950a080ef23758fd5d0ae4c487069114e3cfb8aa971": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f21cd8244f16f3e6bbcd33cb1edda2892c0dce00dfff19bf2c9c1b6cdce4c11a": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f44cb8cf217eccf1f08114ab8b8efe33b20c019e02d8ac46f586d1140696324e": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f6e4104ac3d877154b4951b639b8decacc731339ab171fe5e4b49323dac69652": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "f92a3fe3bac44243da44b7a79c92575c09724432c9bab8c7652e14a75e82d001": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "fb83ed6a443c332328b1fb4952be2067adbad7e7c4564d7c36e3dac563905655": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "fbcd04a900ff9c4111f680d8d93bd2977d95cd77c7cf3b536cb176d5880aa4c2": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"S2\",\n      \"operation\": \"set\",\n      \"value\": \"USD 118000\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "fcbe9aa6e420b86311bccc4e59df779ae812b33b90b12ccc7d720ae945afdc90": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"10 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "fddca07ede9f02168c355bec13c73ef8516b1cfc37fb363604170b8341026131": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "fe4fdbb57338452fd1553ba91f972718791faaca955690785f47c7ca63434e11": {
+  "content": "{\n \"readings\": [\n  {\n   \"sentence\": \"s1\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  },\n  {\n   \"sentence\": \"s2\",\n   \"term\": \"none\",\n   \"operation\": \"none\",\n   \"value\": \"\",\n   \"direction\": \"\",\n   \"effective_date\": \"\",\n   \"confidence\": \"high\"\n  }\n ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ },
+ "ff5ac7829cfcaaf63672cd1dfb5942e37e6518e3d5923cb18914f70f72de19ec": {
+  "content": "{\n  \"readings\": [\n    {\n      \"sentence\": \"s1\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s2\",\n      \"term\": \"S1\",\n      \"operation\": \"set\",\n      \"value\": \"10 days\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    },\n    {\n      \"sentence\": \"s3\",\n      \"term\": \"none\",\n      \"operation\": \"none\",\n      \"value\": \"\",\n      \"direction\": \"\",\n      \"effective_date\": \"\",\n      \"confidence\": \"high\"\n    }\n  ]\n}",
+  "fingerprint": "vllm-0.34.0-b8f61f4b",
+  "served_as": "Qwen3.6-35B-A3B"
+ }
+}

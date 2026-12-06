@@ -438,3 +438,12 @@ def test_cross_folder_amendment_is_read_only_for_a_reader_of_both_folders():
     f = resolve_context([X.slot_ref(snap.slots[(family_key(snap, "msa.txt"), "monthly fee")].family_ref, "monthly fee")],
                         reader, "2022-07-01", snap).facts[0]
     assert state(f) == ("in_force", "USD 13,600") and not snap.sentence_outcomes
+
+
+def test_a_definition_with_a_value_is_never_cleared_by_a_no_slot_answer():
+    """A model that misses a paraphrase given as a definition ('"Service Charge" means ...') cannot leave the old value in force:
+    the definition is not a decoy the model's word may clear (a miss observed once with the local model in a generated family)."""
+    got, snap = facts({"msa.txt": MSA, "a1.txt": am('"Service Charge" means the monthly amount of USD 15,000.')},
+                      proposer_of(Scripted(none_for_all)))
+    assert snap.sentence_outcomes[0].verdict == "definition_not_cleared"
+    assert got["monthly fee"].status.value == "incomplete" and got["payment period"].status.value == "in_force"
