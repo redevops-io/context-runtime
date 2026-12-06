@@ -49,8 +49,8 @@ jobs:
         run: |
           python -X warn_default_encoding -m pytest tests/test_graph_closure_retriever.py tests/test_graph_duckdb_conformance.py \
             tests/test_graph_duckdb_provider.py tests/test_graph_snapshot_consistency_providers.py tests/test_graph_ci_guard.py \
-            -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
-          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 95
+            tests/test_dependency_closure_graph.py -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
+          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 151
       - name: Test
         # Tests needing a live service are guarded by skipif on credential env vars, which are intentionally never set in CI.
         # No docker/GPU tests are collected. -X warn_default_encoding + the pytest filterwarnings turn an implicit
