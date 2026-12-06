@@ -13,7 +13,7 @@ permissions:
 env:
   # The revision of runtime-contracts that carries runtime_contracts.graph (aos.graph/v1), installed in every lane so the graph tests EXECUTE
   # (CR_REQUIRE_GRAPH_TESTS=1 turns a missing module into an error). The runtime-contracts release tag that carries runtime_contracts.graph (see docs/graph-strategy.md, "Release plan").
-  RUNTIME_CONTRACTS_REV: "v0.3.18"
+  RUNTIME_CONTRACTS_REV: "v0.3.19"
   CR_REQUIRE_GRAPH_TESTS: "1"
 jobs:
   pytest:
@@ -49,8 +49,8 @@ jobs:
         run: |
           python -X warn_default_encoding -m pytest tests/test_graph_closure_retriever.py tests/test_graph_duckdb_conformance.py \
             tests/test_graph_duckdb_provider.py tests/test_graph_snapshot_consistency_providers.py tests/test_graph_ci_guard.py \
-            tests/test_dependency_closure_graph.py -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
-          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 151
+            tests/test_dependency_closure_graph.py tests/test_graph_duckdb_node_values.py -q -rs --junitxml="${{ runner.temp }}/graph-tests.xml"
+          python scripts/assert_graph_tests_ran.py "${{ runner.temp }}/graph-tests.xml" 163
       - name: Test
         # Tests needing a live service are guarded by skipif on credential env vars, which are intentionally never set in CI.
         # No docker/GPU tests are collected. -X warn_default_encoding + the pytest filterwarnings turn an implicit
