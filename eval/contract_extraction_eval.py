@@ -1,0 +1,487 @@
+#!/usr/bin/env python3
+"""Precision and recall of the contract-facts extractor (``context_runtime.contracts``) against labelled amendment links.
+
+Two kinds of labelled sets are read, from paths given on the command line (nothing is bundled here):
+
+* ``--er01 FILE``: the ER-01 development families (``dev_gold_families.json`` of the amendment-effective-state workload). Each
+  operative statement is labelled with its span, the obligation it states or changes, its operation and its value. Gate packs
+  built from these families (``--pack DIR``, cases whose ``source`` names an ER-01 DEV family) are scored on the families they
+  name, so a pack's figures are the figures of its families.
+* ``--cases DIR``: scenario folders with ``docs/`` and a ``truth.json`` whose ``amendment_edges`` link an amending line to the
+  line it changes (``resolution`` resolved or not) and whose ``forbidden_edges`` must never be linked.
+
+Only verified links count as predictions (the extractor's verified graph). Unresolved items are abstentions: they lower recall
+and never count as errors. The held-out split of any benchmark must not be given to this script.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import re
+import sys
+from collections import Counter, defaultdict
+from typing import Dict, List, Optional, Tuple
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+
+from runtime_contracts.graph.typed_value import (Comparison, TypedValue, TypedValueError, compare, parse_duration,  # noqa: E402
+                                                 parse_money, parse_percent)
+
+from context_runtime.contracts import Document, LinkPolicy, build  # noqa: E402
+
+POLICY = LinkPolicy()
+
+
+# ------------------------------------------------------------------------------------------------ helpers
+def gold_value(s: Optional[str]) -> Optional[TypedValue]:
+    if not s:
+        return None
+    for fn in (parse_money, parse_duration, parse_percent):
+        try:
+            return fn(s)
+        except TypedValueError:
+            continue
+    return None
+
+
+def same_value(a: Optional[TypedValue], b: Optional[TypedValue]) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    if a.kind.value == "rate":
+        a = a.quantity
+    if b.kind.value == "rate":
+        b = b.quantity
+    return compare(a, b) is Comparison.EQUAL
+
+
+def overlap(a: Tuple[int, int], b: Tuple[int, int]) -> bool:
+    return a[0] < b[1] and b[0] < a[1]
+
+
+class Score:
+    def __init__(self) -> None:
+        self.c = Counter()
+
+    def pr(self, tp: str, fp: str, fn: str) -> Dict[str, object]:
+        t, f, n = self.c[tp], self.c[fp], self.c[fn]
+        return {"tp": t, "fp": f, "fn": n, "precision": round(t / (t + f), 3) if t + f else None,
+                "recall": round(t / (t + n), 3) if t + n else None}
+
+
+# ------------------------------------------------------------------------------------------------ ER-01 families
+STATE_KINDS = ("base", "amendment", "restatement", "exhibit", "notice", "precedence_letter")
+
+
+def score_family(fam: dict, sc: Score, per_link: Dict[str, Counter], fe: List[str]) -> None:
+    names = {o["obligation_id"]: o["name"] for o in fam["obligations"]}
+    docs, by_path = [], {}
+    for d in fam["documents"]:
+        pid = fam["public_ids"].get(d["doc_id"], d["doc_id"])
+        path = f"{pid}_{re.sub(r'[^A-Za-z0-9]+', '_', d.get('title') or d['kind']).strip('_')}.txt"
+        docs.append(Document(path, d["text"]))
+        by_path[path] = d
+    g = build("eval", docs, policy=POLICY)
+    # membership
+    base = next(p for p, d in by_path.items() if d["kind"] == "base")
+    for p, d in by_path.items():
+        member = g.linked.family_of(p) == base
+        should = d["kind"] in STATE_KINDS
+        sc.c["mem_tp" if member and should else "mem_fp" if member else "mem_fn" if should else "mem_tn"] += 1
+        if member and not should:
+            fe.append(f"{fam['family_id']}: {d['kind']} {d['doc_id']} joined the family")
+    # assertions: base (and exhibit) clauses and restatements
+    got_assert = defaultdict(list)
+    for v in g.verified_assertions():
+        got_assert[v.path].append(v)
+    matched_assert = set()
+    for p, d in by_path.items():
+        for o in d["ops"]:
+            if o["op"] != "set" or o.get("link_type") not in ("base", "restatement", "exhibit_ref") or "span" not in o:
+                continue
+            if d["kind"] == "amendment":
+                continue
+            want_key = re.sub(r"\s+", " ", names[o["obligation_id"]].casefold())
+            hit = [a for a in got_assert[p] if overlap((a.span.start, a.span.end), tuple(o["span"])) and a.key == want_key
+                   and same_value(a.value, gold_value(o["value"]))]
+            lt = "restatement" if o["link_type"] == "restatement" else "assertion"
+            if hit:
+                sc.c["as_tp"] += 1
+                per_link[lt]["tp"] += 1
+                matched_assert.add(id(hit[0]))
+            else:
+                sc.c["as_fn"] += 1
+                per_link[lt]["fn"] += 1
+    labelled_keys = {re.sub(r"\s+", " ", n.casefold()) for n in names.values()}
+    for p, items in got_assert.items():
+        d = by_path[p]
+        for a in items:
+            if id(a) in matched_assert:
+                continue
+            gold_here = any(overlap((a.span.start, a.span.end), tuple(o["span"])) for o in d["ops"] if "span" in o)
+            if a.family != base:
+                sc.c["as_other_family"] += 1     # a statement of another contract family (its own slot there, never this one's)
+            elif gold_here or a.key in labelled_keys:
+                sc.c["as_fp"] += 1               # a labelled obligation stated with the wrong slot or value, or where none is labelled
+                fe.append(f"{fam['family_id']}: assertion {a.key}={a.value.value_key()} in {d['doc_id']}: {a.span.quote[:80]!r}")
+            else:
+                sc.c["as_unlabelled"] += 1       # a true statement the workload does not label (a day rate, an onboarding fee)
+    # changes
+    preds = g.verified_changes()
+    used = set()
+    for p, d in by_path.items():
+        if d["kind"] not in ("amendment", "restatement", "base"):
+            continue
+        for o in d["ops"]:
+            lt = o.get("link_type")
+            if d["kind"] == "base" and o["op"] != "setref":
+                continue
+            if o["op"] not in ("set", "patch", "relative", "setref", "exhibit_replace") or lt in ("base", "restatement") or "span" not in o:
+                continue
+            want_key = re.sub(r"\s+", " ", names.get(o.get("obligation_id"), "").casefold())
+            ok = None
+            for i, c in enumerate(preds):
+                if c.path != p or not overlap((c.change.span.start, c.change.span.end), tuple(o["span"])):
+                    continue
+                if o["op"] == "patch" and o.get("value") is None and c.change.op == "revoke":
+                    tdoc = by_path.get(c.target_path)       # "the change made by the instrument signed on D is revoked"
+                    if tdoc and tdoc["doc_id"] == o.get("target_doc"):
+                        ok = i
+                        break
+                    continue
+                if o["op"] == "patch":
+                    if c.target_kind != "change":
+                        continue
+                    tdoc = by_path.get(c.target_path)
+                    top = tdoc and tdoc["doc_id"] == o.get("target_doc")
+                    if top and same_value(c.change.value, gold_value(o.get("value"))):
+                        ok = i
+                        break
+                    continue
+                if c.target_key != want_key:
+                    continue
+                if o["op"] == "relative":
+                    want = ("-" if o.get("dir") == "down" else "") + str(o.get("pct"))
+                    if c.change.op == "relative" and c.change.value is not None and c.change.value.amount == want:
+                        ok = i
+                        break
+                    continue
+                if o["op"] == "setref":
+                    ref_key = re.sub(r"\s+", " ", names.get(o.get("ref"), "").casefold())
+                    if c.change.op == "setref" and c.ref_key == ref_key:
+                        ok = i
+                        break
+                    continue
+                if c.change.op == "set" and same_value(c.change.value, gold_value(o.get("value"))):
+                    ok = i
+                    break
+            if ok is not None:
+                used.add(ok)
+                sc.c["ch_tp"] += 1
+                per_link[lt]["tp"] += 1
+            else:
+                sc.c["ch_fn"] += 1
+                per_link[lt]["fn"] += 1
+    for i, c in enumerate(preds):
+        if i in used:
+            continue
+        d = by_path[c.path]
+        if c.change.op == "restate":
+            sc.c["ch_unlabelled_restate"] += 1      # the workload labels a restatement by its sets, not as an operation
+            continue
+        sc.c["ch_fp"] += 1
+        fe.append(f"{fam['family_id']}: unmatched verified change in {d['doc_id']} ({d['kind']}): {c.change.span.quote[:90]!r} -> {c.target_kind}:{c.target_key or c.target_path}")
+
+
+# ------------------------------------------------------------------------------------------------ oracle (ER-01 gold.py)
+def _gold_string(v: TypedValue) -> Optional[str]:
+    if v.kind.value == "rate":
+        v = v.quantity
+    if v.kind.value == "money":
+        return f"{v.currency} {v.major_amount}"
+    if v.kind.value == "duration":
+        return f"{v.amount} {'days' if v.unit.value == 'day' else 'months' if v.unit.value == 'month' else v.unit.value + 's'}"
+    if v.kind.value == "percent":
+        return f"{v.amount}%"
+    return None
+
+
+def _effective(g, path: str) -> Tuple[Optional[str], Optional[str]]:
+    """(effective date, expiry) of an instrument from its verified effects; None when it waits for an unmet condition."""
+    from datetime import date, timedelta
+    L = g.linked
+    f = L.facts[path]
+    ex = f.instrument.executed
+    sat = {cl.index: L.facts[cl.notice].satisfactions[cl.satisfaction].date for cl in L.conditions if cl.path == path}
+    cond_dates = {}
+    for ci, c in enumerate(f.conditions):
+        cond_dates.setdefault(c.effect, []).append(sat.get(ci))
+    eff, until, later = None, None, []
+    for i, e in enumerate(f.effects):
+        if e.applies_to >= 0:
+            continue
+        if e.kind == "until":
+            until = e.value.date
+        elif e.kind == "on_signature":
+            eff = ex
+        elif e.kind in ("on_date", "retroactive"):
+            later.append(e.value.date) if any(x.kind == "later_of" for x in f.effects) else None
+            eff = eff or e.value.date
+        elif e.kind == "after":
+            if e.counts_from == "signature":
+                eff = (date.fromisoformat(ex) + timedelta(days=int(e.value.amount))).isoformat() if ex else None
+            else:
+                ds = cond_dates.get(i, [None])
+                if None in ds:
+                    return None, until
+                eff = (date.fromisoformat(ds[0]) + timedelta(days=int(e.value.amount))).isoformat()
+        elif e.kind == "later_of":
+            ds = cond_dates.get(i, [])
+            if None in ds:
+                return None, until
+            later += ds
+    if later:
+        eff = max([d for d in later if d] + ([eff] if eff else []))
+    return eff or ex, until
+
+
+def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
+    """Rebuild the family from verified items only and let the workload's own forward simulation answer its queries."""
+    names = {o["obligation_id"]: re.sub(r"\s+", " ", o["name"].casefold()) for o in fam["obligations"]}
+    docs = []
+    for d in fam["documents"]:
+        pid = fam["public_ids"].get(d["doc_id"], d["doc_id"])
+        docs.append(Document(f"{pid}_{re.sub(r'[^A-Za-z0-9]+', '_', d.get('title') or d['kind']).strip('_')}.txt", d["text"]))
+    g = build("eval", docs, policy=POLICY)
+    L = g.linked
+    base = next(iter(sorted({m.family for m in L.memberships.values()} & {p for p in L.facts if L.facts[p].instrument.kind == "base"})), None)
+    members = [p for p in L.members(base)] if base else []
+    order = sorted(members, key=lambda p: (L.facts[p].instrument.executed or "", p))
+    insts, opref = [], {}
+    for rank, p in enumerate(order):
+        f = L.facts[p]
+        eff, until = _effective(g, p)
+        kind = f.instrument.kind if f.instrument.kind in ("base", "amendment", "restatement", "notice", "exhibit") else "other"
+        ops = []
+        for a in g.verified_assertions():
+            if a.path == p and a.family == base and kind in ("base", "restatement", "exhibit"):
+                s = _gold_string(a.value)
+                if s:
+                    ops.append({"i": len(ops), "op": "set", "obligation_id": a.key, "value": s})
+        for c in g.verified_changes():
+            if c.path != p or c.family != base:
+                continue
+            ch = c.change
+            o = {"i": len(ops), "obligation_id": c.target_key}
+            if ch.op == "set" and ch.value is not None and _gold_string(ch.value):
+                o.update(op="set", value=_gold_string(ch.value))
+            elif ch.op == "delete":
+                o.update(op="delete")
+            elif ch.op == "relative" and ch.value is not None:
+                o.update(op="relative", pct=abs(float(ch.value.amount)), dir="down" if ch.value.amount.startswith("-") else "up")
+            elif ch.op == "setref":
+                o.update(op="setref", ref=c.ref_key)
+            elif ch.op == "patch":
+                o.update(op="patch", target_doc=c.target_path, target_op=None, value=_gold_string(ch.value) if ch.value else None,
+                         _target_index=c.target_index)
+            elif ch.op == "revoke":
+                for tc in g.verified_changes():          # "treated as never made": every change of that instrument is voided
+                    if tc.path == c.target_path:
+                        ops.append({"i": len(ops), "op": "patch", "target_doc": tc.path, "target_op": None, "value": None, "_target_index": tc.index})
+                continue
+            else:
+                continue
+            ops.append(o)
+            opref[(p, c.index)] = o
+        if eff is None:
+            continue                                   # waits for a condition nobody states as met: never effective here
+        insts.append({"doc_id": p, "kind": kind, "executed": f.instrument.executed or eff, "effective": eff, "rank": float(rank),
+                      "exec_rank": float(rank), "ops": ops, "expires": until, "yields_to": []})
+        for k, pr in enumerate(f.precedences):
+            if pr.kind in ("later_prevails", "earlier_prevails"):
+                insts.append({"doc_id": f"{p}#rule{k}", "kind": "precedence_letter", "executed": f.instrument.executed or eff,
+                              "effective": eff, "rank": -1.0, "exec_rank": float(rank),
+                              "ops": [{"i": 0, "op": "precedence_rule", "rule": "earlier_wins" if pr.kind == "earlier_prevails" else "later_wins"}],
+                              "yields_to": []})
+    for inst in insts:                                  # patches name the op index of the change they change
+        for o in inst["ops"]:
+            if o.get("op") == "patch":
+                tgt = opref.get((o["target_doc"], o.pop("_target_index")))
+                o["target_op"] = tgt["i"] if tgt else -1
+    unresolved_by: Dict[str, int] = {}          # unresolved changes whose slot cannot be told: they may affect any slot
+    unresolved_slots: Dict[str, set] = defaultdict(set)   # unresolved changes whose candidate slots are known
+    for p in members:
+        n = sum(1 for u in L.facts[p].unresolved)
+        for u in L.unresolved:
+            if u.path != p:
+                continue
+            slots = {c[5:] for c in u.candidates if c.startswith("slot:")}
+            if slots and conservative == "scoped":
+                unresolved_slots[p] |= slots
+            else:
+                n += 1
+        unresolved_by[p] = n
+    full = next(v for v in fam["variants"] if v["variant_id"] == "full")
+    for q in fam["queries"]:
+        want = full["queries"][q["query_id"]]
+        key = names.get(q["obligation_id"], "")
+        live = [i for i in insts if i["kind"] != "precedence_letter" and i["effective"] <= q["as_of"]]
+        if conservative and (any(unresolved_by.get(i["doc_id"], 0) for i in live)
+                             or any(key in unresolved_slots.get(i["doc_id"], ()) for i in live)):
+            sc.c["withheld"] += 1
+            sc.c["withheld_answerable" if want["expected"] == "ANSWER" else "withheld_abstain"] += 1
+            continue
+        # same-date absolute changes of one slot with different values and no precedence rule: indeterminate (R10)
+        same = defaultdict(set)
+        for i in live:
+            for o in i["ops"]:
+                if o.get("obligation_id") == key and o.get("op") == "set" and i["kind"] == "amendment":
+                    same[i["effective"]].add(o["value"])
+        rule_live = any(i["kind"] == "precedence_letter" and i["effective"] <= q["as_of"] for i in insts)
+        conflict = any(len(v) > 1 for v in same.values()) and not rule_live
+        try:
+            st = None if conflict else gold_mod.final_state(insts, key, q["as_of"])
+        except Exception:                                # noqa: BLE001 - an unsupported structure is an abstention
+            st = None
+        got = None if st is None or st["unknown"] or st["status"] != "IN_FORCE" else gold_value(st["value"])
+        if want["expected"] != "ANSWER":
+            sc.c["abstain_ok" if got is None else "answered_abstain"] += 1
+            continue
+        exp = gold_value(want["gold"]["value"]) if want["gold"] and want["gold"].get("value") else None
+        if got is None:
+            sc.c["no_answer"] += 1
+        elif same_value(got, exp):
+            sc.c["correct"] += 1
+        else:
+            sc.c["wrong"] += 1
+
+
+# ------------------------------------------------------------------------------------------------ scenario cases
+def _line_of(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
+
+
+def score_cases(root: pathlib.Path, sc: Score, notes: List[str]) -> None:
+    for case in sorted(p for p in root.iterdir() if (p / "truth.json").exists()):
+        truth = json.loads((case / "truth.json").read_text(encoding="utf-8"))
+        docs = [Document(f.relative_to(case / "docs").as_posix(), f.read_text(encoding="utf-8"))
+                for f in sorted((case / "docs").rglob("*")) if f.is_file()]
+        text = {d.path: d.text for d in docs}
+        g = build("eval", docs, policy=POLICY)
+        pred: Dict[Tuple[str, int], set] = defaultdict(set)
+        for c in g.verified_changes():
+            a_line = _line_of(text[c.path], c.change.span.start)
+            for tp, tline in g.target_lines(c):
+                pred[(c.path, a_line)].add((tp, tline))
+        gold_ok = [e for e in truth.get("amendment_edges", []) if e.get("resolution") == "resolved" and e.get("valid", True)
+                   and e.get("target")]
+        gold_no = [e for e in truth.get("amendment_edges", []) if e not in gold_ok]
+        forb = truth.get("forbidden_edges", [])
+        good_preds = set()
+        for e in gold_ok:
+            a = (e["amender"]["file"], e["amender"]["line"])
+            t = (e["target"]["file"], e["target"]["line"])
+            if t in pred.get(a, set()):
+                sc.c["edge_tp"] += 1
+                good_preds.add(a)
+            else:
+                sc.c["edge_fn"] += 1
+        for e in gold_no:
+            a = (e["amender"]["file"], e["amender"]["line"])
+            if pred.get(a):
+                sc.c["abstain_violation"] += 1
+                notes.append(f"{case.name}: linked an amendment the key leaves unresolved ({a})")
+            else:
+                sc.c["abstain_ok"] += 1
+        for e in forb:
+            a = (e["amender"]["file"], e["amender"]["line"]) if e.get("amender") else None
+            t = (e["target"]["file"], e["target"]["line"]) if e.get("target") else None
+            if a and t and t in pred.get(a, set()):
+                sc.c["forbidden_linked"] += 1
+                notes.append(f"{case.name}: forbidden edge linked {a} -> {t}")
+        gold_amenders = {(e["amender"]["file"], e["amender"]["line"]) for e in truth.get("amendment_edges", [])}
+        for a in pred:
+            if a in good_preds:
+                sc.c["pred_tp"] += 1
+            else:
+                sc.c["pred_fp"] += 1
+                notes.append(f"{case.name}: verified change at {a} is not a resolved key edge"
+                             f"{' (key: unresolved)' if a in gold_amenders else ''}")
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--er01", type=pathlib.Path)
+    ap.add_argument("--pack", type=pathlib.Path, action="append", default=[])
+    ap.add_argument("--cases", type=pathlib.Path, action="append", default=[])
+    ap.add_argument("--show", action="store_true")
+    ap.add_argument("--title-only", action="store_true", help="also link instruments that name their base by title alone")
+    ap.add_argument("--oracle", type=pathlib.Path, help="the workload's gold.py: answer its queries from verified items only")
+    a = ap.parse_args(argv)
+    global POLICY
+    POLICY = LinkPolicy(title_only=a.title_only)
+    out: Dict[str, object] = {}
+    fams = {}
+    if a.er01:
+        fams = {f["family_id"]: f for f in json.loads(a.er01.read_text(encoding="utf-8"))["families"]}
+        if any(f.get("split") not in (None, "dev") for f in fams.values()):
+            raise SystemExit("refusing: only the development split may be scored here")
+        sc, per, fe = Score(), defaultdict(Counter), []
+        for f in fams.values():
+            score_family(f, sc, per, fe)
+        out["er01_dev"] = _summary(sc, per, fe, a.show)
+        gold_mod = None
+        if a.oracle:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("er01_gold", a.oracle)
+            gold_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(gold_mod)
+            for mode in ("naive", "conservative", "scoped"):
+                osc = Score()
+                for f in fams.values():
+                    oracle_family(f, gold_mod, osc, {"naive": False, "conservative": True, "scoped": "scoped"}[mode])
+                out[f"er01_dev_oracle_{mode}"] = dict(sorted(osc.c.items()))
+    for pk in a.pack:
+        ids = []
+        for c in sorted((pk / "cases" / "legal").glob("*.json")):
+            src = json.loads(c.read_text(encoding="utf-8")).get("source", "")
+            m = re.search(r"DEV family (ER01-DEV-\d+)", src)
+            if m:
+                ids.append(m.group(1))
+        sc, per, fe = Score(), defaultdict(Counter), []
+        for fid in ids:
+            score_family(fams[fid], sc, per, fe)
+        out[f"pack:{pk.name}"] = {"families": ids, **_summary(sc, per, fe, a.show)}
+        if fams and a.oracle and gold_mod is not None:
+            for mode in ("naive", "scoped"):
+                osc = Score()
+                for fid in ids:
+                    oracle_family(fams[fid], gold_mod, osc, {"naive": False, "scoped": "scoped"}[mode])
+                out[f"pack:{pk.name}"][f"oracle_{mode}"] = dict(sorted(osc.c.items()))
+    for root in a.cases:
+        sc, notes = Score(), []
+        score_cases(root, sc, notes)
+        out[f"cases:{root.name}"] = {"edges": sc.pr("edge_tp", "pred_fp", "edge_fn"),
+                                     "abstain_ok": sc.c["abstain_ok"], "abstain_violations": sc.c["abstain_violation"],
+                                     "forbidden_linked": sc.c["forbidden_linked"],
+                                     **({"notes": notes} if a.show else {})}
+    print(json.dumps(out, indent=1))
+    return 0
+
+
+def _summary(sc: Score, per: Dict[str, Counter], fe: List[str], show: bool) -> Dict[str, object]:
+    d: Dict[str, object] = {
+        "membership": sc.pr("mem_tp", "mem_fp", "mem_fn"),
+        "assertions": {**sc.pr("as_tp", "as_fp", "as_fn"), "unlabelled_statements": sc.c["as_unlabelled"],
+                       "other_family_statements": sc.c["as_other_family"]},
+        "changes": sc.pr("ch_tp", "ch_fp", "ch_fn"),
+        "recall_by_link_type": {k: f"{v['tp']}/{v['tp'] + v['fn']}" for k, v in sorted(per.items())},
+        "forbidden_or_unmatched": len(fe),
+    }
+    if show:
+        d["details"] = fe
+    return d
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,853 @@
+"""Rules-first extraction of one document: :func:`extract_document` reads instrument identity, provisions, defined terms,
+assertions of slot values, changes, effects, conditions, satisfactions, precedence clauses and register listings.
+
+Pure: one :class:`~.model.Document` in, one :class:`~.model.DocumentFacts` out, no I/O, no model, no other document. The same
+text gives the same facts whatever else is registered, so the result can be cached by content digest and recomputed only for a
+changed document. Links to other documents (which family, which slot, which provision) are made by :mod:`.link`; nothing here
+guesses one.
+
+Rules, in the order they are tried on each sentence, are listed in :data:`CHANGE_FORMS`. A sentence that reads like a change
+(:func:`.text.change_signals`) and that no rule reads is kept as :class:`~.model.LocalUnresolved` (``unparsed``), never dropped.
+Values are only ever produced by the strict runtime-contracts parsers (``parse_money``, ``parse_duration``, ``parse_percent``) or
+the ``TypedValue`` constructors on digit forms, so words for numbers, ambiguous currency symbols and other scripts are not read.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import replace
+from typing import Dict, List, Optional, Sequence, Tuple
+
+from runtime_contracts.graph.typed_value import (TypedValue, TypedValueError, parse_duration, parse_money,
+                                                 parse_percent)
+
+from . import text as T
+from .model import (Assertion, BaseRef, Change, Condition, Document, DocumentFacts, Effect, Instrument,
+                    LocalUnresolved, Precedence, Provision, RegisterEntry, Satisfaction, Span, Target, Term)
+
+MAX_FACTS_PER_DOCUMENT = 2_000
+
+#: The change forms this extractor reads (documentation and tests; the order is the order they are tried).
+CHANGE_FORMS = (
+    "same_as", "equals_ref", "revoke_instrument", "revoke_by_date", "void_paragraph", "patch_replace", "patch_reads",
+    "patch_by_date", "restate_instrument", "defined_term", "locator", "relative", "delete_by_name", "reinstate_by_name",
+    "set_two", "varied_from_to", "amended_to_read", "notwithstanding", "now_is",
+)
+
+# ------------------------------------------------------------------------------------------------ titles and kinds
+_TITLE_WORD = r"(?:[A-Z][A-Za-z'’&\-]*|No\.?|of|and|for|the|to|in|on|\d+[A-Za-z]?|\((?:[A-Za-z0-9][A-Za-z0-9 \-]{0,24})\))"
+TITLE = rf"(?:{_TITLE_WORD})(?:\s+{_TITLE_WORD}){{0,8}}"
+_KIND_WORDS = (
+    ("restatement", r"\bamended\s+and\s+restated\b|\brestated\b"),
+    ("register", r"\bregister\b"),
+    ("notice", r"\bnotice\b"),
+    ("exhibit", r"^(?:exhibit|schedule|appendix|annex)\b"),
+    ("amendment", r"\b(?:amendment|variation|side\s+letter|change\s+order|supplemental|supplement|addendum|deed\s+of\s+variation)\b"),
+    ("base", r"\b(?:agreement|licen[cs]e|lease|contract|terms\s+and\s+conditions|charter|deed)\b"),
+)
+_NOT_EXECUTED = re.compile(r"\b(?:form\s+of|draft|not\s+executed|unsigned|not\s+for\s+signature|proposal|template|specimen)\b", re.I)
+_TITLE_STOP = re.compile(r"\s+(?:between|made|dated|executed|signed|relating\s+to|to\s+the|under\s+the|for\s+the|issued|entered)\b|"
+                         r"\s*\((?=[^)]*(?:/|\band\b|\"))|\s*[,;:]|(?<!\bNo)(?<!\bLtd)(?<!\bInc)(?<!\bCo)\.\s|\.$|\s+[-–—]\s+", re.I)
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|issued|date)\b[\s:*]*(?:on\s+|as\s+of\s+)?", re.I)
+_PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|\n|$))", re.I)
+_PARTIES_BY = re.compile(r"\b(?:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
+_PARTIES_SLASH = re.compile(r"\((?P<a>[^()/\n]{3,80}?)\s*/\s*(?P<b>[^()/\n]{3,80}?)\)")
+_ROLE = re.compile(r"\s*\((?:[\"“]?(?:the\s+)?[\w\- ]{1,30}[\"”]?)\)\s*$|\s*,\s*(?:as\s+)?[\w ]{1,20}$")
+_CONTRACT_ID = re.compile(r"\b(?:contract|agreement|reference|ref\.?)\s*(?:no\.?|number|id)?\s*[:#]\s*(?P<id>[A-Z0-9][A-Z0-9\-/]{3,40})", re.I)
+
+
+def _kind_of(title: str) -> str:
+    low = title.casefold()
+    for kind, rx in _KIND_WORDS:
+        if re.search(rx, low):
+            return kind
+    return "other"
+
+
+def _span(doc: Document, sha: str, start: int, end: int) -> Span:
+    return Span(doc.path, sha, start, end, doc.text[start:end])
+
+
+def _filename_title(path: str) -> str:
+    base = re.split(r"[\\/]", path)[-1]
+    base = re.sub(r"\.[A-Za-z0-9]{1,5}$", "", base)
+    base = re.sub(r"^DOC-[0-9A-Fa-f]+[_\- ]", "", base)
+    base = re.sub(r"^\d{1,3}[_\- ]+", "", base)
+    return " ".join(base.replace("_", " ").split())
+
+
+def _clean_party(p: str) -> str:
+    p = re.sub(r"\s+", " ", p).strip(" ,;\"“”")
+    for _ in range(2):
+        p = _ROLE.sub("", p).strip(" ,;")
+    return p
+
+
+def _title_of_head(head: str) -> Tuple[str, int, int]:
+    """(title, start, end) from the first line of a document."""
+    first = head.split("\n", 1)[0]
+    lead = len(first) - len(first.lstrip(" #*\t"))
+    body = first[lead:]
+    m = _TITLE_STOP.search(body)
+    title = body[:m.start()] if m else body
+    title = title.rstrip(" .*#")
+    return title, lead, lead + len(title)
+
+
+def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
+    text = doc.text
+    head_end = units[min(2, len(units) - 1)].end if units else 0
+    head_end = min(max(head_end, units[0].end if units else 0), T.HEAD_CHARS, len(text))
+    head = text[:head_end]
+    title, ts, te = _title_of_head(text[units[0].start:units[0].end] if units else "")
+    base0 = units[0].start if units else 0
+    words = title.split()
+    if not title or len(words) > 12 or not re.search(r"[A-Za-z]{3}", title) or T.dates_in(title):
+        title, source, tspan = _filename_title(doc.path), "filename", None
+    else:
+        source, tspan = "heading", _span(doc, sha, base0 + ts, base0 + te)
+    first_unit = text[units[0].start:units[0].end] if units else ""
+    kind = _kind_of(title)
+    executed_ok = not (_NOT_EXECUTED.search(first_unit[:400]) or _NOT_EXECUTED.search(title))
+
+    base_refs, base_spans = _base_refs(doc, sha, head, units)
+    executed, executed_span = "", None
+    for m in _SIGNED.finditer(head):
+        if any(a <= m.start() < b for a, b in base_spans):
+            continue
+        for s, e, iso in T.dates_in(head[m.end():m.end() + 40]):
+            if s == 0:
+                executed, executed_span = iso, _span(doc, sha, m.end() + s, m.end() + e)
+                break
+        if executed:
+            break
+    parties: Tuple[str, ...] = ()
+    pspan = None
+    for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH):
+        m = rx.search(first_unit[:600]) or (rx.search(head[:800]) if rx is not _PARTIES_SLASH else None)
+        if m:
+            got = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if 2 < len(p) <= 80)
+            if len(got) == 2:
+                off = base0 if rx.search(first_unit[:600]) else 0
+                parties, pspan = got, _span(doc, sha, off + m.start(), off + m.end())
+                break
+    own_ids: List[str] = []
+    for m in _CONTRACT_ID.finditer(head):
+        if not any(r.contract_id == m.group("id") for r in base_refs):
+            own_ids.append(m.group("id"))
+    if base_refs and kind == "base":
+        kind = "other"           # an agreement that names another instrument it belongs to is not a base (a statement of work)
+    return Instrument(doc.path, sha, title, source, tspan, kind, executed, executed_span, executed_ok, parties, pspan,
+                      tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)))
+
+
+_BASE_DATED = re.compile(
+    rf"(?:\b(?:the|THE)\s+|\b(?:to|TO|of|OF|under|UNDER|Further\s+to|further\s+to)\s+(?:the\s+|THE\s+)?)(?P<t>{TITLE}?(?:,\s+{TITLE}?)?)\s*,?\s+"
+    rf"(?:made\s+(?:on\s+)?|dated\s+(?:on\s+)?|DATED\s+|of\s+|entered\s+into\s+(?:on\s+)?|signed\s+(?:on\s+)?|issued\s+(?:on\s+)?)"
+    rf"(?P<d>{T.DATE_RE.pattern})")
+_BASE_PARTIES = re.compile(rf"\b(?:to|under|relating\s+to)\s+the\s+(?P<t>{TITLE}?)\s+between\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\n|$|\bmade\b|\bdated\b))")
+_BASE_TITLE_ONLY = re.compile(rf"\b(?:to|under|relating\s+to|with|for)\s+the\s+(?P<t>{TITLE}?)(?=\s*(?:[.,;(]|\s+(?:and|is|which)\b|$))")
+_BASE_CONTRACT_ID = re.compile(r"\b(?:contract|agreement)\s*(?:no\.?|number|id|ref\.?)?\s*[:#]\s*(?P<id>[A-Z0-9][A-Z0-9\-/]{3,40})", re.I)
+
+
+def _title_ok(t: str) -> bool:
+    w = t.split()
+    return 1 <= len(w) <= 10 and bool(re.search(r"[A-Z]", t)) and not re.fullmatch(r"(?:this|that|the)\b.*", t, re.I) and \
+        _kind_of(t) != "other" or bool(re.search(r"\b(?:Notice|Letter|Exhibit|Schedule|Order|Agreement|Licen[cs]e|Lease)\b", t, re.I))
+
+
+def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit]) -> Tuple[List[BaseRef], List[Tuple[int, int]]]:
+    out: List[BaseRef] = []
+    spans: List[Tuple[int, int]] = []
+    first_end = units[0].end if units else 0
+    for m in _BASE_DATED.finditer(head):
+        t = m.group("t").strip()
+        ds = T.dates_in(m.group("d"))
+        if not t or not ds or not _title_ok(t):
+            continue
+        ev = "heading" if m.start() < first_end else "recital"
+        out.append(BaseRef(t, ds[0][2], (), "", ev, _span(doc, sha, m.start("t"), m.end())))
+        spans.append((m.start(), m.end()))
+    for m in _BASE_PARTIES.finditer(head):
+        t = m.group("t").strip()
+        if not _title_ok(t) or any(a <= m.start("t") < b for a, b in spans):
+            continue
+        ps = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if p)
+        ev = "heading" if m.start() < first_end else "recital"
+        out.append(BaseRef(t, "", ps, "", ev, _span(doc, sha, m.start("t"), m.end())))
+        spans.append((m.start(), m.end()))
+    for m in _BASE_CONTRACT_ID.finditer(head):
+        if m.start() >= first_end:          # an identifier in the opening unit only; it may be the instrument's own
+            pass
+    for m in _BASE_TITLE_ONLY.finditer(head[:first_end + 400]):
+        t = m.group("t").strip()
+        if not _title_ok(t) or any(a <= m.start("t") < b for a, b in spans):
+            continue
+        out.append(BaseRef(t, "", (), "", "mention", _span(doc, sha, m.start("t"), m.end("t"))))
+    return out, spans
+
+
+_MENTION = re.compile(rf"\b(?:the|of|in|by|to)\s+(?P<t>(?:(?:{_TITLE_WORD})(?:\s+{_TITLE_WORD}){{0,6}}?\s+)?"
+                      rf"(?:Agreement|Notice|Letter|Exhibit\s+[A-Z](?:-\d+)?|Schedule(?:\s+\d+)?|Order(?:\s+No\.?\s*\d+)?|Licen[cs]e|Lease)"
+                      rf"(?:\s+No\.?\s*\d+)?(?:\s*\([A-Za-z0-9 \-]{{1,24}}\))?)")
+
+
+def _mentions(doc: Document, sha: str) -> List[BaseRef]:
+    out: List[BaseRef] = []
+    seen = set()
+    for m in _MENTION.finditer(doc.text[:T.MAX_DOCUMENT_CHARS]):
+        t = m.group("t").strip()
+        k = T.norm_title(t)
+        if k in seen or len(out) >= 200:
+            continue
+        seen.add(k)
+        out.append(BaseRef(t, "", (), "", "mention", _span(doc, sha, m.start("t"), m.end("t"))))
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ values
+def typed(vm: T.ValueMatch) -> Optional[TypedValue]:
+    """The strict typed value of a value match (``None`` when the strict parser refuses it). ``raw`` is the verbatim text."""
+    try:
+        if vm.kind == "money":
+            v = parse_money(vm.canonical)
+            return TypedValue.money(v.major_amount, v.currency, raw=vm.raw)
+        if vm.kind == "percent":
+            return TypedValue.percent(parse_percent(vm.canonical).amount, raw=vm.raw)
+        if vm.kind == "duration":
+            v = parse_duration(vm.canonical)
+            return TypedValue.duration(v.amount, v.unit, raw=vm.raw)
+        if vm.kind == "count":
+            return TypedValue.count(int(vm.canonical), raw=vm.raw)
+        if vm.kind == "rate":
+            inner = vm.canonical
+            q = parse_money(inner) if re.search(r"[A-Z]{3}|[€£$₹₩]", inner) else parse_percent(inner)
+            return TypedValue.rate(q, vm.per, raw=vm.raw)
+    except (TypedValueError, ValueError):
+        return None
+    return None
+
+
+def one_value(doc: Document, sha: str, start: int, end: int) -> Tuple[Optional[TypedValue], Optional[Span], int]:
+    """The single typed value written in ``text[start:end]`` (value, its span, number of values found)."""
+    found = [(vm, typed(vm)) for vm in T.value_matches(doc.text[start:end])]
+    found = [(vm, v) for vm, v in found if v is not None]
+    if len(found) != 1:
+        return None, None, len(found)
+    vm, v = found[0]
+    return v, _span(doc, sha, start + vm.start, start + vm.end), 1
+
+
+# ------------------------------------------------------------------------------------------------ provisions
+_NUM = re.compile(r"^\s*(?:(?P<kind>Section|Clause|Paragraph|Article)\s+)?(?P<n>\d+(?:\.\d+)*)[.)]?(?=\s)", re.I)
+_CAP_UPPER = re.compile(r"\s*(?P<c>[A-Z][A-Z0-9 \-'’/&]{2,60}?)\s*:\s+")
+_CAP_PAREN = re.compile(r"\s*\((?P<c>[A-Za-z][A-Za-z0-9 \-'’/&]{2,60})\)\s*[.:]\s+")
+_CAP_TITLE = re.compile(r"\s*(?P<c>(?:[A-Z][a-z'’\-]+)(?:\s+(?:[A-Z][a-z'’\-]+|of|and|for)){0,4})\s*[.:]\s+(?=[A-Z])")
+_BULLET = re.compile(r"^\s*(?:[-*•]\s+)?(?:\*\*)?(?P<c>[A-Za-z][A-Za-z0-9 \-'’/&()]{1,50}?)(?:\*\*)?\s*:\s+(?=\S)")
+_DEFINES = re.compile(r"[\"“](?P<t>[A-Za-z][^\"“”]{1,60}?)[\"”]\s+(?:means|shall\s+mean|has\s+the\s+meaning(?:\s+of)?|is|refers\s+to)\b")
+
+
+def _provision(doc: Document, sha: str, u: T.Unit) -> Tuple[Provision, int]:
+    """The provision of a unit and the offset (in the unit) where its body starts."""
+    m = _NUM.match(u.text)
+    caption = ""
+    pos = 0
+    numbered = bool(m)
+    clause = m.group("n") if m else f"u{u.index}"
+    if m:
+        pos = m.end()
+        for rx in (_CAP_UPPER, _CAP_PAREN, _CAP_TITLE):
+            c = rx.match(u.text, pos)
+            if c and len(c.group("c").split()) <= 6:
+                caption, pos = c.group("c").strip(), c.end()
+                break
+    else:
+        b = _BULLET.match(u.text)
+        if b and not T.dates_in(b.group("c")) and len(b.group("c").split()) <= 6 and u.text.lstrip()[:1] in "-*•" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+            if len(u.text) < 300:
+                caption, pos = b.group("c").strip(" *"), b.end()
+    return Provision(clause, caption, _span(doc, sha, u.start, u.end), numbered), pos
+
+
+_SUBJECT_OF = re.compile(r"\b(?i:a|an|the)\s+(?P<np>(?:[A-Za-z][\w'’\-]*\s+){0,3}[A-Za-z][\w'’\-]*)\s+(?:of\s+this\s+\w+\s+)?"
+                         r"(?:of|is|shall\s+be|will\s+be|at|equals?)\s+(?:the\s+sum\s+of\s+)?$")
+_SKIP_NP = re.compile(r"^(?:rebate|day\s+rate|fee\s+for|period\s+of|sum|total|amount|figure|rate\s+of|maximum|minimum|term\s+of)\b", re.I)
+
+
+def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Unit,
+                terms: List[Term], out: List[Assertion], kind: str = "", refs: Optional[List[Change]] = None) -> None:
+    body_start = u.start + body_at
+    vals = [(vm, typed(vm)) for vm in T.value_matches(doc.text[body_start:u.end])]
+    vals = [(vm, v) for vm, v in vals if v is not None]
+    # defined terms (each definition sentence)
+    for s, e, sent in T.sentences(doc.text[u.start:u.end], u.start):
+        for m in _DEFINES.finditer(sent):
+            if T.change_signals(sent) and not re.search(r"\b(?:means|has\s+the\s+meaning)\b", sent):
+                continue
+            term = m.group("t").strip()
+            terms.append(Term(prov.clause, term, _span(doc, sha, s, e)))
+            v, vspan, n = one_value(doc, sha, s + m.end(), e)
+            if v is not None and not T.change_signals(T.BOILERPLATE.sub(" ", sent)):
+                out.append(Assertion(prov.clause, T.slot_key_of(term), term, "term", v, vspan, _span(doc, sha, s, e)))
+                return
+    if not vals:
+        if refs is not None and prov.caption and prov.numbered and kind in ("base", "restatement"):
+            _caption_ref(doc, sha, prov, body_start, u, refs)
+        return
+    if len(vals) != 1:
+        return                      # several values in one provision: which one states the fact cannot be told
+    vm, v = vals[0]
+    vstart = body_start + vm.start
+    sent = next(((s, e) for s, e, _ in T.sentences(doc.text[u.start:u.end], u.start) if s <= vstart < e), (u.start, u.end))
+    sentence = doc.text[sent[0]:sent[1]]
+    if T.change_signals(sentence):
+        return                      # a sentence that changes something is read as a change, not a statement
+    vspan = _span(doc, sha, vstart, body_start + vm.end)
+    if prov.caption:
+        out.append(Assertion(prov.clause, T.slot_key_of(prov.caption), prov.caption, "caption" if prov.numbered else "label",
+                             v, vspan, _span(doc, sha, *sent)))
+        return
+    if not prov.numbered and kind not in ("exhibit",):
+        return
+    before = doc.text[sent[0]:vstart]
+    m = _SUBJECT_OF.search(before[-120:])
+    if m and not _SKIP_NP.match(m.group("np")):
+        np_ = re.sub(r"\s+of\s+this\s+\w+$", "", m.group("np"))
+        out.append(Assertion(prov.clause, T.slot_key_of(np_), np_, "subject" if prov.numbered else "subject_unnumbered", v, vspan,
+                             _span(doc, sha, *sent)))
+
+
+_TERM_USE = re.compile(r"\b(?:the|The)\s+(?P<t>[A-Z][a-z]+(?:\s+[A-Z][a-z]+){1,3})\b(?!\s+(?:of|to|and)\b)")
+
+
+def _caption_ref(doc: Document, sha: str, prov: Provision, body_start: int, u: T.Unit, out: List["Change"]) -> None:
+    """A captioned clause that states no value of its own and names exactly one capitalised term ("6.2 CURE RIGHT: ... within the
+    Cure Period"; "3.1 MONTHLY FEE: The Monthly Fee is the Standard Rate.") takes that term's value: a set by reference. The
+    linker keeps it only if the term is a slot of the family."""
+    body = doc.text[body_start:u.end]
+    cap_key = T.slot_key_of(prov.caption)
+    uses = [m for m in _TERM_USE.finditer(body) if T.slot_key_of(m.group("t")) != cap_key]
+    if len({T.slot_key_of(m.group("t")) for m in uses}) != 1 or T.change_signals(body) or re.search(r"\d", body):
+        return                      # several terms, a change, or a figure ("24 times the Monthly Fee") are not read here
+    m = uses[0]
+    sent = next(((s, e) for s, e, _ in T.sentences(body, body_start) if s <= body_start + m.start() < e), None)
+    if sent is None:
+        return
+    label = m.group("t")
+    out.append(Change(prov.clause, "setref", Target("slot", cap_key, prov.caption), _span(doc, sha, *sent), "caption_ref",
+                      ref=Target("slot", T.slot_key_of(label), label,
+                                 anchor=_span(doc, sha, body_start + m.start("t"), body_start + m.end("t")))))
+
+
+# ------------------------------------------------------------------------------------------------ changes
+_NP = r"(?:[A-Za-z][\w'’\-]*)(?:\s+[A-Za-z][\w'’\-]*){0,5}?"
+_LOCWORD = r"(?:Section|Clause|Paragraph|Article)"
+_LOC_RE = re.compile(rf"\b(?P<kind>{_LOCWORD})s?\s+(?P<n>\d+(?:\.\d+)*)(?:\s*\((?P<cap>[^()]{{2,60}})\))?"
+                     rf"(?:\s+of\s+(?:the\s+)?(?P<t>(?!this\b|that\b)(?:{TITLE}?))(?:\s+dated\s+(?P<d>{T.DATE_RE.pattern}))?(?=\s+(?:is|are|and|has|shall|was)\b|\s*[,:;.]|$))?", re.I)
+_QUALIFIED = re.compile(r"\bfor\s+(?:orders|purchases|services|work|deliveries|invoices|customers|users)\s+(?:placed|made|provided|issued|by|of|under)\b"
+                        r"|\b(?:only\s+)?for\s+(?:the\s+)?(?:affiliates?|subsidiar(?:y|ies))\b|\bin\s+respect\s+of\s+(?:affiliates?|orders)\b", re.I)
+
+
+def _v(doc: Document, sha: str, sent_start: int, rel_a: int, rel_b: int) -> Tuple[Optional[TypedValue], Optional[Span], int]:
+    return one_value(doc, sha, sent_start + rel_a, sent_start + rel_b)
+
+
+class _SentenceReader:
+    """Reads the changes of one sentence. Each ``form_*`` method returns the changes it read, or ``None`` if it does not apply."""
+
+    def __init__(self, doc: Document, sha: str, clause: str, start: int, end: int, base_titles: Sequence[BaseRef]) -> None:
+        self.doc, self.sha, self.clause = doc, sha, clause
+        raw = doc.text[start:end]
+        lead = re.match(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+|\([a-z0-9]{1,4}\)\s+|[-*•]\s+)?", raw)
+        self.start = start + (lead.end() if lead else 0)
+        self.end = end
+        self.s = doc.text[self.start:end]
+        self.base_titles = base_titles
+
+    @property
+    def span(self) -> Span:
+        return _span(self.doc, self.sha, self.start, self.end)
+
+    def sp(self, a: int, b: int) -> Span:
+        return _span(self.doc, self.sha, self.start + a, self.start + b)
+
+    def val(self, a: int, b: int) -> Tuple[Optional[TypedValue], Optional[Span], int]:
+        return _v(self.doc, self.sha, self.start, a, b)
+
+    def change(self, op: str, target: Target, form: str, value=None, vspan=None, old=None, ospan=None, ref=None) -> Change:
+        return Change(self.clause, op, target, self.span, form, value, vspan, old, ospan, ref)
+
+    def name_target(self, m: re.Match, group: str = "s") -> Target:
+        label = re.sub(r"\s+provision$", "", re.sub(r",?\s+as\s+amended\s+to\s+date,?$", "", m.group(group).strip()), flags=re.I)
+        label = re.sub(r"^(?:the|a|an)\s+", "", label, flags=re.I)
+        return Target("slot", T.slot_key_of(label), label, anchor=self.sp(m.start(group), m.end(group)))
+
+    def that_title(self, word: str) -> Tuple[str, str]:
+        """``that Variation``: the one instrument this document's own opening names whose title contains ``word``."""
+        hits = [b for b in self.base_titles if b.date and word.casefold() in b.title.casefold()]
+        return (hits[0].title, hits[0].date) if len(hits) == 1 else ("", "")
+
+    # -- forms -------------------------------------------------------------------------------------------------
+    def read(self) -> Tuple[List[Change], Optional[str]]:
+        s = self.s
+        if len(s) > T.MAX_SENTENCE_CHARS:
+            return [], "unread"
+        for name in ("same_as", "equals_ref"):          # a reference to another slot needs no word of change
+            got = getattr(self, "form_" + name)()
+            if got is not None:
+                return got, None
+        sig = T.change_signals(s)
+        if not sig:
+            return [], None
+        if _QUALIFIED.search(s):
+            return [], "qualified"
+        for name in CHANGE_FORMS:
+            got = getattr(self, "form_" + name)()
+            if got is not None:
+                return got, None
+        return [], "unparsed"
+
+    def form_same_as(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:shall\s+be|is|are|will\s+be)\s+(?:the\s+same\s+as|equal\s+to|equivalent\s+to|identical\s+to)\s+"
+                     rf"(?:the\s+)?(?P<r>{_NP})\s*\.?$", self.s, re.I)
+        if not m:
+            return None
+        ref = self.name_target(m, "r")
+        return [self.change("setref", self.name_target(m), "same_as", ref=ref)]
+
+    def form_equals_ref(self):
+        m = _LOC_RE.match(self.s)
+        if not m:
+            return None
+        r = re.search(rf"\bso\s+that\s+(?:the\s+\w+\s+)?(?:equals?|is\s+the\s+same\s+as)\s+(?:the\s+)?(?P<r>{_NP})\s*\.?$", self.s, re.I)
+        if not r:
+            return None
+        return [self.change("setref", self._loc_target(m), "equals_ref", ref=self.name_target(r, "r"))]
+
+    def _loc_target(self, m: re.Match) -> Target:
+        title, date = (m.group("t") or "").strip(), ""
+        if m.group("d"):
+            ds = T.dates_in(m.group("d"))
+            date = ds[0][2] if ds else ""
+        return Target("locator", clause=m.group("n"), caption=(m.group("cap") or "").strip(), title=title, date=date,
+                      anchor=self.sp(m.start(), m.end()))
+
+    def form_revoke_instrument(self):
+        m = re.match(rf"^(?P<t>{TITLE}?)(?:\s+dated\s+(?P<d>{T.DATE_RE.pattern}))?\s+(?:is|are)\s+(?:hereby\s+)?(?:revoked|withdrawn|rescinded|cancelled|terminated)\b",
+                     self.s)
+        if not m or not _title_ok(m.group("t")) or re.match(rf"^(?:The\s+)?{_LOCWORD}\b", m.group("t"), re.I):
+            return None
+        if _kind_of(m.group("t")) not in ("amendment", "exhibit", "notice", "restatement"):
+            return None
+        ds = T.dates_in(m.group("d") or "")
+        return [self.change("revoke", Target("instrument", title=m.group("t"), date=ds[0][2] if ds else "",
+                                             anchor=self.sp(m.start("t"), m.end("t"))), "revoke_instrument")]
+
+    def form_revoke_by_date(self):
+        m = re.search(rf"\b(?:change|changes|variation|amendment)\s+made\s+by\s+the\s+(?:instrument|agreement|letter|document)\s+(?:signed|executed|dated)\s+(?:on\s+)?"
+                      rf"(?P<d>{T.DATE_RE.pattern})\s+(?:is|are)\s+(?:hereby\s+)?(?:revoked|withdrawn|rescinded|cancelled)\b", self.s, re.I)
+        if not m:
+            return None
+        # "the change made by the instrument signed on <date>": the one change that instrument makes (void); if it makes several,
+        # which one is meant cannot be told and the linker leaves it unresolved
+        return [self.change("patch", Target("provision_of", date=T.dates_in(m.group("d"))[0][2], anchor=self.sp(m.start("d"), m.end("d"))),
+                            "void_by_date")]
+
+    def _para_of(self) -> Optional[Tuple[re.Match, str, str]]:
+        m = re.search(rf"\b(?:paragraph|clause|section)\s+(?P<n>\d+(?:\.\d+)*)\s+of\s+(?:(?:that|the\s+said)\s+(?P<w>[A-Z][A-Za-z]+)|(?:the\s+)?(?P<t>{TITLE}?))"
+                      rf"(?:\s+dated\s+(?P<d>{T.DATE_RE.pattern}))?(?=\s+(?:is|are|has)\b|\s*[,:;]|\s+so\b)", self.s, re.I)
+        if not m:
+            return None
+        if m.group("w"):
+            title, date = self.that_title(m.group("w"))
+            if not title:
+                return None
+        else:
+            title = (m.group("t") or "").strip()
+            ds = T.dates_in(m.group("d") or "")
+            date = ds[0][2] if ds else ""
+            if _kind_of(title) not in ("amendment", "notice", "exhibit", "restatement"):
+                return None
+        return m, title, date
+
+    def form_void_paragraph(self):
+        p = self._para_of()
+        if not p or not re.search(r"\b(?:withdrawn|revoked|of\s+no\s+effect|void|rescinded)\b", self.s, re.I):
+            return None
+        m, title, date = p
+        return [self.change("patch", Target("provision_of", clause=m.group("n"), title=title, date=date, anchor=self.sp(m.start(), m.end())),
+                            "void_paragraph")]
+
+    def form_patch_replace(self):
+        p = self._para_of()
+        if not p:
+            return None
+        m, title, date = p
+        r = re.search(r"\breplacing\s+[\"“](?P<o>[^\"”]{1,200})[\"”]\s+with\s+[\"“](?P<n>[^\"”]{1,200})[\"”]", self.s, re.I)
+        if not r:
+            return None
+        v, vs, _ = self.val(r.start("n"), r.end("n"))
+        o, os_, _ = self.val(r.start("o"), r.end("o"))
+        if v is None:
+            return None
+        return [self.change("patch", Target("provision_of", clause=m.group("n"), title=title, date=date, anchor=self.sp(m.start(), m.end())),
+                            "patch_replace", v, vs, o, os_)]
+
+    def form_patch_reads(self):
+        p = self._para_of()
+        if not p:
+            return None
+        m, title, date = p
+        r = re.search(r"\b(?:so\s+that\s+(?:it|the\s+\w+(?:\s+\w+){0,3}?\s+it\s+states)\s+(?:reads|is|states)|now\s+reads|to\s+read)\s+(?P<n>[^;]{1,120}?)\s*(?:,\s*with\s+effect|\.?$)", self.s, re.I)
+        if not r:
+            return None
+        v, vs, n = self.val(r.start("n"), r.end("n"))
+        if v is None:
+            return None
+        out = [self.change("patch", Target("provision_of", clause=m.group("n"), title=title, date=date, anchor=self.sp(m.start(), m.end())),
+                           "patch_reads", v, vs)]
+        return out
+
+    def form_patch_by_date(self):
+        m = re.search(rf"\bprovision\s+of\s+the\s+(?:instrument|agreement|letter|document)\s+(?:signed|executed|dated)\s+(?:on\s+)?(?P<d>{T.DATE_RE.pattern})"
+                      rf"\s+is\s+(?:changed|amended|varied|corrected)\s+so\s+that\s+its\s+(?:figure|amount|period|value)\s+reads\s+(?P<n>.+?)\.?$", self.s, re.I)
+        if not m:
+            return None
+        v, vs, _ = self.val(m.start("n"), m.end("n"))
+        if v is None:
+            return None
+        return [self.change("patch", Target("provision_of", clause="", date=T.dates_in(m.group("d"))[0][2], anchor=self.sp(m.start("d"), m.end("d"))),
+                            "patch_by_date", v, vs)]
+
+    def form_restate_instrument(self):
+        m = re.search(rf"\b(?:amends,\s+restates\s+and\s+supersedes|restates\s+and\s+supersedes|replaces\s+in\s+its\s+entirety|in\s+substitution\s+for,?\s+and\s+replaces\s+in\s+its\s+entirety,?)\s+"
+                      rf"(?:the\s+)?(?P<t>{TITLE}?)(?:\s+(?:issued|signed|dated|made)\s+(?:with\s+the\s+{TITLE}?\s+)?(?:dated\s+|on\s+)?(?P<d>{T.DATE_RE.pattern}))?(?=\s+and\b|\s*[,.;]|$)", self.s, re.I)
+        if not m or not _title_ok(m.group("t")):
+            return None
+        ds = T.dates_in(m.group("d") or "")
+        return [self.change("restate", Target("instrument", title=m.group("t").strip(), date=ds[0][2] if ds else "",
+                                              anchor=self.sp(m.start("t"), m.end("t"))), "restate_instrument")]
+
+    def form_defined_term(self):
+        pats = (
+            rf"\bthe\s+definition\s+of\s+[\"“](?P<t>[^\"”]{{2,60}})[\"”](?:\s+in\s+the\s+{_NP})?\s+is\s+amended\s+to\s+mean\s+(?P<n>.+?)\.?$",
+            r"\bso\s+that\s+the\s+definition\s+of\s+[\"“](?P<t>[^\"”]{2,60})[\"”]\s+means\s+(?P<n>.+?)\.?$",
+            r"^[\"“](?P<t>[^\"”]{2,60})[\"”]\s+is\s+redefined\s+as\s+(?P<n>.+?)(?:\s+for\s+all\s+purposes.*)?\.?$",
+            r"\bthe\s+term\s+[\"“](?P<t>[^\"”]{2,60})[\"”],\s+the\s+term\s+now\s+stands\s+for\s+(?P<n>.+?)\.?$",
+            r"^[\"“](?P<t>[^\"”]{2,60})[\"”]\s+(?:now\s+)?(?:means|shall\s+mean|stands\s+for)\s+(?P<n>.+?)\.?$",
+        )
+        for p in pats:
+            m = re.search(p, self.s, re.I)
+            if m:
+                v, vs, _ = self.val(m.start("n"), m.end("n"))
+                if v is None:
+                    return []
+                t = m.group("t").strip()
+                return [self.change("set", Target("slot", T.slot_key_of(t), t, anchor=self.sp(m.start("t"), m.end("t"))), "defined_term", v, vs)]
+        return None
+
+    def form_locator(self):
+        locs = [m for m in _LOC_RE.finditer(self.s) if not re.search(r"(?:pursuant\s+to|subject\s+to|in\s+accordance\s+with|as\s+set\s+out\s+in|"
+                                                                     r"referred\s+to\s+in|under|see|notwithstanding)\s*$", self.s[:m.start()], re.I)]
+        if not locs:
+            return None
+        s = self.s
+        # two provisions revised to two values ("... read 30 days and 180 days respectively")
+        if len(locs) == 2:
+            r = re.search(r"\bread\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)\s+respectively\b", s, re.I)
+            if r:
+                va, sa, _ = self.val(r.start("a"), r.end("a"))
+                vb, sb, _ = self.val(r.start("b"), r.end("b"))
+                if va is None or vb is None:
+                    return []
+                return [self.change("set", self._loc_target(locs[0]), "locator_pair", va, sa),
+                        self.change("set", self._loc_target(locs[1]), "locator_pair", vb, sb)]
+        if len(locs) != 1:
+            return []
+        m = locs[0]
+        tgt = self._loc_target(m)
+        if re.search(r"\b(?:deleted|struck\s+out|removed)\b", s, re.I) and not re.search(r"\b(?:substituted|replaced\s+(?:it\s+)?with\s+[\"“](?!\[?Reserved)|inserted|to\s+read)\b", s, re.I):
+            return [self.change("delete", tgt, "locator_delete")]
+        q = T.quoted(s)
+        r = re.search(r"\bdeleting\s+[\"“](?P<o>[^\"”]+)[\"”]\s+and\s+replacing\s+it\s+with\s+[\"“](?P<n>[^\"”]+)[\"”]", s, re.I) or \
+            re.search(r"\breplacing\s+[\"“](?P<o>[^\"”]+)[\"”]\s+with\s+[\"“](?P<n>[^\"”]+)[\"”]", s, re.I) or \
+            re.search(r"\bthe\s+(?:figure|amount|sum|period|rate)\s+(?P<o>.+?)\s+is\s+replaced\s+by\s+(?P<n>.+?)\.?$", s, re.I) or \
+            re.search(r"\bthat\s+read\s+(?P<o>.+?)\s+in\s+.+?\s+now\s+reads\s+(?P<n>.+?)\.?$", s, re.I)
+        if r:
+            v, vs, _ = self.val(r.start("n"), r.end("n"))
+            o, os_, _ = self.val(r.start("o"), r.end("o"))
+            if v is None:
+                return []
+            return [self.change("set", tgt, "locator_replace", v, vs, o, os_)]
+        if re.search(r"\b(?:to\s+read|substituted|reinstated|restated|now\s+reads?)\b", s, re.I) and q:
+            a, b, _inner = q[-1]
+            v, vs, _ = self.val(a, b)
+            if v is None:
+                return []
+            return [self.change("set", tgt, "locator_restate", v, vs)]
+        r = re.search(r"\b(?:so\s+that\s+the\s+operative\s+(?:figure|amount|period)\s+is|(?:is|are)\s+changed\s+to|(?:is|are)\s+amended\s*(?::|to\s+read)|now\s+reads?|"
+                      r"(?:is|are)\s+(?:revised|varied|amended)\s+so\s+that\s+(?:it|the\s+\w+)\s+(?:reads|is))\s+(?P<n>.+?)\.?$", s, re.I)
+        if r and r.start() >= m.start():
+            v, vs, _ = self.val(r.start("n"), r.end("n"))
+            if v is None:
+                return []
+            return [self.change("set", tgt, "locator_set", v, vs)]
+        return []
+
+    _REL_VERB = r"(?P<verb>increased|decreased|reduced|raised|lowered)"
+
+    def form_relative(self):
+        s = self.s
+        pats = (
+            rf"^(?:The\s+)?(?P<s>{_NP})(?:,\s*as\s+amended\s+to\s+date,)?\s+(?:shall\s+be|is|are|will\s+be)\s+{self._REL_VERB}\s+by\s+(?P<p>\d+(?:\.\d+)?)\s*(?:%|per\s?cent)",
+            rf"^An?\s+(?P<p>\d+(?:\.\d+)?)\s*%\s+adjustment\s+\({self._REL_VERB}\)\s+applies\s+to\s+the\s+(?P<s>{_NP})\s+then\s+(?:payable|applicable|in\s+force)",
+        )
+        for p in pats:
+            m = re.search(p, s, re.I)
+            if m:
+                sign = "-" if m.group("verb").lower() in ("decreased", "reduced", "lowered") else ""
+                unit = re.match(r"\s*(?:%|per\s?cent\b|percent\b)", s[m.end("p"):])
+                pe = m.end("p") + (unit.end() if unit else 0)
+                pct = TypedValue.percent(sign + m.group("p"), raw=s[m.start("p"):pe])
+                return [self.change("relative", self.name_target(m), "relative", pct, self.sp(m.start("p"), pe))]
+        return None
+
+    def form_delete_by_name(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:provision\s+)?(?:no\s+longer\s+applies|is\s+(?:deleted|removed)(?:\s+in\s+its\s+entirety)?)\b", self.s, re.I)
+        if not m or re.search(r"\bpreviously\b", self.s, re.I):
+            return None
+        return [self.change("delete", self.name_target(m), "delete_by_name")]
+
+    def form_reinstate_by_name(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+provision,\s+previously\s+(?:removed|deleted),\s+is\s+(?:restored|reinstated)\b", self.s, re.I)
+        if not m:
+            return None
+        q = T.quoted(self.s)
+        if not q:
+            return []
+        v, vs, _ = self.val(q[-1][0], q[-1][1])
+        return [self.change("set", self.name_target(m), "reinstate_by_name", v, vs)] if v is not None else []
+
+    def form_set_two(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+is\s+set\s+at\s+(?P<a>.+?)\s+and\s+the\s+(?P<s2>{_NP})\s+at\s+(?P<b>.+?)\.?$", self.s, re.I)
+        if not m:
+            return None
+        va, sa, _ = self.val(m.start("a"), m.end("a"))
+        vb, sb, _ = self.val(m.start("b"), m.end("b"))
+        if va is None or vb is None:
+            return []
+        return [self.change("set", self.name_target(m), "set_two", va, sa), self.change("set", self.name_target(m, "s2"), "set_two", vb, sb)]
+
+    def form_varied_from_to(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are|shall\s+be)\s+(?:hereby\s+)?(?:varied|changed|amended|increased|decreased|reduced|raised|lowered|extended|"
+                     rf"shortened)\s+from\s+(?P<o>.+?)\s+to\s+(?P<n>.+?)(?:,\s*with\s+effect.*)?\.?$", self.s, re.I)
+        if not m:
+            return None
+        v, vs, _ = self.val(m.start("n"), m.end("n"))
+        o, os_, _ = self.val(m.start("o"), m.end("o"))
+        if v is None:
+            return []
+        return [self.change("set", self.name_target(m), "varied_from_to", v, vs, o, os_)]
+
+    def form_amended_to_read(self):
+        m = re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are|shall\s+be)\s+(?:hereby\s+)?(?:amended|changed|varied|increased|decreased|reduced|extended|set)\s+to\s+(?:read\s+)?"
+                     rf"(?P<n>.+?)(?:\s+in\s+the\s+{_NP})?(?:,\s*with\s+effect.*)?\.?$", self.s, re.I)
+        if not m:
+            return None
+        v, vs, _ = self.val(m.start("n"), m.end("n"))
+        return [self.change("set", self.name_target(m), "amended_to_read", v, vs)] if v is not None else []
+
+    def form_notwithstanding(self):
+        pats = (
+            rf"^(?:Notwithstanding\s+anything\s+to\s+the\s+contrary(?:\s+in\s+the\s+{_NP})?|Despite\s+any\s+earlier\s+provision),\s+the\s+(?P<s>{_NP})\s+"
+            rf"(?:shall\s+be|is\s+now|is)\s+(?P<n>.+?)\.?$",
+            rf"^Any\s+contrary\s+term\s+notwithstanding,\s+(?P<n>.+?)\s+is\s+the\s+(?P<s>{_NP})\.?$",
+        )
+        for p in pats:
+            m = re.match(p, self.s, re.I)
+            if m:
+                v, vs, _ = self.val(m.start("n"), m.end("n"))
+                return [self.change("set", self.name_target(m), "notwithstanding", v, vs)] if v is not None else []
+        return None
+
+    def form_now_is(self):
+        m = re.match(rf"^(?:From\s+now\s+on|Going\s+forward|With\s+effect\s+from\s+[^,]+),\s+the\s+(?P<s>{_NP})\s+(?:is|shall\s+be|will\s+be)\s+(?P<n>.+?)\.?$", self.s, re.I) or \
+            re.match(rf"^(?:The\s+)?(?P<s>{_NP})\s+(?:is|are)\s+now\s+(?P<n>.+?)\.?$", self.s, re.I)
+        if not m:
+            return None
+        v, vs, n = self.val(m.start("n"), m.end("n"))
+        return [self.change("set", self.name_target(m), "now_is", v, vs)] if v is not None else []
+
+
+# ------------------------------------------------------------------------------------------------ effects, conditions, precedence
+_EFFECT_PHRASE = re.compile(r"\b(?:with\s+effect\s+from|effective(?:\s+as\s+of|\s+from|\s+on)?|the\s+changes\s+below\s+apply\s+from|takes?\s+effect\s+(?:on|from)|"
+                            r"appl(?:y|ies)\s+from)\s+(?P<e>[^.;\n]{3,200}?)(?=\s*(?:[.;\n]|$))", re.I)
+_EVENT_TITLE = r"(?P<et>(?:[A-Z][A-Za-z\-]*\s+){0,4}(?:Notice|Certificate|Letter|Acceptance|Completion|Consent)(?:\s+of\s+[A-Z][A-Za-z]+)?(?:\s*\([A-Za-z0-9 \-]{1,12}\))?)"
+
+
+def _effects(doc: Document, sha: str, inst_executed: str, units: Sequence[T.Unit], changes: List[Change],
+             effects: List[Effect], conditions: List[Condition]) -> None:
+    head_units = units[:3]
+    for u in head_units:
+        for m in _EFFECT_PHRASE.finditer(u.text):
+            _effect_of(doc, sha, u.start + m.start("e"), u.start + m.end("e"), inst_executed, -1, effects, conditions)
+        if effects:
+            break
+    for u in units:
+        for m in re.finditer(rf"\b(?:ceases?\s+to\s+apply|expires?|shall\s+cease\s+to\s+have\s+effect)\s+on\s+(?P<d>{T.DATE_RE.pattern})", u.text):
+            iso = T.dates_in(m.group("d"))[0][2]
+            effects.append(Effect("until", _span(doc, sha, u.start + m.start(), u.start + m.end()),
+                                  TypedValue.of_date(iso, raw=m.group("d"))))
+    for i, c in enumerate(changes):
+        m = re.search(rf",?\s*with\s+effect\s+from\s+(?P<d>{T.DATE_RE.pattern})", c.span.quote)
+        if m:
+            iso = T.dates_in(m.group("d"))[0][2]
+            effects.append(Effect("on_date", _span(doc, sha, c.span.start + m.start("d"), c.span.start + m.end("d")),
+                                  TypedValue.of_date(iso, raw=m.group("d")), applies_to=i))
+
+
+def _effect_of(doc: Document, sha: str, a: int, b: int, executed: str, applies: int, effects: List[Effect],
+               conditions: List[Condition]) -> None:
+    e = doc.text[a:b]
+    sp = _span(doc, sha, a, b)
+    if re.fullmatch(r"(?:the\s+)?date\s+of\s+(?:signature|execution)(?:\s+of\s+this\s+\w+)?", e.strip(), re.I):
+        effects.append(Effect("on_signature", sp, counts_from="signature", applies_to=applies))
+        return
+    m = re.fullmatch(r"(?P<n>\d+)\s+days\s+after\s+the\s+date\s+of\s+(?:signature|execution)", e.strip(), re.I)
+    if m:
+        effects.append(Effect("after", sp, TypedValue.duration(m.group("n"), "day", raw=e.strip()), "signature", applies))
+        return
+    if re.fullmatch(r"the\s+first\s+day\s+of\s+the\s+month\s+following\s+(?:signature|execution)", e.strip(), re.I):
+        if executed:
+            effects.append(Effect("on_date", sp, TypedValue.of_date(T.first_of_next_month(executed), raw=e.strip()), applies_to=applies))
+        return
+    m = re.fullmatch(rf"(?P<n>\d+)\s+days\s+after\s+the\s+date\s+of\s+the\s+{_EVENT_TITLE}", e.strip())
+    if m:
+        effects.append(Effect("after", sp, TypedValue.duration(m.group("n"), "day", raw=e.strip()), m.group("et"), applies))
+        off = a + (len(e) - len(e.lstrip()))
+        conditions.append(Condition(m.group("et"), _span(doc, sha, off + m.start("et"), off + m.end("et")), len(effects) - 1))
+        return
+    m = re.match(rf"the\s+later\s+of\s+(?P<d>{T.DATE_RE.pattern})\s+and\s+(?P<rest>.+)$", e.strip(), re.I)
+    if m:
+        off = a + (len(e) - len(e.lstrip()))
+        effects.append(Effect("later_of", sp, applies_to=applies))
+        later = len(effects) - 1
+        iso = T.dates_in(m.group("d"))[0][2]
+        effects.append(Effect("on_date", _span(doc, sha, off + m.start("d"), off + m.end("d")), TypedValue.of_date(iso, raw=m.group("d")),
+                              applies_to=applies))
+        for c in re.finditer(rf"the\s+date\s+of\s+the\s+{_EVENT_TITLE}", m.group("rest")):
+            s0 = off + m.start("rest") + c.start("et")
+            conditions.append(Condition(c.group("et"), _span(doc, sha, s0, s0 + len(c.group("et"))), later))
+        return
+    m = re.fullmatch(rf"(?P<d>{T.DATE_RE.pattern}),?\s+with\s+(?:retroactive|retrospective)\s+effect", e.strip(), re.I)
+    if m:
+        iso = T.dates_in(m.group("d"))[0][2]
+        effects.append(Effect("retroactive", sp, TypedValue.of_date(iso, raw=m.group("d")), applies_to=applies))
+        return
+    ds = T.dates_in(e)
+    if ds and ds[0][0] == len(e) - len(e.lstrip()):
+        # "Effective 2022-06-06 the Standard Rate is ...": the date the phrase starts with
+        effects.append(Effect("on_date", _span(doc, sha, a + ds[0][0], a + ds[0][1]),
+                              TypedValue.of_date(ds[0][2], raw=e[ds[0][0]:ds[0][1]]), applies_to=applies))
+
+
+_SATISFIED = re.compile(rf"\b(?:the\s+)?(?:event|condition)\s+(?:required|described|set\s+out)\s+(?:by|in)\s+(?:the\s+)?(?P<t>{TITLE}?)\s+"
+                        rf"(?:occurred|was\s+satisfied|has\s+been\s+satisfied|was\s+met|was\s+fulfilled)\s+on\s+(?P<d>{T.DATE_RE.pattern})")
+_PREC_ORDER = re.compile(r"\b(?:the\s+)?(?:(?P<w1>earlier|later)(?:-|\s+)(?:signed|dated)\s+(?:instrument|variation|amendment|document)|"
+                         r"(?:variation|instrument|amendment|document)\s+bearing\s+the\s+(?P<w2>later|earlier)\s+date)\s+(?:prevails|shall\s+prevail|controls|takes\s+precedence)\b", re.I)
+_PREC_RANKED = re.compile(rf"\bIn\s+the\s+event\s+of\s+(?:any\s+)?conflict\s+between\s+this\s+(?:instrument|letter|agreement|order|variation)\s+and\s+(?:the\s+)?(?P<o>{TITLE}?),\s+"
+                          rf"(?:the\s+)?(?P<o2>{TITLE}?)\s+(?:controls|prevails|shall\s+prevail)\b")
+
+
+def _precedence_and_satisfaction(doc: Document, sha: str, prov: Provision, u: T.Unit,
+                                 precs: List[Precedence], sats: List[Satisfaction]) -> None:
+    for s, e, sent in T.sentences(u.text, u.start):
+        if re.search(r"\b(?:neither|not|no)\b[^.;]{0,40}\bprevails?\b", sent, re.I):
+            continue
+        m = _PREC_ORDER.search(sent)
+        if m:
+            w = (m.group("w1") or m.group("w2")).lower()
+            precs.append(Precedence(prov.clause, "later_prevails" if w == "later" else "earlier_prevails", _span(doc, sha, s, e)))
+            continue
+        m = _PREC_RANKED.search(sent)
+        if m and T.norm_title(m.group("o")) == T.norm_title(m.group("o2")):
+            precs.append(Precedence(prov.clause, "ranked", _span(doc, sha, s, e), higher=m.group("o").strip(), lower=""))
+            continue
+        m = _SATISFIED.search(sent)
+        if m:
+            ds = T.dates_in(m.group("d"))
+            sats.append(Satisfaction(prov.clause, m.group("t").strip(), ds[0][2], _span(doc, sha, s, e),
+                                     _span(doc, sha, s + m.start("d"), s + m.end("d"))))
+
+
+_REGISTER_ROW = re.compile(rf"^(?P<id>[A-Z]{{2,6}}-[0-9A-Fa-f]{{3,12}}|[A-Z][\w .()\-]{{2,60}}?):\s*(?P<what>[^;\n]{{1,80}});\s*(?:executed|signed)\s+(?P<d>{T.DATE_RE.pattern})", re.M)
+
+
+# ------------------------------------------------------------------------------------------------ the document
+def extract_document(doc: Document) -> DocumentFacts:
+    """Everything one document says, read by rules only. Deterministic; no other document is consulted."""
+    sha = doc.sha256
+    partial: List[str] = []
+    if len(doc.text) > T.MAX_DOCUMENT_CHARS:
+        partial.append(f"document longer than {T.MAX_DOCUMENT_CHARS} characters: read up to that point")
+    units = T.split_units(doc.text)
+    if len(units) >= T.MAX_UNITS:
+        partial.append(f"more than {T.MAX_UNITS} units: read up to that point")
+    inst = _instrument(doc, sha, units)
+    provisions: List[Provision] = []
+    terms: List[Term] = []
+    assertions: List[Assertion] = []
+    changes: List[Change] = []
+    unresolved: List[LocalUnresolved] = []
+    precs: List[Precedence] = []
+    sats: List[Satisfaction] = []
+    regs: List[RegisterEntry] = []
+    units[0].end if units else 0
+    for u in units:
+        if len(u.text) > T.MAX_UNIT_CHARS:
+            unresolved.append(LocalUnresolved(_span(doc, sha, u.start, u.start + 200), "unread"))
+            partial.append(f"unit {u.index} longer than {T.MAX_UNIT_CHARS} characters was not read")
+            continue
+        prov, body_at = _provision(doc, sha, u)
+        provisions.append(prov)
+        if inst.kind == "register":
+            for m in _REGISTER_ROW.finditer(u.text):
+                regs.append(RegisterEntry(prov.clause, m.group("id"), T.dates_in(m.group("d"))[0][2],
+                                          _span(doc, sha, u.start + m.start(), u.start + m.end())))
+            continue
+        _precedence_and_satisfaction(doc, sha, prov, u, precs, sats)
+        read_change = False
+        if True:
+            for s, e, _sent in T.sentences(u.text, u.start):
+                r = _SentenceReader(doc, sha, prov.clause, s, e, inst.base_refs)
+                got, why = r.read()
+                if got:
+                    changes.extend(got)
+                    read_change = True
+                elif why and not _is_identity_sentence(r.s) and not any(x.span.start == s or r.start <= x.span.start < e
+                                                                         for x in (*precs, *sats)):
+                    unresolved.append(LocalUnresolved(r.span, why, (T.change_signals(r.s) or [""])[0]))
+        if not read_change:
+            _assertions(doc, sha, prov, body_at, u, terms, assertions, inst.kind, changes)
+        if len(assertions) + len(changes) > MAX_FACTS_PER_DOCUMENT:
+            partial.append(f"more than {MAX_FACTS_PER_DOCUMENT} facts: read up to that point")
+            break
+    effects: List[Effect] = []
+    conditions: List[Condition] = []
+    if inst.kind != "register":
+        _effects(doc, sha, inst.executed, units, changes, effects, conditions)
+    changes = [replace(c) for c in changes]
+    return DocumentFacts(doc.path, sha, inst, tuple(provisions), tuple(terms), tuple(assertions), tuple(changes), tuple(effects),
+                         tuple(conditions), tuple(sats), tuple(precs), tuple(regs), tuple(unresolved), tuple(dict.fromkeys(partial)))
+
+
+def _is_identity_sentence(s: str) -> bool:
+    """Opening words that name the instrument and its base ("WHEREAS the parties ... agree as follows", "Except as expressly
+    modified ... remain in full force") use words of change without changing anything."""
+    return bool(re.search(r"\b(?:whereas|background|agree\s+as\s+follows|agree\s+these\s+changes|remain\s+in\s+full\s+force|continues?\s+unchanged|"
+                          r"ceases?\s+to\s+apply\s+on|"
+                          r"wish\s+to\s+(?:vary|amend)|as\s+set\s+out\s+below|continue\s+unchanged|"
+                          r"order\s+of\s+precedence\s+between\s+instruments\s+is\s+set\s+out)\b", s, re.I))
+
+
+def facts_by_path(facts: Sequence[DocumentFacts]) -> Dict[str, DocumentFacts]:
+    return {f.document_path: f for f in facts}
