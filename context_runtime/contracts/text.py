@@ -223,7 +223,7 @@ BOILERPLATE = re.compile(
     r"(?:\s+from\s+time\s+to\s+time)?(?!\s+(?:(?:by|in|under)\s+this\b|herein\b|hereby\b))"
     r"|\b(?:may|might|can|could|must|should|would|cannot|may\s+not|will\s+not|shall\s+not)\s+(?:(?:also|only|not|later|further|then)\s+)*"
     r"(?:be\s+(?:\w+ly\s+)?)?(?:amend|vary|varie|chang|modif|replac|revis|waiv|delet|restat|supersed|cancel|terminat|extend|increas|reduc|"
-    r"suspend|withdr|updat|correct|remov|add|insert|move|revok)\w*"
+    r"suspend|withdr|updat|correct|remov|add|insert|move|revok|rais|lower|decreas|shorten)\w*"
     r"|\bno\s+(?:amendment|variation|waiver|modification|change)\b[^.;]*"
     r"|\b(?:amendments?|variations?|waivers?|modifications?|changes?)\b[^.;]{0,60}?\b(?:in\s+writing|signed\s+by)\b"
     r"|\bsupersedes?\s+(?:all|any)\s+(?:prior|previous|earlier)\b[^.;]*|\bfrom\s+time\s+to\s+time\b"
@@ -234,12 +234,13 @@ BOILERPLATE = re.compile(
 SIGNAL = re.compile(
     r"\b(?:is|are|be|shall\s+be|will\s+be|has\s+been|have\s+been)(?:\s+(?:hereby|further|now|each|also))*\s+(?:(?:amended|revised|varied|replaced|"
     r"deleted|restated|substituted|superseded|revoked|changed|modified|rescinded|withdrawn|overridden|waived|disapplied|struck|reinstated|"
-    r"restored|corrected|redefined|removed)\b|(?:increased|reduced|raised|lowered|decreased|extended|shortened|updated|set)\s+(?:from|to|by|at)\s+\S*\d)"
+    r"restored|corrected|redefined|removed)\b|(?:increased|reduced|raised|lowered|decreased|extended|shortened)\b|(?:updated|set)\s+(?:from|to|by|at)\s+(?:[A-Z]{3}\s?|[€£$]\s?)?\(?\d)"
     r"|\b(?:amends|varies|restates|supersedes|revokes|rescinds|modifies|overrides|replaces|deletes)\b"
     r"|\b(?:hereby)\s+(?:amend|vary|replace|delete|restate|substitute|supersede|revoke|modify)\w*"
     r"|\bin\s+(?:place|lieu|substitution)\s+(?:of|for)\b|\bno\s+longer\s+appl\w+|\bfrom\s+now\s+on\b|\bgoing\s+forward\b"
     r"|\bnow\s+(?:reads?|stands?)\b|\bshall\s+now\b|\b(?:is|are)\s+now\b|\bnotwithstanding\b|\bdespite\s+any\b|\badjustment\b"
-    r"|\b(?:takes?\s+(?:priority|precedence)|prevails?)\b|\bceases?\s+to\s+apply\b|\bredefined\b|\bno\s+longer\s+applies\b", re.I)
+    r"|\b(?:takes?\s+(?:priority|precedence)|prevails?)\b|\bceases?\s+to\s+apply\b|\bredefined\b|\bno\s+longer\s+applies\b"
+    r"|\b(?:becomes|shall\s+become|will\s+become)\b", re.I)
 
 
 def change_signals(sentence: str) -> List[str]:

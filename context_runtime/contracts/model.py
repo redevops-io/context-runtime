@@ -153,6 +153,7 @@ class Change:
     old: Optional[TypedValue] = None
     old_span: Optional[Span] = None
     ref: Optional[Target] = None          # setref: the slot whose value it takes
+    conditions: Tuple[Span, ...] = ()     # the conditions it waits for ("subject to ...", "if ...", "unless ..."), verbatim
 
 
 @dataclass(frozen=True)

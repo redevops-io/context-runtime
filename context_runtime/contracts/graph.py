@@ -171,21 +171,21 @@ class _Builder:
             self.fam[base_path] = self.node(ref, "x-contracts.family", i.title)
         return self.fam[base_path]
 
-    def provision(self, path: str, clause: str, span: Span, caption: str = "") -> str:
+    def provision(self, path: str, clause: str, span: Span, caption: str = "", status: ItemStatus = ItemStatus.ACTIVE) -> str:
         ref = X.provision_ref(self.instrument(path), clause)
         new = ref not in self.nodes
-        self.node(ref, "x-contracts.provision", f"{clause} {caption}".strip())
+        self.node(ref, "x-contracts.provision", f"{clause} {caption}".strip(), status=status)
         if new:
-            self.edge(X.PART_OF, ref, self.instrument(path), span)
+            self.edge(X.PART_OF, ref, self.instrument(path), span, status=status)
         return ref
 
-    def provision_of(self, path: str, clause: str) -> str:
+    def provision_of(self, path: str, clause: str, status: ItemStatus = ItemStatus.ACTIVE) -> str:
         f = self.g.linked.facts[path]
         pr = next(p for p in f.provisions if p.clause == clause)
-        return self.provision(path, clause, pr.span, pr.caption)
+        return self.provision(path, clause, pr.span, pr.caption, status)
 
-    def slot(self, family_base: str, key: str, label: str) -> str:
-        return self.node(X.slot_ref(self.family(family_base), key), "x-contracts.slot", label)
+    def slot(self, family_base: str, key: str, label: str, status: ItemStatus = ItemStatus.ACTIVE) -> str:
+        return self.node(X.slot_ref(self.family(family_base), key), "x-contracts.slot", label, status=status)
 
     def change_ref(self, path: str, index: int) -> str:
         c = self.g.linked.facts[path].changes[index]
@@ -229,11 +229,11 @@ class _Builder:
         counts: Dict[str, int] = {}
         for a, ex, st, conf in items:
             asr = a.assertion
-            prov = self.provision_of(a.path, asr.clause)
+            prov = self.provision_of(a.path, asr.clause, st)
             k = counts[prov] = counts.get(prov, 0) + 1
             ref = self.node(f"{prov}#a{k}" if st is ItemStatus.ACTIVE else f"{prov}#pa{asr.span.start}", "x-contracts.assertion",
                             asr.span.quote[:200], asr.value, st)
-            slot = self.slot(a.family, a.key, asr.label)
+            slot = self.slot(a.family, a.key, asr.label, st)
             self.edge(X.ASSERTS, ref, slot, asr.span, ex, st, conf)
             self.edge(X.MADE_BY, ref, prov, asr.span, ex, st, conf)
 
@@ -275,7 +275,7 @@ class _Builder:
                     self.edge("core.unknown", ref, cand, c.span, RULE_EXTRACTOR, ItemStatus.ACTIVE)
 
     def _change_node(self, path: str, index: int, c, status: ItemStatus) -> str:
-        prov = self.provision_of(path, c.clause)
+        prov = self.provision_of(path, c.clause, status)
         ref = f"{prov}#c{index}" if index >= 0 else f"{prov}#pc{-1 - index}"
         value = c.value if c.op in ("set", "relative", "patch") else None
         return self.node(ref, f"x-contracts.change.{c.op}", c.span.quote[:200], value, status)
@@ -283,9 +283,9 @@ class _Builder:
     def _change(self, v: VerifiedChange, ex: Extractor, st: ItemStatus, conf: str) -> None:
         c = v.change
         ref = self._change_node(v.path, v.index, c, st)
-        prov = self.provision_of(v.path, c.clause)
+        prov = self.provision_of(v.path, c.clause, st)
         if v.target_kind == "slot":
-            dst = self.slot(v.family, v.target_key, c.target.label or v.target_key)
+            dst = self.slot(v.family, v.target_key, c.target.label or v.target_key, st)
         elif v.target_kind == "change":
             t = self.g.linked.facts[v.target_path].changes[v.target_index]
             dst = self._change_node(v.target_path, v.target_index, t, ItemStatus.ACTIVE)
@@ -294,7 +294,10 @@ class _Builder:
         self.edge(X.CHANGES, ref, dst, c.span, ex, st, conf)
         self.edge(X.MADE_BY, ref, prov, c.span, ex, st, conf)
         if v.ref_key and c.ref is not None:
-            self.edge(X.REFERS_TO, ref, self.slot(v.family, v.ref_key, c.ref.label or v.ref_key), c.span, ex, st, conf)
+            self.edge(X.REFERS_TO, ref, self.slot(v.family, v.ref_key, c.ref.label or v.ref_key, st), c.span, ex, st, conf)
+        for k, cond in enumerate(c.conditions):          # what the change waits for: a condition no document states as met
+            cref = self.node(f"{ref}#k{k}", "x-contracts.condition", cond.quote[:200], status=st)
+            self.edge("core.condition_of", cref, ref, cond, ex, st, conf)
 
     def _effects_conditions(self) -> None:
         L = self.g.linked

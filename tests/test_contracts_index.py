@@ -129,11 +129,12 @@ def test_a_document_not_read_in_full_records_partial_coverage(provider):
     docs = _docs(fam) + [Document("huge.txt", "1.1 MONTHLY FEE: USD 5.\n\n" + "x" * (T.MAX_DOCUMENT_CHARS + 5))]
     ix = ContractIndexer("reg-1")
     rep = ix.index(provider, SCOPE, docs, recorded_at=AT)
-    assert rep.partial == ("huge.txt",)
+    assert "huge.txt" in rep.partial
     cov = ix.last.items(SCOPE.ref, recorded_at=AT)[2]
     huge = Document("huge.txt", docs[-1].text).sha256
     assert {c.status for c in cov if c.source_version == huge} == {CoverageStatus.PARTIAL}
-    assert {c.status for c in cov if c.source_version != huge} == {CoverageStatus.COMPLETE}
+    complete = {f.sha256 for f in ix.last.linked.facts.values() if not f.partial_reasons}
+    assert complete and {c.status for c in cov if c.source_version in complete} == {CoverageStatus.COMPLETE}
 
 
 def test_the_scope_must_be_the_indexers_registration(provider):

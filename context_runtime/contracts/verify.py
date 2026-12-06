@@ -80,10 +80,28 @@ def regrounds(docs: Dict[str, Document], span: Optional[Span]) -> bool:
     return here == span.quote and EvidenceSpan.of_quote(span.locator, span.quote).matches(here)
 
 
-def value_holds(docs: Dict[str, Document], value: Optional[TypedValue], vspan: Optional[Span]) -> bool:
-    """The value is what its span says, read again by the strict parsers."""
+def value_holds(docs: Dict[str, Document], value: Optional[TypedValue], vspan: Optional[Span],
+                outer: Optional[Span] = None) -> bool:
+    """The value is what its span says, read again by the strict parsers. With ``outer`` (the evidence span), the values are
+    read again over the whole evidence span and the value span must be exactly one of them: a span cut out of a longer figure
+    ("USD 16" of "USD 16,000", "5%" of "15%") is refused."""
     if value is None or vspan is None or not regrounds(docs, vspan) or value.raw != vspan.quote:
         return False
+    if outer is not None:
+        if not _inside(vspan, outer) or not regrounds(docs, outer):
+            return False
+        rel = (vspan.start - outer.start, vspan.end - outer.start)
+        if value.kind.value == "date":
+            return any((s, e) == rel and iso == value.date for s, e, iso in T.dates_in(outer.quote))
+        hits = [m for m in T.value_matches(outer.quote) if (m.start, m.end) == rel]
+        if len(hits) != 1:
+            return False
+        again = typed(hits[0])
+        if again is None:
+            return False
+        if value.kind.value == "percent" and value.amount.startswith("-"):   # a relative change's signed delta
+            return again.kind is value.kind and again.amount == value.amount[1:]
+        return again.kind is value.kind and compare(again, value) is Comparison.EQUAL
     if value.kind.value == "percent" and value.amount.startswith("-"):     # a relative change's signed delta: the sign is in the verb
         again = [typed(vm) for vm in T.value_matches(vspan.quote + "%")] if not vspan.quote.endswith("%") else \
             [typed(vm) for vm in T.value_matches(vspan.quote)]
@@ -109,7 +127,7 @@ def check_assertion(docs: Dict[str, Document], L: Linked, path: str, a: Assertio
     why: List[str] = []
     if not regrounds(docs, a.span):
         why.append("span_does_not_reground")
-    if not value_holds(docs, a.value, a.value_span):
+    if not value_holds(docs, a.value, a.value_span, a.span):
         why.append("value_does_not_parse_from_its_span")
     if not _inside(a.value_span, a.span):
         why.append("value_outside_span")
@@ -131,16 +149,24 @@ def check_change(docs: Dict[str, Document], L: Linked, v: VerifiedChange) -> Lis
         why.append("span_does_not_reground")
     if c.target.anchor is not None and (not regrounds(docs, c.target.anchor) or not _inside(c.target.anchor, c.span)):
         why.append("anchor_does_not_reground")
-    if c.value is not None and (not value_holds(docs, c.value, c.value_span) or not _inside(c.value_span, c.span)):
+    if c.value is not None and not value_holds(docs, c.value, c.value_span, c.span):
         why.append("value_does_not_parse_from_its_span")
-    if c.old is not None and (not value_holds(docs, c.old, c.old_span) or not _inside(c.old_span, c.span)):
+    if c.old is not None and not value_holds(docs, c.old, c.old_span, c.span):
         why.append("old_value_does_not_parse_from_its_span")
+    for cond in c.conditions:
+        if not regrounds(docs, cond) or not _inside(cond, c.span):
+            why.append("condition_does_not_reground")
     if c.op in ("set", "relative") and c.value is None:
         why.append("no_value")
     fam = L.family_of(v.path)
     if fam is None or fam != v.family:
         why.append("not_member")
         return why
+    named = L.memberships[v.path].named or fam
+    for anchor in {named, fam} - {v.path}:            # never signed before the instrument it names or the family's base
+        da, dt = L.facts[v.path].instrument.executed, L.facts[anchor].instrument.executed
+        if da and dt and da < dt:
+            why.append("predating")
     if v.target_kind == "slot":
         s = L.slots.get(fam, {}).get(v.target_key)
         if s is None or s.ambiguous:

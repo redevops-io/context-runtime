@@ -12,7 +12,7 @@ require("runtime_contracts.graph.x_contracts")
 
 from runtime_contracts.graph.typed_value import ValueKind  # noqa: E402
 
-from context_runtime.contracts import Document, build, extract_document  # noqa: E402
+from context_runtime.contracts import Document, LinkPolicy, build, extract_document  # noqa: E402
 from context_runtime.contracts import text as T  # noqa: E402
 
 BASE = """MASTER SERVICES AGREEMENT between Alder Systems Ltd ("Supplier") and Brook Logistics Inc ("Customer"), made on January 15, 2022.
@@ -37,8 +37,8 @@ def amendment(title: str, when: str, body: str, effect: str = "the date of signa
             f"1. {body}\n")
 
 
-def built(*docs):
-    return build("reg-1", [Document(p, t) for p, t in docs])
+def built(*docs, policy=None):
+    return build("reg-1", [Document(p, t) for p, t in docs], policy=policy)
 
 
 def changes_of(g, path):
@@ -196,7 +196,7 @@ def test_a_change_qualified_to_some_orders_is_not_read_as_a_change_of_the_slot()
     g = built(("msa.txt", BASE), ("a1.txt", amendment("Amendment No. 1", "June 1, 2022",
                                                       "Notwithstanding the foregoing, for orders placed by Affiliates the Monthly Fee shall be USD 1,000.")))
     assert not changes_of(g, "a1.txt")
-    assert any(u.reason == "qualified" for u in g.linked.facts["a1.txt"].unresolved)
+    assert any(u.reason == "partial_scope" for u in g.linked.facts["a1.txt"].unresolved)
 
 
 def test_caption_reference_to_a_defined_term_is_a_set_by_reference():
@@ -216,6 +216,9 @@ def test_effects_conditions_and_satisfaction():
     f = g.linked.facts["co2.txt"]
     assert [(e.kind, e.value.amount if e.value else None, e.counts_from) for e in f.effects] == [("after", "45", "Consent Notice (A2)")]
     assert [c.title for c in f.conditions] == ["Consent Notice (A2)"]
+    # by default the notice names its base by title only: it is not in the family, so the condition stays unknown
+    assert g.linked.family_of("notice.txt") is None and g.linked.conditions == []
+    g = built(("msa.txt", BASE), ("co2.txt", co), ("notice.txt", notice), policy=LinkPolicy(mutual=True))
     assert g.linked.family_of("notice.txt") == "msa.txt"                 # named back by the change order: mutual reference
     assert [(c.path, c.notice) for c in g.linked.conditions] == [("co2.txt", "notice.txt")]
     assert changes_of(g, "co2.txt")[0][:3] == ("set", "slot", "monthly fee")
@@ -237,7 +240,8 @@ def test_precedence_clauses():
               "2022-04-23.\n\nWhere two instruments take effect on the same date and conflict, the earlier-signed instrument prevails.\n")
     g = built(("msa.txt", BASE), ("p.txt", letter))
     assert [p.kind for p in g.linked.facts["p.txt"].precedences] == ["earlier_prevails"]
-    assert g.linked.family_of("p.txt") == "msa.txt"
+    assert g.linked.family_of("p.txt") is None                          # title and parties, no date: not by default
+    assert built(("msa.txt", BASE), ("p.txt", letter), policy=LinkPolicy(parties=True)).linked.family_of("p.txt") == "msa.txt"
     no_rule = extract_document(Document("x.txt", "1. If two instruments conflict, and neither states that it prevails, the conflict is unresolved."))
     assert no_rule.precedences == ()
 

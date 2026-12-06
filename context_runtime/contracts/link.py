@@ -36,8 +36,9 @@ MAX_CHAIN = 8
 class Membership:
     path: str
     family: str                 # base instrument path (the family key inside the set)
-    evidence: str               # heading | dated | parties | contract_id | mutual
+    evidence: str               # heading | dated | contract_id; with a policy flag: parties | mutual | title_only
     span: Optional[Span]
+    named: str = ""             # the instrument its own words named (the base, a restatement, another member)
 
 
 @dataclass(frozen=True)
@@ -95,10 +96,19 @@ class RegisterLink:
 
 @dataclass(frozen=True)
 class LinkPolicy:
-    """``title_only``: also accept an instrument that names exactly one base by title alone (no date, parties, identifier or
-    reference back). Off by default: the owner's rule is explicit identity evidence (title and date, or a contract id). It exists
-    so the effect of that rule can be measured, not as a production setting."""
+    """Membership rules beyond the default (title and date, or a contract id). All are **off by default and unsafe for default
+    use**; they exist so their effect can be measured.
 
+    * ``parties``: title together with all of the instrument's parties, no date. Counterexample: an amendment of an
+      unregistered 2025 renewal between the same parties under the same title joins the registered 2022 agreement, and its
+      change becomes a change of the wrong contract.
+    * ``mutual``: title only, plus a family member naming that title. Counterexample: the base says "set out in the Pricing
+      Schedule"; a "Pricing Schedule" issued under another agreement with the same title joins and its figures become the
+      family's.
+    * ``title_only``: title alone. It admits registers and statements of work (membership precision 0.67 on the ER-01 DEV set)."""
+
+    parties: bool = False
+    mutual: bool = False
     title_only: bool = False
 
 
@@ -205,11 +215,11 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
         if b.evidence in ("heading", "recital") and b.date:
             hits = [q for q in _instruments_titled(facts, b.title, b.date) if q != p]
             kind = "dated"
-        elif b.parties:
+        elif b.parties and L.policy.parties:
             hits = [q for q in _instruments_titled(facts, b.title) if q != p
                     and _parties(facts[q].instrument.parties) == _parties(b.parties)]
             kind = "parties"
-        elif b.evidence == "mention":
+        elif b.evidence == "mention" and L.policy.mutual:
             hits = [q for q in _instruments_titled(facts, b.title) if q != p]
             kind = "mutual"
         else:
@@ -222,16 +232,16 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
         fam = L.memberships[hits[0]].family
         if kind == "mutual" and not _named_back(L, fam, i):
             continue
-        found.setdefault(fam, Membership(p, fam, kind, b.span))
+        found.setdefault(fam, Membership(p, fam, kind, b.span, hits[0]))
     for cid in i.own_ids:
         bases = [q for q, g in facts.items() if q != p and q in L.memberships and L.memberships[q].family == q and cid in g.instrument.own_ids]
         if len(bases) == 1 and i.kind != "base":
-            found.setdefault(bases[0], Membership(p, bases[0], "contract_id", None))
+            found.setdefault(bases[0], Membership(p, bases[0], "contract_id", None, bases[0]))
     if not found and L.policy.title_only and i.kind in ("amendment", "notice", "exhibit", "restatement"):
         for b in (*i.base_refs, *i.mentions):
             hits = [q for q in _instruments_titled(facts, b.title) if q != p and q in L.memberships and L.memberships[q].family == q]
             if len(hits) == 1:
-                found.setdefault(hits[0], Membership(p, hits[0], "title_only", b.span))
+                found.setdefault(hits[0], Membership(p, hits[0], "title_only", b.span, hits[0]))
     if len(found) != 1:
         return None
     m = next(iter(found.values()))
@@ -239,7 +249,7 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
     if i.parties and _parties(i.parties) != fam_parties:
         return None
     if m.span is None:
-        m = Membership(p, m.family, m.evidence, i.title_span or i.executed_span)
+        m = Membership(p, m.family, m.evidence, i.title_span or i.executed_span, m.named)
     return m
 
 
@@ -376,6 +386,13 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
     if inst.kind == "base" and fam == p and c.op != "setref":
         L.unresolved.append(UnresolvedChange(p, idx, "self"))
         return
+    named = L.memberships[p].named or fam
+    # an amender signed before the instrument it names, or before the family's base, changes nothing (any target kind)
+    for anchor in {named, fam} - {p}:
+        da, dt = inst.executed, L.facts[anchor].instrument.executed
+        if da and dt and da < dt:
+            L.unresolved.append(UnresolvedChange(p, idx, "predating", (f"instrument:{anchor}",)))
+            return
     tgt: Optional[str] = None
     why, cands = "", ()
     t = c.target
@@ -387,12 +404,16 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             doc, cands = _member_instrument(L, fam, t.title, t.date, p)
             why = "no_candidate" if not cands else "ambiguous"
             word = T.norm_title(t.title)
-            if doc is None and not cands and len(word.split()) == 1:
-                having = [q for q in L.members(fam) if q != p and word in T.norm_title(L.facts[q].instrument.title).split()]
-                if having == [fam]:
-                    doc = fam
+            if doc is None and not cands and len(word.split()) == 1 and named != p \
+                    and word in T.norm_title(L.facts[named].instrument.title).split():
+                doc = named                       # "Clause 3.1 of the Lease": the lease this instrument itself names
         else:
-            doc = fam
+            # a clause number with no instrument: the instrument this amender's own words name, never another one
+            doc, why, cands = named, "", ()
+            if named == p:
+                doc, why = None, "no_candidate"
+            elif _restated_before(L, named, inst.executed):
+                doc, why, cands = None, "ambiguous", (f"instrument:{named}",)
         if doc is not None:
             target_doc = doc
             tgt, why, cands = _target_of_provision(L, fam, doc, t.clause, t.caption)
@@ -443,6 +464,18 @@ def _resolve_change(L: Linked, p: str, idx: int, c: Change) -> None:
             return
         ref = r
     L.resolved.append(ResolvedChange(p, idx, tgt, ref))
+
+
+def _restated_before(L: Linked, path: str, when: str) -> bool:
+    """A restatement of ``path`` (a resolved restate change) signed on or before ``when``: clause numbers of ``path`` may have
+    moved."""
+    for r in L.resolved:
+        c = L.facts[r.path].changes[r.index]
+        if c.op == "restate" and r.target == f"instrument:{path}":
+            d = L.facts[r.path].instrument.executed
+            if not when or not d or d <= when:
+                return True
+    return False
 
 
 def _changes(L: Linked) -> None:

@@ -23,19 +23,24 @@ model.
 
 * **Instrument identity**: the title from the heading (otherwise the file name), the signing date, the parties, any contract
   identifier, and whether the instrument was executed. Forms, drafts and unsigned proposals are never executed.
-* **Family membership**, only on the instrument's own words:
-  * the title and date of an instrument of the set;
-  * the title together with that instrument's parties;
-  * the base's contract identifier;
-  * a title-only reference that a member of the family names back.
+* **Family membership**, only on the instrument's own words: the title **and** date of an instrument of the set, or the
+  base's contract identifier. Stated parties must agree with the family's parties, and they tell two same-titled, same-dated
+  instruments apart. A register listing corroborates membership and never establishes it (D-A10). Nothing relates documents by
+  folder, by shared words or by shared values.
 
-  Stated parties must agree with the family's parties. A register listing corroborates membership and never establishes it
-  (D-A10). Nothing relates documents by folder, by shared words or by shared values.
+  `LinkPolicy` has three further rules, all **off by default and unsafe for default use**; they exist for measurement:
+
+  | flag | rule | counterexample |
+  |---|---|---|
+  | `parties` | title with all of the instrument's parties, no date | an amendment of an unregistered 2025 renewal between the same parties under the same title joins the registered 2022 agreement, and its change becomes a change of the wrong contract |
+  | `mutual` | title only, and a family member names that title | the base says "set out in the Pricing Schedule"; a "Pricing Schedule" issued under another agreement of the same title joins, and its figures become the family's |
+  | `title_only` | title alone | registers and statements of work join (membership precision 0.67 on the ER-01 DEV set) |
 * **Provisions, captions and defined terms** come from clause numbering and the caption forms (`3.1 MONTHLY FEE:`,
   `Section 3.2 (Payment Period).`, `"Cure Period" means ...`, `- Seats: ...`).
-* **Assertions**: a provision states a slot's value when it has exactly one typed value and the slot is named by its caption,
-  its defined term or, in the base, the subject of its sentence. A restatement in another instrument (an order form, a
-  schedule, a restated agreement) asserts an existing slot. It never creates one.
+* **Assertions** come only from the base and from an instrument that says it restates it. A provision states a slot's value
+  when it has exactly one typed value and the slot is named by its caption, its defined term or, in the base, the subject of
+  its sentence; a restatement may state an existing slot, never create one. A sentence that is history ("previously", "was"),
+  a quotation, a remark about another contract, a reference or an example states nothing.
 * **Changes**: the forms in `extract.CHANGE_FORMS`. They cover:
   * set by name, by clause number or by defined term;
   * replace an old figure with a new one;
@@ -46,8 +51,18 @@ model.
   * revocation of an instrument;
   * restatement of an instrument.
 
-  A sentence that reads like a change and that no form reads is kept as `unparsed`. A change limited to some orders or parties
-  is kept as `qualified`.
+  A change that waits for something ("subject to", "if", "unless", "upon", "provided that", "until", "when") is read with its
+  condition recorded verbatim (a `x-contracts.condition` node, `core.condition_of` the change), so it can never be read as
+  unconditional. A change limited to part of what it changes ("in respect of", "for the period of", "except", "no longer
+  applies to <a subset>", "for orders placed by ...") is `partial_scope` and unresolved. A value may only be followed by
+  nothing, the place of the provision, "respectively", an effective date or a condition; any other text after it leaves the
+  change unread. Every sentence with change wording that yields no change is kept (`unparsed`, `partial_scope`, ...) and makes
+  its document's coverage `partial`.
+* **Clause numbers** resolve in the instrument the amender's own words name (its title and date): "Clause 3.1" in an
+  amendment of the Amended and Restated Agreement is that agreement's clause 3.1. If the named instrument is not registered the
+  change is unresolved, never moved to another instrument; if it was restated before the amender was signed, the number is
+  ambiguous. An amender signed before the instrument it names, or before the family's base, changes nothing, whatever form
+  names its target.
 * **Effects**: on signature, on a date, a number of days after signature or after a named notice, the later of several, until
   a date, and retroactive. **Conditions** are the notices an effect waits for. A notice that is in the family and names the
   instrument satisfies its condition on the date it states.
@@ -72,9 +87,16 @@ Coverage is recorded per document version and relation type. It is `partial` whe
 
 ## Updates, deletions, revocation
 
-The registration's scope is rebuilt in one transaction on every index run. A changed document is a new instrument version
+The registration's scope content is replaced as a whole on every index run. A changed document is a new instrument version
 with new refs, so its old items disappear. A deleted document's items, relations and coverage disappear. Revocation drops the
-scope. Each of these changes the scope's `snapshot_id`. Links across registrations belong to the reader-scope linker (P2c).
+scope. Each of these changes the scope's `snapshot_id`; an index run over unchanged documents keeps it. Links across
+registrations belong to the reader-scope linker (P2c).
+
+The replacement is atomic on the Context Runtime DuckDB provider (`replace_scope`: one transaction). On the plain port (the
+runtime-contracts SQLite and in-memory providers) the new content is first committed to a staging scope, which catches every
+validation and storage failure before the live scope is touched; a later failure writes the previous content back. A process
+killed between that drop and that commit leaves the scope empty: incomplete, never stale. A port-level replace would close
+that window and needs a runtime-contracts release.
 
 ## Known limits
 
@@ -91,5 +113,6 @@ The following stay unresolved for model-assisted extraction (P5), with determini
 ## Measuring
 
 `eval/contract_extraction_eval.py` scores verified links against labelled development sets given on the command line. It can
-also answer a workload's queries through that workload's own forward simulation, using only verified items. The script
-refuses a held-out split.
+also answer a workload's queries through that workload's own forward simulation, using only verified items. Every input must
+lie under a development root given with `--allow-root`; a path naming a blind, held-out, sealed or reserved set and any
+`split` marker other than `dev` are refused.

@@ -11,12 +11,17 @@ Two kinds of labelled sets are read, from paths given on the command line (nothi
   line it changes (``resolution`` resolved or not) and whose ``forbidden_edges`` must never be linked.
 
 Only verified links count as predictions (the extractor's verified graph). Unresolved items are abstentions: they lower recall
-and never count as errors. The held-out split of any benchmark must not be given to this script.
+and never count as errors.
+
+Only development data is read. Every input path must lie under a root named with ``--allow-root`` (or the os.pathsep-separated
+``CONTRACT_EVAL_DEV_ROOTS``); a path with a component naming a blind, held-out, sealed or reserved set is refused; a ``split``
+marker other than ``dev`` at any level (file, family, case) is refused, and ER-01 families must carry ``split: dev``.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
 import sys
@@ -258,6 +263,7 @@ def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
     members = [p for p in L.members(base)] if base else []
     order = sorted(members, key=lambda p: (L.facts[p].instrument.executed or "", p))
     insts, opref = [], {}
+    pending: List[Tuple[str, set]] = []
     for rank, p in enumerate(order):
         f = L.facts[p]
         eff, until = _effective(g, p)
@@ -269,7 +275,7 @@ def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
                 if s:
                     ops.append({"i": len(ops), "op": "set", "obligation_id": a.key, "value": s})
         for c in g.verified_changes():
-            if c.path != p or c.family != base:
+            if c.path != p or c.family != base or c.change.conditions:
                 continue
             ch = c.change
             o = {"i": len(ops), "obligation_id": c.target_key}
@@ -293,8 +299,16 @@ def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
                 continue
             ops.append(o)
             opref[(p, c.index)] = o
+        conditional = {o.get("obligation_id") for o in ops if o.get("obligation_id")}
+        for c in g.verified_changes():                 # a change that carries its own condition: conditional, never in force
+            if c.path == p and c.change.conditions:
+                pending.append((f.instrument.executed or "", {c.target_key}))
         if eff is None:
-            continue                                   # waits for a condition nobody states as met: never effective here
+            # waits for a condition nobody in the family states as met: its changes are conditional from its signing date; a
+            # change of it that no rule resolved could be of any slot
+            unread = f.unresolved or any(u.path == p for u in L.unresolved)
+            pending.append((f.instrument.executed or "", {"*"} if unread else conditional))
+            continue
         insts.append({"doc_id": p, "kind": kind, "executed": f.instrument.executed or eff, "effective": eff, "rank": float(rank),
                       "exec_rank": float(rank), "ops": ops, "expires": until, "yields_to": []})
         for k, pr in enumerate(f.precedences):
@@ -326,6 +340,10 @@ def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
         want = full["queries"][q["query_id"]]
         key = names.get(q["obligation_id"], "")
         live = [i for i in insts if i["kind"] != "precedence_letter" and i["effective"] <= q["as_of"]]
+        if conservative and any(d <= q["as_of"] and (key in slots or "*" in slots) for d, slots in pending):
+            sc.c["withheld"] += 1                      # conditional: the value is withheld with both candidates
+            sc.c["withheld_answerable" if want["expected"] == "ANSWER" else "withheld_abstain"] += 1
+            continue
         if conservative and (any(unresolved_by.get(i["doc_id"], 0) for i in live)
                              or any(key in unresolved_slots.get(i["doc_id"], ()) for i in live)):
             sc.c["withheld"] += 1
@@ -364,6 +382,7 @@ def _line_of(text: str, pos: int) -> int:
 def score_cases(root: pathlib.Path, sc: Score, notes: List[str]) -> None:
     for case in sorted(p for p in root.iterdir() if (p / "truth.json").exists()):
         truth = json.loads((case / "truth.json").read_text(encoding="utf-8"))
+        _gate_split(truth, str(case / "truth.json"))
         docs = [Document(f.relative_to(case / "docs").as_posix(), f.read_text(encoding="utf-8"))
                 for f in sorted((case / "docs").rglob("*")) if f.is_file()]
         text = {d.path: d.text for d in docs}
@@ -409,6 +428,27 @@ def score_cases(root: pathlib.Path, sc: Score, notes: List[str]) -> None:
                              f"{' (key: unresolved)' if a in gold_amenders else ''}")
 
 
+_SEALED = re.compile(r"blind|held[-_ ]?out|sealed|reserved|holdout", re.I)
+
+
+def _gate_path(path: pathlib.Path, roots: List[pathlib.Path]) -> None:
+    rp = path.resolve()
+    if any(_SEALED.search(part) for part in rp.parts):
+        raise SystemExit(f"refusing: {path} names a blind or held-out set")
+    if not roots:
+        raise SystemExit("refusing: name the development data roots with --allow-root or CONTRACT_EVAL_DEV_ROOTS")
+    if not any(rp == r or r in rp.parents for r in roots):
+        raise SystemExit(f"refusing: {path} is not under an allowed development root")
+
+
+def _gate_split(obj: object, where: str, *, required: bool = False) -> None:
+    split = obj.get("split") if isinstance(obj, dict) else None
+    if split is None and required:
+        raise SystemExit(f"refusing: {where} carries no split marker")
+    if split is not None and split != "dev":
+        raise SystemExit(f"refusing: {where} has split {split!r}; only the development split may be scored here")
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--er01", type=pathlib.Path)
@@ -416,16 +456,25 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--cases", type=pathlib.Path, action="append", default=[])
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--title-only", action="store_true", help="also link instruments that name their base by title alone")
+    ap.add_argument("--parties", action="store_true", help="also link by title and parties (unsafe; measurement only)")
+    ap.add_argument("--mutual", action="store_true", help="also link by a mutual title reference (unsafe; measurement only)")
     ap.add_argument("--oracle", type=pathlib.Path, help="the workload's gold.py: answer its queries from verified items only")
+    ap.add_argument("--allow-root", type=pathlib.Path, action="append", default=[], help="a development data root")
     a = ap.parse_args(argv)
     global POLICY
-    POLICY = LinkPolicy(title_only=a.title_only)
+    POLICY = LinkPolicy(parties=a.parties, mutual=a.mutual, title_only=a.title_only)
+    roots = [r.resolve() for r in a.allow_root] + [pathlib.Path(x).resolve() for x in
+                                                    os.environ.get("CONTRACT_EVAL_DEV_ROOTS", "").split(os.pathsep) if x]
+    for path in [x for x in (a.er01, a.oracle) if x] + a.pack + a.cases:
+        _gate_path(path, roots)
     out: Dict[str, object] = {}
     fams = {}
     if a.er01:
-        fams = {f["family_id"]: f for f in json.loads(a.er01.read_text(encoding="utf-8"))["families"]}
-        if any(f.get("split") not in (None, "dev") for f in fams.values()):
-            raise SystemExit("refusing: only the development split may be scored here")
+        data = json.loads(a.er01.read_text(encoding="utf-8"))
+        _gate_split(data, str(a.er01))
+        for f in data.get("families", []):
+            _gate_split(f, f"family {f.get('family_id')}", required=True)
+        fams = {f["family_id"]: f for f in data["families"]}
         sc, per, fe = Score(), defaultdict(Counter), []
         for f in fams.values():
             score_family(f, sc, per, fe)
@@ -444,7 +493,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     for pk in a.pack:
         ids = []
         for c in sorted((pk / "cases" / "legal").glob("*.json")):
-            src = json.loads(c.read_text(encoding="utf-8")).get("source", "")
+            case = json.loads(c.read_text(encoding="utf-8"))
+            _gate_split(case, str(c))
+            src = case.get("source", "")
             m = re.search(r"DEV family (ER01-DEV-\d+)", src)
             if m:
                 ids.append(m.group(1))

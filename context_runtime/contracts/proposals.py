@@ -8,8 +8,11 @@ copy of it:
 
 * the span and the value span re-ground verbatim in the registered document version (the proposer's ``quote`` must equal it);
 * the value is read again from its span by the strict parsers;
+* the value span is exactly one whole value of the evidence span (never a piece cut out of a longer figure);
 * the document is a member of exactly one established family, and the slot label is exactly one non-ambiguous slot of it;
-* a change is not made by the base itself, and is not signed before what it changes.
+* an assertion comes from the base or a restatement, in a sentence that states the instrument's own value (no history,
+  quotation, reference or example);
+* a change is not made by the base itself, and is signed neither before the instrument it names nor before the family's base.
 
 A proposal that passes becomes ``proposed``: it is written to the graph DISABLED with a ``model`` extractor, and it never sets a
 value in force (invariant I18; whether a model-proposed and verified item may ever do so is decision D-A7). One that fails is
@@ -23,7 +26,7 @@ from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
 from runtime_contracts.graph import Extractor, ExtractorKind
 
 from . import text as T
-from .extract import typed
+from .extract import ASSERTING_KINDS, _asserting, typed
 from .link import Linked
 from .model import Assertion, Change, Document, Span, Target
 from .verify import PROPOSED, REFUTED, VerifiedAssertion, VerifiedChange, check_assertion, check_change, regrounds
@@ -112,6 +115,9 @@ def admit(proposals: Iterable[ProposedRelation], docs: Dict[str, Document], L: L
         if p.kind == "assertion":
             if value is None:
                 out.append(_refuted(p, "no_value"))
+                continue
+            if L.facts[p.path].instrument.kind not in ASSERTING_KINDS or not _asserting(span.quote):
+                out.append(_refuted(p, "not_an_asserting_statement"))
                 continue
             a = Assertion(clause, key, p.slot_label, "proposed", value, vspan, span)
             why = check_assertion(docs, L, p.path, a)

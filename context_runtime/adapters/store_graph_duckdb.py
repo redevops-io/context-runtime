@@ -775,6 +775,39 @@ class DuckDBGraphProvider:
             return CommitResult(len(plan.nodes), plan.nodes_unchanged, len(plan.edges), plan.edges_unchanged,
                                 plan.coverage_changed, snap)
 
+    def replace_scope(self, scope: GraphScope, nodes: Sequence[Node], edges: Sequence[Edge],
+                      coverage: Sequence[CoverageRecord]) -> CommitResult:
+        """Replace the whole content of ``scope`` in **one** transaction: on any failure nothing changes and the previous
+        content stays. (Not part of the port; an index rebuild uses it when the provider offers it.) Opens the scope if needed."""
+        if not self._path(scope).exists():
+            self.open_scope(scope)
+        tx = _Transaction(self, scope)
+        tx.upsert_nodes(nodes)
+        tx.upsert_edges(edges)
+        tx.record_coverage(coverage)
+        staged_nodes, staged_edges, staged_cov = tx._nodes, tx._edges, tx._coverage
+        with self._writing(scope) as (h, conn):
+            conn.begin()
+            try:
+                for table in ("edges", "nodes", "coverage", "tombstones"):
+                    conn.execute(f"DELETE FROM {table}")     # constant table names, no input
+                if _has_values(conn):
+                    conn.execute("DELETE FROM node_values")
+                plan = self._apply(conn, staged_nodes, staged_edges, staged_cov)
+                if plan.rejected:
+                    raise TransactionError("replace refused, nothing was changed: "
+                                           + "; ".join(f"{i[:19]}...: {why}" for i, why in plan.rejected))
+                self._persist(conn, plan, staged_cov)
+                self._bump(conn)
+                snap = self._snapshot(h, conn, self._clock(), cacheable=False)
+                conn.commit()
+            except BaseException:
+                conn.rollback()
+                raise
+            self._secure(h.path)
+            return CommitResult(len(plan.nodes), plan.nodes_unchanged, len(plan.edges), plan.edges_unchanged,
+                                plan.coverage_changed, snap)
+
     def activate(self, scope: GraphScope, ids: Sequence[str], *, reason: str) -> ActivationResult:
         req_str(reason, "reason", max_len=1000)
         with self._writing(scope) as (h, conn):
