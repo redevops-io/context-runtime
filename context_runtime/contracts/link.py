@@ -588,9 +588,13 @@ def _statements(L: Linked) -> None:
     change that no rule reads, so it is recorded as unread and the instrument's coverage is partial."""
     for p in sorted(L.memberships):
         fam = L.memberships[p].family
+        slots = L.slots.get(fam, {})
         for i, s in enumerate(L.facts[p].statements):
-            if s.key in L.slots.get(fam, {}):
-                L.unread_statements.append((p, i, s.key))
+            # the subject is a slot, or names one ("the Monthly Fee for Site B"): it may change that slot
+            words = f" {s.key} "
+            hit = s.key if s.key in slots else next((k for k in sorted(slots) if "§" not in k and f" {k} " in words), None)
+            if hit is not None:
+                L.unread_statements.append((p, i, hit))
 
 
 def _precedence(L: Linked) -> None:

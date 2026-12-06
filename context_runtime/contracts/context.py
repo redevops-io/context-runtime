@@ -24,15 +24,47 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
-from runtime_contracts.graph import Completeness, CoverageRecord, CoverageStatus, EvidenceSpan, ScopeRef
+from runtime_contracts.graph import (
+    Completeness,
+    CoverageRecord,
+    CoverageStatus,
+    EvidenceSpan,
+    ScopeRef,
+)
 from runtime_contracts.graph import x_contracts as X
-from runtime_contracts.graph.resolved import (Alternative, BasisKind, ChainStep, ConditionState, EvidenceItem, EvidenceKind,
-                                              EvidenceRole, FactStatus, LineAnnotation, Passage, ResolutionBasis,
-                                              ResolvedContext, ResolvedFact, ResolvedFactError, SlotRef, Uncertainty,
-                                              VerificationState)
+from runtime_contracts.graph.resolved import (
+    Alternative,
+    BasisKind,
+    ChainStep,
+    ConditionState,
+    EvidenceItem,
+    EvidenceKind,
+    EvidenceRole,
+    FactStatus,
+    LineAnnotation,
+    Passage,
+    ResolutionBasis,
+    ResolvedContext,
+    ResolvedFact,
+    ResolvedFactError,
+    SlotRef,
+    Uncertainty,
+    VerificationState,
+)
 
-from .resolve import (CONDITIONAL, CONFLICTED, DELETED, IN_FORCE, INCOMPLETE, NOT_STATED, UNRESOLVED, Doubt, Event,
-                      Outcome, resolve_events)
+from .resolve import (
+    CONDITIONAL,
+    CONFLICTED,
+    DELETED,
+    IN_FORCE,
+    INCOMPLETE,
+    NOT_STATED,
+    UNRESOLVED,
+    Doubt,
+    Event,
+    Outcome,
+    resolve_events,
+)
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 
 #: Resolutions the contract refused and that were withheld instead (should stay zero; tests assert it).
@@ -59,9 +91,13 @@ SlotSelector = Union[str, Sequence[str]]
 
 # ------------------------------------------------------------------------------------------------ the context
 def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope, as_of: str, snapshot: ScopeSnapshot,
-                    passages: Iterable[PassageRef] = ()) -> ResolvedContext:
+                    passages: Iterable[PassageRef] = (), *, known_on: Optional[str] = None) -> ResolvedContext:
     """Resolve the slots a question (a string) or an explicit list of slot refs (``fam:...#slot:<key>``) touches, plus the
-    slots the passages' lines state or change, over ``snapshot`` (which must be the snapshot of ``reader_scope``)."""
+    slots the passages' lines state or change, over ``snapshot`` (which must be the snapshot of ``reader_scope``).
+
+    ``as_of`` is the date the caller asks about. A value set by a document signed after ``as_of`` (a retroactive change) is
+    answered, and the fact's basis says it was set retroactively and when; ``known_on`` leaves out every document signed after
+    that date instead (the slot as the documents stood then)."""
     if snapshot.reader_scope.digest != reader_scope.digest:
         raise ScopeError("the snapshot was linked for another reader scope")
     passages = list(passages)
@@ -89,7 +125,7 @@ def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope
                                    EvidenceSpan.of_quote(f"{p.path}#c{p.start}-{p.end}", text[p.start:p.end])))
         texts[p.id] = (p.registration_id, p.path, text, p.start, p.end)
         wanted += snapshot.slots_in(p.registration_id, p.path, p.start, p.end)
-    resolver = _SlotResolver(snapshot, reader_scope, as_of)
+    resolver = _SlotResolver(snapshot, reader_scope, as_of, known_on)
     facts = {}
     for sid in dict.fromkeys(wanted):
         f = resolver.fact(sid)
@@ -135,8 +171,8 @@ _STATUS = {IN_FORCE: FactStatus.IN_FORCE, DELETED: FactStatus.DELETED, CONFLICTE
 
 
 class _SlotResolver:
-    def __init__(self, S: ScopeSnapshot, reader: X.ReaderScope, as_of: str) -> None:
-        self.S, self.reader, self.as_of = S, reader, as_of
+    def __init__(self, S: ScopeSnapshot, reader: X.ReaderScope, as_of: str, known_on: Optional[str] = None) -> None:
+        self.S, self.reader, self.as_of, self.known_on = S, reader, as_of, known_on
         self.outcomes: Dict[Tuple[str, str], Outcome] = {}
 
     # outcomes ---------------------------------------------------------------------------------------------------------
@@ -154,7 +190,8 @@ class _SlotResolver:
                 if other not in S.slots:
                     return Outcome(UNRESOLVED, reason="reference_unknown", uncertainty=["unparsed_value"])
                 return self.outcome(other, d)
-            out = resolve_events(sd.events, F.rules, self.as_of, doubts=sd.doubts, resolve_ref=ref, depth=depth)
+            out = resolve_events(sd.events, F.rules, self.as_of, doubts=sd.doubts, resolve_ref=ref, depth=depth,
+                                 known_on=self.known_on)
         self.outcomes[sid] = out
         return out
 
@@ -244,8 +281,10 @@ class _SlotResolver:
                 key, sub = out.reference
                 rc = sub.controlling[0]
                 add(self._ev(rc.ref, EvidenceRole.REFERENCE, FactStatus.NOT_STATED, effective_from=eff(rc)))
-            for kind, ref in out.basis:
-                basis.append(ResolutionBasis(BasisKind(kind), ref))
+            retro = sorted({(e.signed, S.items[e.ref].path) for e in out.retroactive})
+            note = ("; ".join(f"set retroactively by {p} signed {d}, after {self.as_of}" for d, p in retro))[:480]
+            for i, (kind, ref) in enumerate(out.basis):
+                basis.append(ResolutionBasis(BasisKind(kind), ref, note if i == 0 else ""))
         elif out.status == INCOMPLETE:
             for e in sd.events:
                 add(self._ev(e.ref, EvidenceRole.CONTEXT, FactStatus.INCOMPLETE))
@@ -298,34 +337,56 @@ class _SlotResolver:
 
 # ------------------------------------------------------------------------------------------------ snapshot binding
 class ReaderScopeResolver:
-    """One reader scope's linked snapshot, kept current. ``sources`` returns the reader's registrations as currently indexed;
-    ``current`` returns each member's current snapshot id (scope key -> id), cheaply (the graph provider's ``snapshot_id``)."""
+    """One reader's linked snapshot, kept current and re-authorised for every answer.
 
-    def __init__(self, reader_scope: X.ReaderScope, sources: Callable[[], Sequence[RegistrationFacts]],
-                 current: Callable[[], Dict[str, str]], **link_options) -> None:
-        self.reader_scope = reader_scope
+    * ``reader_scope``: the reader's scopes, or a callable returning them. With a callable it is read again for every answer
+      (decision S5): a registration the reader lost access to is dropped from the next answer, and a new one is linked in.
+    * ``sources``: the registrations as currently indexed (only those inside the current reader scope are linked; a scope of the
+      reader scope with no registration is unavailable, so its facts are ``incomplete``).
+    * ``current``: each member's current snapshot id (scope key -> id), cheaply (the graph provider's ``snapshot_id``).
+
+    An answer names one snapshot: if a member or the reader scope changes while it is resolved, it is resolved once more on
+    the new snapshot, and a second change raises :class:`SnapshotChanged`."""
+
+    def __init__(self, reader_scope: Union[X.ReaderScope, Callable[[], X.ReaderScope]],
+                 sources: Callable[[], Sequence[RegistrationFacts]], current: Callable[[], Dict[str, str]], **link_options) -> None:
+        self._reader = reader_scope if callable(reader_scope) else (lambda: reader_scope)
         self._sources, self._current = sources, current
         self._opts = link_options
         self._snap: Optional[ScopeSnapshot] = None
         self._lock = threading.Lock()
         self.relinks = 0
 
+    @property
+    def reader_scope(self) -> X.ReaderScope:
+        return self._reader()
+
+    def _state(self, reader: X.ReaderScope) -> Dict[str, str]:
+        cur = self._current()
+        return {k: v for k, v in cur.items() if any(s.key() == k for s in reader.scopes)}
+
     def snapshot(self) -> ScopeSnapshot:
         with self._lock:
-            cur = self._current()
-            if self._snap is None or self._snap.members != cur:
-                self._snap = link_scope(self.reader_scope, self._sources(), **self._opts)
+            reader = self._reader()
+            cur = self._state(reader)
+            if self._snap is None or self._snap.reader_scope.digest != reader.digest or \
+                    {k: v for k, v in self._snap.members.items() if k in cur} != cur:
+                regs = [r for r in self._sources() if reader.contains(r.scope)]
+                self._snap = link_scope(reader, regs, **self._opts)
                 self.relinks += 1
             return self._snap
 
-    def context(self, question_or_slots: SlotSelector, as_of: str, passages: Iterable[PassageRef] = ()) -> ResolvedContext:
+    def context(self, question_or_slots: SlotSelector, as_of: str, passages: Iterable[PassageRef] = (), *,
+                known_on: Optional[str] = None) -> ResolvedContext:
         passages = list(passages)
-        for attempt in range(2):
+        for _attempt in range(2):
             snap = self.snapshot()
-            ctx = resolve_context(question_or_slots, self.reader_scope, as_of, snap, passages)
-            if self._current() == snap.members:
+            ctx = resolve_context(question_or_slots, snap.reader_scope, as_of, snap, passages, known_on=known_on)
+            reader = self._reader()
+            if reader.digest == snap.reader_scope.digest and \
+                    self._state(reader) == {k: v for k, v in snap.members.items() if k in self._state(reader)}:
                 return ctx
-        raise SnapshotChanged("the documents changed twice while this answer was resolved; ask again")
+        raise SnapshotChanged("the documents or the reader's access changed twice while this answer was resolved; ask again")
 
 
 def registrations_of(items: Iterable[Tuple[object, ScopeRef, str]]) -> List[RegistrationFacts]:

@@ -95,7 +95,9 @@ change keeps its reason and its candidates. The candidates are written as `core.
 | `refuted` | not written; reported with its reasons |
 
 Coverage is recorded per document version and relation type. It is `partial` when a document was not read in full
-(length bounds).
+(length bounds), or when an instrument other than the base has a sentence that states a typed value or uses structural wording
+(inserted, renumbered, moved, superseded, ceases to apply) that no rule reads; a value sentence whose subject can be named is
+kept as a statement instead, and the linker counts it only when the subject names a slot of the family.
 
 ## Updates, deletions, revocation
 

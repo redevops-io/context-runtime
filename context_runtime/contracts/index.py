@@ -30,7 +30,6 @@ from .graph import now_iso as _now_iso
 from .model import Document
 from .proposals import RelationProposer
 
-
 #: Registration ids ending in this suffix are reserved: the indexer stages a replacement there (and refuses such an id).
 STAGING_SUFFIX = "~contract-index-staging"
 
@@ -156,10 +155,11 @@ class ContractIndexer:
             current = provider.snapshot_id(scope)
         except Exception:                                      # noqa: BLE001 - no scope (dropped, never written): unavailable
             current = None
-        if self._written is None or current != self._written[1]:
+        written = self._written                                # read once: a concurrent index() cannot mix two commits
+        if written is None or current != written[1]:
             return RegistrationFacts.unavailable(scope.ref, current or content_hash({"no_scope": scope.ref.canonical_form()}),
                                                  "the folder's index does not match its last complete indexing")
-        return RegistrationFacts.from_graph(self._written[0], scope.ref, current)
+        return RegistrationFacts.from_graph(written[0], scope.ref, current)
 
 
 def _now() -> str:

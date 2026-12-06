@@ -23,9 +23,19 @@ Resolution rules (the workload's R1-R10):
 
 Only the parts the generated families use are ported (no hidden-subject observer semantics, no exhibits). Values are strings
 ("USD 13600", "30 days", "24 months"); the arithmetic is the workload's.
+
+Extensions for the owner decisions and shapes ER-01 does not generate (each marked ``EXT`` below):
+
+* S1, later-signed wins: of two operations of instruments that take effect on different days, the later-signed one applies
+  later (ER-01 orders by effective date); same-day operations keep R3/R10 (a precedence letter orders them, else
+  ``unresolved_with`` is indeterminate);
+* ``revoke``: an instrument revoked by a revocation that holds has no operations; a revocation of a revocation reinstates;
+* ``end``: a restatement that restates and supersedes ends an obligation it does not state again (the answer is ABSTAIN: not
+  stated).
 """
 from __future__ import annotations
 
+from functools import cmp_to_key
 from typing import Dict, List, Optional
 
 STATE_OPS = ("set", "delete", "relative", "setref")
@@ -62,11 +72,27 @@ def _ranks(register: List[dict], present=None, flip: bool = False) -> Dict[str, 
     return rank
 
 
+def _revoked(docs: Dict[str, dict], asof: str) -> set:
+    """EXT: instruments revoked by a revocation that holds (a revocation is void when its own instrument is revoked)."""
+    revs = [(d["doc_id"], o["target_doc"]) for d in docs.values() if (d.get("effective") or "") <= asof
+            and not any(n not in docs for n in d.get("eff_needs", [])) for o in d["ops"] if o["op"] == "revoke"]
+    memo: Dict[str, bool] = {}
+
+    def holds(rev_doc: str, depth: int = 0) -> bool:
+        if rev_doc in memo:
+            return memo[rev_doc]
+        out = depth < 16 and not any(t == rev_doc and holds(src, depth + 1) for src, t in revs)
+        memo[rev_doc] = out
+        return out
+    return {t for src, t in revs if holds(src)}
+
+
 def _events(view: dict, docs: Dict[str, dict], asof: str):
     rules = [((d.get("effective") or ""), d.get("exec_rank", 0), o["rule"]) for d in docs.values() for o in d["ops"]
              if o["op"] == "precedence_rule" and (d.get("effective") or "") <= asof]
     flip = bool(rules) and max(rules)[2] == "earlier_wins"
-    rank = _ranks(view["register"], set(docs), flip)
+    rank = _ranks(view["register"], set(docs), False)
+    revoked = _revoked(docs, asof)
     evs = []
     for r in view["register"]:
         k = r["kind"]
@@ -78,7 +104,7 @@ def _events(view: dict, docs: Dict[str, dict], asof: str):
             if eff <= asof:
                 evs.append(((eff, -1e9 if k in EVENT_KINDS else rank[r["doc_id"]], -1), "missing", r))
             continue
-        if k in EVENT_KINDS:
+        if k in EVENT_KINDS or r["doc_id"] in revoked:
             continue
         if any(n not in docs for n in d.get("eff_needs", [])):
             if d.get("min_eff", d["effective"]) <= asof:
@@ -94,9 +120,18 @@ def _events(view: dict, docs: Dict[str, dict], asof: str):
         for op in d["ops"]:
             if expired:
                 continue
-            if op["op"] in STATE_OPS or op["op"] == "patch":
+            if op["op"] in STATE_OPS or op["op"] in ("patch", "end"):
                 evs.append(((eff, rank[r["doc_id"]], op["i"]), "op", (r["doc_id"], op)))
-    evs.sort(key=lambda e: e[0], reverse=True)
+
+    def cmp(x, y):                                   # EXT (S1): signing order across days; R3 within one day
+        (ex, rx, ix), (ey, ry, iy) = x[0], y[0]
+        if rx == ry:
+            return (ix > iy) - (ix < iy)
+        if ex == ey:
+            a, b = (-rx, -ry) if flip else (rx, ry)
+            return (a > b) - (a < b)
+        return (rx > ry) - (rx < ry)
+    evs.sort(key=cmp_to_key(cmp), reverse=True)
     return evs
 
 
@@ -132,6 +167,8 @@ def _scan(view: dict, obl: str, asof: str, depth: int = 0) -> Optional[dict]:
             if pop.get("value") is None:
                 continue                                         # voided: the set never applied
             value = pop["value"]
+        if op["op"] == "end":                            # EXT: ended by a restatement that does not state it again
+            return None
         if op["op"] == "relative":
             pending.append((doc, op))
             continue

@@ -41,11 +41,11 @@ differ.
 |---|---|
 | time (R1) | An event applies when its effective date is known and on or before `as_of`. The effective date is the instrument's own (on signature, a date, N days after signature, N days after a notice a family document states was given, the later of several, retroactive), else its signing date. An event effective after `as_of` is listed as `scheduled` and never applied |
 | conditions (R1) | A change that waits for a condition no family document states as met, or that has no date at all, makes the slot `conditional` from the earliest date it could take effect, with both values as candidates. A satisfaction statement with a date makes it apply from the date it gives |
-| order (R2, R3, R10) | Events apply in effective-date order. Two events of one slot from different instruments on the same day are ordered only by a verified precedence clause in force on `as_of` ("the later-signed instrument prevails", "the earlier …", or a ranked clause naming both instruments). Without one, unless the two commute (equal sets, two deletions), the slot is `conflicted` and the clause-free signing order is never used |
+| order (owner decision S1; R3, R10) | The later-signed change supersedes the earlier-signed one; each applies from its own effective date, so a retroactive change applies from the date it names. Two changes of one slot from different instruments that take effect on the same day are ordered only by a verified precedence clause in force on `as_of` ("the later-signed instrument prevails", "the earlier …", or a ranked clause naming both instruments); without one, unless the two commute (equal sets, two deletions), the slot is `conflicted`. When the answer is for a date before the controlling document was signed, the fact's basis says it was set retroactively, by which document and when; `resolve_context(..., known_on=D)` answers from the documents signed by `D` instead |
 | relative (R4) | A relative change applies to the value in force; with none in force the slot is `unresolved` |
-| restatement (R5) | A restatement's statements are absolute sets at the restatement's effective date: one that repeats an old value wins only if it takes effect after the change it repeats over |
+| restatement (R5) | A verified "restates and supersedes" ends every slot of the family at the restatement's effective date; what the restatement states again applies from then on, and a slot it does not state again is `not_stated` (never in force from the base again). A restatement that repeats an old value therefore wins only if it supersedes after the change it repeats over |
 | deletion (R6) | A deletion makes the slot `deleted` (value `none`); a later set reinstates it |
-| patch (R7) | A patch replaces the changed change's value from the patch's effective date; a void patch or the revocation of the changing instrument removes it |
+| patch, revocation (R7) | A patch replaces the changed change's value from the patch's effective date; a void patch removes it. A revocation voids every change of the revoked instrument, including its own revocations: a revocation of a revocation reinstates, to any depth. A cycle of revocations is `unresolved` |
 | sunset (R8) | An instrument that ceases to apply on a date stops applying then; the value in force without it applies again |
 | reference (R9) | A set-by-reference takes the referenced slot's value as of `as_of`, when that value is stated (not computed or deleted) |
 
@@ -57,21 +57,29 @@ a patch dated on or before what it changes, a reference to a computed or deleted
 Nothing that may change a slot is ignored.
 
 * A change the linker could not resolve, or that the verifier refuted, makes its candidate slots `unresolved` from the date it
-  could apply. When its candidates are not known (no candidate, an instrument or clause that states no slot, a target of
+  could apply. A change whose stated old value does not match its target also makes every slot of the family that stated that
+  old value `unresolved` (the old value names the slot meant). When its candidates are not known (no candidate, an instrument or clause that states no slot, a target of
   another kind), it makes **every slot of the family** `unresolved`, with one narrowing: a change that states a new value (a
   set, a patch) can change only a slot whose stated values are of the same kind (money, duration, percent, count, date), so a
   slot whose every stated value is of another kind is left alone. Slots with no typed value, or that once stated "none", are
   always included, and so is every slot for a change without a new value (a relative change, a deletion, a revocation).
-* An instrument that names a family instrument by title, with no date or parties that contradict it, and whose membership
-  cannot be established, makes the slots its changes name `unresolved`. One that names another date or other parties is another
-  contract and has no effect.
+* An instrument that names a family instrument by title only, with no date or parties that contradict it, and whose membership
+  cannot be established, makes the slots its changes name `unresolved`, and only when it is registered in the base's own folder
+  (owner decision S2). Title-only documents in other folders are ignored; references by title and date or by contract id link
+  across every folder the reader may read. One that names another date or other parties is another contract and has no effect.
+* A change whose new value is of another kind than every original statement of its slot (a duration for a money slot) cannot
+  be a change of that slot: the slot is `unresolved`.
 * A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`); it never sets a value.
 
 ## Coverage
 
 A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part: a document longer than
 the extractor's bound, a work budget exceeded, a sentence with change wording no rule reads, or a value an amending
-instrument states without change wording. This holds whatever the partial instrument's effective date, because an unread
+instrument states without change wording. In an instrument other than the base, every sentence that states a typed value or
+uses structural wording (inserted, renumbered, moved, superseded, ceases to apply) and that no rule reads counts too, with one
+exception: a value sentence whose subject the extractor can name ("The professional services Day Rate is USD 1,200") is kept
+as a statement of that subject, and counts only when the subject is, or names, a slot of the family. In a restatement every
+such value sentence counts (a table row or an unnumbered sentence restating a figure). This holds whatever the partial instrument's effective date, because an unread
 sentence can carry its own date. A registration of the reader scope whose facts are not available (not indexed yet, emptied by
 a failed re-index, a restart) makes every slot of the reader scope `incomplete`. Neither is ever read as "no amendments".
 
@@ -94,6 +102,9 @@ A scope snapshot's id names the reader scope, the snapshot id of every member re
 `ReaderScopeResolver.context` resolves on the current snapshot and checks the members did not move; if one did, it resolves
 once more on the new snapshot, and a second move raises `SnapshotChanged`. An answer never mixes snapshots.
 
+Given the reader scope as a callable, `ReaderScopeResolver` reads it again for every answer (decision S5): a registration the
+reader lost access to is dropped from the next answer, and only registrations inside the current reader scope are linked.
+
 ## Cost
 
 Question-time work is a lookup in the scope's label index (the question's words) and span index (the passages), then one
@@ -115,10 +126,16 @@ reader scope takes about 10 s and happens only when the scope changes.
   | a change whose condition is unknown and could already apply | `conditional` | places it at its earliest date, so a later change wins |
   | a relative change between a change and its later patch | `unresolved` | replaces the patched value retroactively under the relative |
   | a patch that takes effect on or before what it changes | `unresolved` | applies it |
+  | a relative change and another change signed in one order and effective in the other | `unresolved` | applies them in signing order |
   | a same-day conflict that a later patch voids or makes equal | answers | keeps its static conflict flag |
+  | (text only) a renumbering, or a restatement value no rule reads | `incomplete` | answers |
 
-  Over 20,000 structured families (600,498 queries) the resolver agrees on 99.40%, withholds by design on 0.59%, answers by
-  design on 0.01%, and never gives a value the solver does not.
+  Over 20,000 structured families (600,498 queries) the resolver agrees on 98.68%, withholds by design on 1.32%, answers by
+  design on 0.003%, and never gives a value the solver does not.
+
+  The port is extended for the owner decisions and shapes ER-01 does not generate: later-signed wins across days, revocation
+  chains, and restatements that end what they do not state again. The generator adds revocation chains, renumberings, unread
+  restatement values, restatements that omit a term, and retroactive changes.
 * `eval/contract_extraction_eval.py --resolver` answers the ER-01 development queries through `resolve_context` and scores
   them against the workload's own answers; `--oracle gold.py` runs the workload's forward simulation over the verified items.
 

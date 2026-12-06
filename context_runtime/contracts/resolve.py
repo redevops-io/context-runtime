@@ -11,17 +11,19 @@ runtime-contracts v0.3.19 chain rules (``docs/graph-contract-facts.md``) whereve
   slot is ``conditional`` from then on, whatever comes later (it might take effect after a later change). A change effective
   after ``as_of`` is ``scheduled``: listed, never applied. An instrument that ceases to apply on a date (R8) stops applying on
   that date, and the value in force without it applies again.
-* **R2 / R3 / order.** Events apply in effective-date order. Two events of one slot from different instruments that take effect
-  on the same day are ordered only by a verified precedence clause of the family in force on ``as_of`` ("the later-signed
-  instrument prevails", "the earlier ...", or a ranked clause naming both instruments); otherwise, unless they commute (two equal
-  sets, two deletions), the slot is ``conflicted`` (R10). Signing dates never order same-day changes silently (the contract's
-  rule: undated or same-day changes are never ordered without a clause).
+* **Order (owner decision S1; R3, R10).** The later-signed change supersedes the earlier-signed one; each applies from its own
+  effective date (a retroactive change applies from the date it names, and the answer says it was set retroactively). Two
+  events of one slot from different instruments that take effect on the same day are ordered only by a verified precedence
+  clause in force on ``as_of`` ("the later-signed instrument prevails", "the earlier ...", or a ranked clause naming both
+  instruments); otherwise, unless they commute (two equal sets, two deletions), the slot is ``conflicted`` (the contract's
+  rule: same-day changes are never ordered without a clause).
 * **R4.** A relative change applies to the value in force; with none (unset, deleted, a reference) the slot is ``unresolved``.
-* **R5.** A restatement's statements are absolute sets at the restatement's effective date: a restatement that repeats an old
-  value wins only if it takes effect after the change it repeats over.
+* **R5.** A verified "restates and supersedes" ends every slot of the family at the restatement's effective date (op
+  ``restate``); the restatement's own statements apply from then on, and a slot it does not state again is ``not_stated``.
 * **R6.** A deletion makes the slot ``deleted`` (value ``none``); a later set reinstates it.
 * **R7.** A patch (a change of an earlier change) replaces that change's value from the patch's effective date; a void patch, or
-  the revocation of the changing instrument, removes it.
+  the revocation of the changing instrument, removes it. A revocation is void when its own instrument is revoked by a
+  revocation that holds, to any depth; a cycle is ``unresolved``.
 * **R9.** A setref takes the referenced slot's value as of ``as_of``.
 
 Shapes the contract cannot check (a relative applied between a change and a later patch of it, a patch dated before what it
@@ -34,6 +36,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import cmp_to_key
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from runtime_contracts.graph.resolved import apply_relative, apply_setref
@@ -42,7 +45,7 @@ from runtime_contracts.graph.typed_value import TypedValue, ValueKind
 #: Statuses an outcome can have (``incomplete`` is decided by coverage, before any event is read).
 IN_FORCE, DELETED, CONFLICTED, CONDITIONAL, UNRESOLVED, NOT_STATED, INCOMPLETE = (
     "in_force", "deleted", "conflicted", "conditional", "unresolved", "not_stated", "incomplete")
-ABSOLUTE = ("state", "set", "delete", "setref")
+ABSOLUTE = ("state", "set", "delete", "setref", "restate")
 MAX_PATCH_DEPTH = 8
 MAX_REF_DEPTH = 4
 
@@ -136,6 +139,7 @@ class Outcome:
     uncertainty: List[str] = field(default_factory=list)
     rules: List[Rule] = field(default_factory=list)             # precedence clauses the outcome relies on
     reference: Optional[Tuple[str, "Outcome"]] = None           # setref: the referenced slot and its outcome
+    retroactive: List[Event] = field(default_factory=list)      # changes applied as of a date before they were signed
     reason: str = ""                                            # a short machine reason for a withheld outcome
 
     @property
@@ -175,50 +179,67 @@ def _rule_in_force(rules: Sequence[Rule], as_of: str) -> Optional[Rule]:
     return None if rivals else top
 
 
-def _order_group(group: List[Event], rules: Sequence[Rule], as_of: str,
-                 values: Dict[str, Optional[TypedValue]]) -> Tuple[Optional[List[Event]], Optional[Rule]]:
-    """The order of same-day events of one slot, and the clause that decides it; (None, None) when nothing decides it and the
-    order changes the result."""
-    insts = sorted({e.instrument for e in group})
-    within = sorted(group, key=lambda e: (e.instrument, e.index))
-    if len(insts) == 1:
-        # one instrument: two different statements of the slot in one instrument are a conflict, not an order
-        for i, a in enumerate(within):
-            for b in within[i + 1:]:
-                if a.op in ("state", "set") and b.op in ("state", "set") and _key(values[a.ref]) != _key(values[b.ref]):
-                    return None, None
-        if len(within) > 1 and not all(_commute(a, b, values[a.ref], values[b.ref])
-                                       for i, a in enumerate(within) for b in within[i + 1:]):
-            return None, None
-        return within, None
-    if all(_commute(a, b, values[a.ref], values[b.ref]) for i, a in enumerate(within) for b in within[i + 1:]):
-        return sorted(within, key=lambda e: (e.signed, e.instrument, e.index)), None
-    # two instruments: a ranked clause of the family that names both ("in the event of conflict between this instrument and X,
-    # X prevails") puts the higher one last
-    if len(insts) == 2:
-        a, b = insts
-        hits = [r for r in rules if r.kind == "ranked" and r.effective is not None and r.effective <= as_of
-                and {r.higher, r.lower} == {a, b}]
+def _order(appliers: List[Event], rules: Sequence[Rule], as_of: str, values: Dict[str, Optional[TypedValue]]
+           ) -> Tuple[List[Event], Dict[str, str], List[Tuple[Event, Event]]]:
+    """The order the events apply in, the precedence clause that ordered each event against a same-day one, and the pairs
+    nothing orders. Decision S1: of two changes that take effect on different days, the later-signed one supersedes the other
+    (each applies from its own effective date); two changes that take effect on the same day are ordered only by a verified
+    precedence clause (the contract's rule), else they are tied."""
+    rule = _rule_in_force(rules, as_of)
+    ranked = [r for r in rules if r.kind == "ranked" and r.effective is not None and r.effective <= as_of]
+
+    def by_clause(a: Event, b: Event) -> Tuple[Optional[Rule], int]:
+        hits = [r for r in ranked if {r.higher, r.lower} == {a.instrument, b.instrument}]
         if hits and len({r.higher for r in hits}) == 1:
             r = sorted(hits, key=lambda x: x.ref)[0]
-            pos = {r.lower: 0, r.higher: 1}
-            return sorted(group, key=lambda e: (pos[e.instrument], e.index)), r
-    rule = _rule_in_force(rules, as_of)
-    if rule is None:
-        return None, None
-    signed = {i: next(e.signed for e in group if e.instrument == i) for i in insts}
-    if any(not s for s in signed.values()) or len(set(signed.values())) != len(insts):
-        return None, None                     # same or unknown signing dates: the clause cannot order them
-    order = sorted(insts, key=lambda i: signed[i], reverse=(rule.kind == "earlier_prevails"))
-    pos = {i: k for k, i in enumerate(order)}
-    return sorted(group, key=lambda e: (pos[e.instrument], e.index)), rule
+            return r, (-1 if a.instrument == r.lower else 1)          # the higher-ranked instrument applies last
+        if rule is not None and a.signed and b.signed and a.signed != b.signed:
+            later = a.signed > b.signed
+            return rule, ((1 if later else -1) if rule.kind == "later_prevails" else (-1 if later else 1))
+        return None, 0
+
+    def cmp(a: Event, b: Event) -> int:
+        if a.instrument == b.instrument:
+            return (a.index > b.index) - (a.index < b.index)
+        if (a.effective or "") == (b.effective or ""):
+            # same day: only a verified clause orders them (the contract's rule); signing order does not
+            r, c = by_clause(a, b)
+            return c if r is not None else 0
+        if a.signed and b.signed and a.signed != b.signed:
+            return -1 if a.signed < b.signed else 1
+        if a.signed and a.signed == b.signed and (a.effective or "") != (b.effective or ""):
+            return -1 if (a.effective or "") < (b.effective or "") else 1
+        return 0
+
+    order = sorted(appliers, key=lambda e: (e.signed, e.effective or "", e.instrument, e.index))
+    order = sorted(order, key=cmp_to_key(cmp))
+    decided: Dict[str, str] = {}
+    ties: List[Tuple[Event, Event]] = []
+    for i, a in enumerate(order):
+        for b in order[i + 1:]:
+            if a.instrument == b.instrument:
+                if a.op in ("state", "set") and b.op in ("state", "set") and _key(values.get(a.ref)) != _key(values.get(b.ref)):
+                    ties.append((a, b))                   # one instrument stating two values of the slot
+                continue
+            if (a.effective or "") == (b.effective or ""):
+                r, _c = by_clause(a, b)
+                if r is not None:
+                    decided[a.ref] = decided[b.ref] = r.ref
+                    continue
+            if cmp(a, b) == 0 and not _commute(a, b, values.get(a.ref), values.get(b.ref)):
+                ties.append((a, b))
+    return order, decided, ties
 
 
 # ------------------------------------------------------------------------------------------------ resolve
 def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *,
                    doubts: Sequence[Doubt] = (),
-                   resolve_ref: Optional[Callable[[str, int], "Outcome"]] = None, depth: int = 0) -> Outcome:
-    """The outcome of one slot as of ``as_of``. ``resolve_ref(slot_key, depth)`` resolves a referenced slot (setref)."""
+                   resolve_ref: Optional[Callable[[str, int], "Outcome"]] = None, depth: int = 0,
+                   known_on: Optional[str] = None) -> Outcome:
+    """The outcome of one slot as of ``as_of``. ``resolve_ref(slot_key, depth)`` resolves a referenced slot (setref).
+    ``known_on``: leave out every event signed after that date (the slot as the documents stood then)."""
+    if known_on is not None:
+        events = [e for e in events if e.op == "state" or (e.signed and e.signed <= known_on)]
     phases = {e.ref: _phase(e, as_of) for e in events}
     scheduled = [e for e in events if phases[e.ref] in ("scheduled", "future")]
     pending = [e for e in events if phases[e.ref] == "pending"]
@@ -230,16 +251,40 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
                          uncertainty=sorted({_doubt_uncertainty(d) for d in live_doubts}),
                          basis=[(_doubt_basis(live_doubts), "")])
 
-    # revocations and patches (R7)
-    voided: Dict[str, Event] = {}
-    for r in sorted((e for e in live if e.op == "revoke"), key=lambda e: (e.effective or "", e.signed, e.ref)):
-        for e in live:
-            if e.instrument == r.target and e.op != "revoke":
-                voided[e.ref] = r
-    patches: Dict[str, Event] = {}
-    for p in sorted((e for e in live if e.op == "patch" and e.ref not in voided), key=lambda e: (e.effective or "", e.signed, e.index)):
-        patches[p.target] = p                   # the newest patch of a target wins
+    # revocations (a revocation is void when its own instrument is revoked by a revocation that holds), then patches (R7)
+    revokes = [e for e in live if e.op == "revoke"]
+    holds: Dict[str, Optional[bool]] = {}
+
+    def revocation_holds(r: Event, seen: Tuple[str, ...] = ()) -> Optional[bool]:
+        if r.ref in holds:
+            return holds[r.ref]
+        if r.ref in seen:
+            return None                                   # a cycle of revocations: what holds cannot be told
+        out: Optional[bool] = True
+        for r2 in revokes:
+            if r2.target == r.instrument and r2.instrument != r.instrument:
+                h = revocation_holds(r2, (*seen, r.ref))
+                if h is None:
+                    out = None
+                    break
+                if h:
+                    out = False
+        holds[r.ref] = out
+        return out
+
     unsupported = ""
+    voided: Dict[str, Event] = {}
+    for r in revokes:
+        h = revocation_holds(r)
+        if h is None:
+            unsupported = "revocation_cycle"
+        elif h:
+            for e in live:
+                if e.instrument == r.target and e is not r:
+                    voided[e.ref] = r
+    patches: Dict[str, Event] = {}
+    for p in sorted((e for e in live if e.op == "patch" and e.ref not in voided), key=lambda e: (e.signed, e.effective or "", e.index)):
+        patches[p.target] = p                   # the latest-signed patch of a target wins
     values: Dict[str, Optional[TypedValue]] = {}
     patch_chain: Dict[str, List[Event]] = {}
 
@@ -266,49 +311,38 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
         values[e.ref] = v
         patch_chain[e.ref] = chain
 
-    # fold in effective-date order (R2); same-day events need a deciding clause (R3/R10)
-    by_date: Dict[str, List[Event]] = {}
-    for e in appliers:
-        by_date.setdefault(e.effective or "", []).append(e)
+    # order (decision S1): the later-signed change supersedes the earlier-signed one; the effective date only decides from when
+    # each applies. A verified precedence clause decides between changes that take effect on the same day. Two changes of
+    # different instruments signed on one day (or one undated) that nothing orders are tied.
+    order, decided, ties = _order(appliers, rules, as_of, values)
     state: Tuple = ("unset",)
     applied: List[Tuple[Event, str]] = []         # (event, precedence rule ref)
-    used_rules: Dict[str, Rule] = {}
     last_abs = -1
-    conflict: List[Alt] = []
-    conflict_events: List[Event] = []
-    for d in sorted(by_date):
-        group = by_date[d]
-        order, rule = _order_group(group, rules, as_of, values)
-        if order is None:
-            # nothing decides the order and it changes the result (R10)
-            before = state
-            conflict, conflict_events = [], list(group)
-            for e in sorted(group, key=lambda x: (x.instrument, x.index)):
-                st = _apply(before, e, values.get(e.ref), resolve_ref, depth)
-                conflict.append(Alt((e.ref,), "same_day_conflict", st[1] if st[0] == "value" else
-                                    (TypedValue.none(raw="deleted") if st[0] == "deleted" else None), d))
-            state = ("conflict",)
-            continue
-        for e in order:
-            prec = rule.ref if rule is not None else ""
-            if rule is not None:
-                used_rules[rule.ref] = rule
-            if state[0] == "conflict":
-                if e.op == "relative":
-                    applied.append((e, prec))
-                    continue
-                conflict, conflict_events = [], []
-            state = _apply(state, e, values.get(e.ref), resolve_ref, depth)
-            applied.append((e, prec))
-            if e.op in ABSOLUTE:
-                last_abs = len(applied) - 1
+    for e in order:
+        state = _apply(state, e, values.get(e.ref), resolve_ref, depth)
+        applied.append((e, decided.get(e.ref, "")))
+        if e.op in ABSOLUTE:
+            last_abs = len(applied) - 1
+    tail = {e.ref for e, _ in applied[max(last_abs, 0):]}
+    tied = [(a, b) for a, b in ties if a.ref in tail or b.ref in tail]
+    used_rules = {r.ref: r for r in rules}
 
-    # the result before any overlay
-    if state[0] == "conflict":
+    if tied:
+        # nothing decides which of two changes supersedes the other, and it changes the result (R10)
+        conflict_events = sorted({x.ref: x for pair in tied for x in pair}.values(), key=lambda x: (x.instrument, x.index))
+        before = ("unset",)
+        for e, _ in applied:
+            if e in conflict_events:
+                break
+            before = _apply(before, e, values.get(e.ref), resolve_ref, depth)
+        alts = []
+        for e in conflict_events:
+            st = _apply(before, e, values.get(e.ref), resolve_ref, depth)
+            alts.append(Alt((e.ref,), "same_day_conflict", st[1] if st[0] == "value" else
+                            (TypedValue.none(raw="deleted") if st[0] == "deleted" else None), e.effective or ""))
         out = _withheld(CONFLICTED, events, phases, candidates=conflict_events, reason="same_day_conflict",
                         uncertainty=["conflicting_changes"], basis=[("same_day_conflict", "")])
-        out.alternatives = conflict
-        out.rules = list(used_rules.values())
+        out.alternatives = alts
         return out
     if pending:
         return _conditional(events, phases, pending, state, applied, last_abs, values)
@@ -318,9 +352,9 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
     if state[0] == "unknown":
         return _withheld(UNRESOLVED, events, phases, reason=state[1], uncertainty=["unparsed_value"],
                          basis=[("ambiguous_target", "")])
-    if state[0] == "unset":
+    if state[0] in ("unset", "ended"):
         return Outcome(NOT_STATED, scheduled=scheduled, context=[e for e in events if e not in scheduled],
-                       reason="no_statement_in_force")
+                       reason="no_statement_in_force" if state[0] == "unset" else "ended_by_restatement")
 
     # a value or a deletion: the chain from the last absolute event, through its patches, to the relatives after it
     abs_e, abs_prec = applied[last_abs]
@@ -339,6 +373,13 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
         for b in steps[i + 1:]:
             if (a.event.effective or "") == (b.event.effective or "") and not (a.precedence or b.precedence) \
                     and not _commute(a.event, b.event, values.get(a.event.ref), values.get(b.event.ref)):
+                if a.event.instrument != b.event.instrument and "patch" not in (a.op, b.op):
+                    # two changes in the chain on one day, ordered by signing only: the contract needs a clause to order them
+                    out = _withheld(CONFLICTED, events, phases, candidates=[a.event, b.event], reason="same_day_conflict",
+                                    uncertainty=["conflicting_changes"], basis=[("same_day_conflict", "")])
+                    out.alternatives = [Alt((a.event.ref,), "same_day_conflict", values.get(a.event.ref), a.event.effective or ""),
+                                        Alt((b.event.ref,), "same_day_conflict", values.get(b.event.ref), b.event.effective or "")]
+                    return out
                 return _withheld(UNRESOLVED, events, phases, reason="same_day_patch", uncertainty=["unparsed_value"],
                                  basis=[("ambiguous_target", "")])
     trivial = len(steps) == 1 and abs_e.op == "state"
@@ -392,6 +433,7 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
                 out.basis.append(("patch", ""))
     for r in {s.precedence for s in steps if s.precedence}:
         out.basis.append(("precedence_clause", r))
+    out.retroactive = [e for e in [*out.controlling, *(st.event for st in out.chain)] if e.signed and e.signed > as_of]
     return out
 
 
@@ -415,6 +457,8 @@ def _apply(state: Tuple, e: Event, value: Optional[TypedValue], resolve_ref, dep
             return ("unknown", "relative_without_value_in_force")
         v = apply_relative(state[1], value)
         return ("value", v) if v is not None else ("unknown", "relative_not_computable")
+    if e.op == "restate":
+        return ("ended",)
     if e.op == "setref":
         if resolve_ref is None or depth >= MAX_REF_DEPTH:
             return ("unknown", "reference_too_deep")

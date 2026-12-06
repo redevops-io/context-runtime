@@ -80,6 +80,7 @@ class Op:
     rule: str = ""
     unresolved_with: Tuple[str, ...] = ()
     stale: bool = False           # a restatement statement that repeats an old value
+    unread: bool = False          # a restatement statement written in a form the extractor does not read (text view only)
 
 
 @dataclass
@@ -177,6 +178,7 @@ def make_family(seed: int, *, text_safe: bool = False, max_depth: int = 6) -> Fa
             cond = rng.choice(["after_notice", "later_of"])
         if same_eff:
             prev = insts[-1]
+            inst.kind, inst.title = "amendment", f"Amendment No. {k}"
             inst.effective, inst.eff_rule = prev.effective, ("date",)
             o_prev = next(o for o in prev.ops if o.op == "set")
             v = value(OBLIGATIONS[o_prev.obligation_id][1], rng, (o_prev.value or "",))
@@ -216,10 +218,33 @@ def make_family(seed: int, *, text_safe: bool = False, max_depth: int = 6) -> Fa
                     if old and old != v:
                         v = old
                         fam.tags.add("stale_restatement")
+                if rng.random() < 0.08 and o != "cure":
+                    fam.tags.add("restatement_omits")        # restates and supersedes without stating it again: ended
+                    continue
                 inst.ops.append(Op(len(inst.ops), "set", o, v))
+            printed = {o.obligation_id for o in inst.ops}
+            for o in obls:
+                if o not in printed:
+                    inst.ops.append(Op(len(inst.ops), "end", o))
+            sets_here = [o for o in inst.ops if o.op == "set" and o.obligation_id != "cure"]
+            if sets_here and rng.random() < 0.15:
+                rng.choice(sets_here).unread = True
+                fam.tags.add("unread_restatement")
             fam.tags.add("restatement")
             prev_eff = date.fromisoformat(inst.effective)
             continue
+        earlier = [i for i in insts if i.kind == "amendment" and i.present and i.doc_id != inst.doc_id]
+        if earlier and rng.random() < 0.1:
+            revokers = [i for i in earlier if any(o.op == "revoke" for o in i.ops)]
+            target = rng.choice(revokers) if revokers and rng.random() < 0.6 else rng.choice(earlier)
+            inst.ops.append(Op(0, "revoke", target_doc=target.doc_id))
+            fam.tags.add("revocation_chain" if any(o.op == "revoke" for o in target.ops) else "revocation")
+            insts.append(inst)
+            prev_eff = date.fromisoformat(inst.effective)
+            continue
+        if rng.random() < 0.04:
+            inst.ops.append(Op(0, "insert_section"))
+            fam.tags.add("renumbering")
         n_ops = 1 if rng.random() < 0.7 else 2
         touched: set = set()
         for _ in range(n_ops):
@@ -348,6 +373,11 @@ def _op_dict(o: Op) -> dict:
     if o.op == "precedence_rule":
         d["rule"] = o.rule
         return d
+    if o.op == "revoke":
+        d["target_doc"] = o.target_doc
+        return d
+    if o.op == "insert_section":
+        return d
     d["obligation_id"] = o.obligation_id
     if o.op in ("set", "patch"):
         d["value"] = o.value
@@ -384,7 +414,18 @@ def events_of(fam: Family):
         known = all(n in present for n in inst.eff_needs)
         eff = inst.effective if known else None
         earliest = inst.min_eff if inst.eff_needs else inst.effective
+        if inst.kind == "restatement":
+            for obl in fam.obligations:
+                by_obl.setdefault(obl, []).append(Event(f"{inst.doc_id}#restate", "restate", inst.doc_id, "change", None, eff, earliest,
+                                                        inst.expires, inst.executed, -1))
         for o in inst.ops:
+            if o.op == "revoke":
+                for obl in fam.obligations:
+                    by_obl.setdefault(obl, []).append(Event(f"{inst.doc_id}#{o.i}", "revoke", inst.doc_id, "change", None, eff,
+                                                            earliest, inst.expires, inst.executed, o.i, target=o.target_doc))
+                continue
+            if o.op in ("end", "insert_section"):
+                continue
             ref = f"{inst.doc_id}#{o.i}"
             kind = "clause" if inst.kind == "base" else ("restatement" if inst.kind == "restatement" else "change")
             if o.op == "set":
@@ -448,13 +489,17 @@ def render(fam: Family) -> Dict[str, str]:
                     f"{fmt_date(inst.effective, st)}.",
                     f"This Agreement amends, restates and supersedes the Master Services Agreement made on {bdate}.", "1. Definitions"]
             for o in inst.ops:
+                if o.op != "set":
+                    continue
                 name, kind, clause, sent = OBLIGATIONS[o.obligation_id]
                 if o.obligation_id == "cure":
                     body.append(f"1.1 \"Cure Period\" means {o.value}.")
             for o in inst.ops:
+                if o.op != "set":
+                    continue
                 name, kind, clause, sent = OBLIGATIONS[o.obligation_id]
                 if o.obligation_id != "cure":
-                    body.append(f"{clause} {name.upper()}: " + sent.format(v=o.value))
+                    body.append(sent.format(v=o.value) if o.unread else f"{clause} {name.upper()}: " + sent.format(v=o.value))
             out[f"{inst.doc_id}_Restated_Agreement.txt"] = "\n\n".join(body)
             continue
         r = inst.eff_rule
@@ -481,6 +526,11 @@ def render(fam: Family) -> Dict[str, str]:
 
 
 def _sentence(fam: Family, o: Op) -> str:
+    if o.op == "revoke":
+        t = fam.inst(o.target_doc)
+        return f"Amendment No. {t.k} dated {fmt_date(t.executed, fam.style)} is revoked."
+    if o.op == "insert_section":
+        return "A new Section 8 (Data Protection) is inserted and existing Sections 8 and above are renumbered accordingly."
     name = OBLIGATIONS[o.obligation_id][0]
     if o.op == "set":
         if o.obligation_id == "cure":
@@ -503,7 +553,7 @@ def _sentence(fam: Family, o: Op) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ shapes the resolver withholds by design
-def designed_withholds(fam: Family, obl: str, as_of: str) -> List[str]:
+def designed_withholds(fam: Family, obl: str, as_of: str, from_text: bool = False) -> List[str]:
     """Why the resolver must withhold where the solver may answer, by the documented rules (empty: the two must agree exactly).
 
     * ``condition_unknown``: an instrument touching the obligation waits for a notice that is not in the family and could
@@ -513,10 +563,15 @@ def designed_withholds(fam: Family, obl: str, as_of: str) -> List[str]:
     * ``patch_out_of_order``: a patch takes effect on or before what it changes (the contract's chain applies changes in date
       order);
     * ``reference_computed_or_deleted``: a setref to an obligation whose value is computed or deleted;
-    * ``pending_condition_on_reference``: the referenced obligation is itself withheld."""
+    * ``pending_condition_on_reference``: the referenced obligation is itself withheld;
+    * ``retro_with_relative``: a relative change and a change of the obligation signed in one order and effective in the other
+      (decision S1 applies them in signing order; the contract's chain must be in effective-date order);
+    * ``unread_in_family`` (text only): a renumbering or a restatement value no rule reads makes the family incomplete."""
     out: List[str] = []
     present = {i.doc_id for i in fam.insts if i.present}
     _why(fam, obl, as_of, present, out, 0)
+    if from_text and fam.tags & {"renumbering", "unread_restatement"}:
+        out.append("unread_in_family")            # a sentence no rule reads: the family is incomplete (I13)
     return sorted(set(out))
 
 
@@ -525,7 +580,7 @@ def _why(fam: Family, obl: str, as_of: str, present: set, out: List[str], depth:
         return
     for inst in fam.insts:
         if inst.eff_needs and not all(n in present for n in inst.eff_needs) and inst.min_eff <= as_of and \
-                any(o.obligation_id == obl or o.op == "patch" and o.obligation_id == obl for o in inst.ops):
+                any(o.obligation_id == obl or o.op == "revoke" for o in inst.ops):
             out.append("condition_unknown")
     sets = {(i.doc_id, o.i): (i, o) for i in fam.insts for o in i.ops if o.op == "set" and o.obligation_id == obl}
     changed = {(i.doc_id, o.i): (i, o) for i in fam.insts for o in i.ops if o.op in ("set", "patch") and o.obligation_id == obl}
@@ -550,6 +605,13 @@ def _why(fam: Family, obl: str, as_of: str, present: set, out: List[str], depth:
                 for r in j.ops:
                     if r.op == "relative" and r.obligation_id == obl and t_eff <= j.effective <= i.effective and j.effective <= as_of:
                         out.append("patch_after_relative")
+    touching = [(i, o) for i in fam.insts for o in i.ops if o.obligation_id == obl and o.op in ("set", "relative", "delete", "setref", "patch")
+                and i.effective <= as_of and i.present]
+    if any(o.op == "relative" for _, o in touching):
+        for a, _x in touching:
+            for b, _y in touching:
+                if a.executed < b.executed and a.effective > b.effective:
+                    out.append("retro_with_relative")
     for i in fam.insts:
         for o in i.ops:
             if o.op == "setref" and o.obligation_id == obl and i.effective <= as_of:

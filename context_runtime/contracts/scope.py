@@ -36,23 +36,31 @@ member's graph scope gives a new one.
 from __future__ import annotations
 
 import bisect
+import json
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from runtime_contracts.canonical import content_hash
-from runtime_contracts.graph import CoverageRecord, CoverageStatus, EvidenceSpan, Extractor, ScopeRef
+from runtime_contracts.graph import (
+    CoverageRecord,
+    CoverageStatus,
+    EvidenceSpan,
+    Extractor,
+    ScopeRef,
+)
 from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
 from .graph import RULE_EXTRACTOR, ContractGraph
-from .link import LinkPolicy, Linked, link, slot_of_assertion, title_matches
+from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import Document, DocumentFacts, Span
 from .proposals import RelationProposer, admit
 from .resolve import Doubt, Event, Rule
 from .verify import PROPOSED, VERIFIED_RULE, verify_linked
 
-RESOLVER_VERSION = "1"
+RESOLVER_VERSION = "2"
+MAX_REVOCATION_DEPTH = 16
 SCOPE_SCHEMA = "context-runtime.contract-scope/v1"
 #: The relation type coverage is reported for in a fact's completeness (one record per family instrument version).
 COVERAGE_RELATION = X.CHANGES
@@ -414,7 +422,7 @@ class _Builder:
                 ref = self.item(f"{self.inst_ref(pl.path)}#p{pl.index}", pr.span, "precedence_clause")
                 F.rules.append(Rule(ref, pr.kind, pl.path, timing[pl.path].effective, L.facts[pl.path].instrument.executed or "",
                                     pl.higher, pl.lower))
-            for key, info in sorted(L.slots.get(fam, {}).items()):
+            for key, _info in sorted(L.slots.get(fam, {}).items()):
                 label = key
                 S.slots[(fam, key)] = SlotData(fam, fref, key, label)
         # statements
@@ -461,7 +469,7 @@ class _Builder:
             c = L.facts[path].changes[idx]
             return f"{X.provision_ref(self.inst_ref(path), c.clause)}#c{idx}"
 
-        revokes = []
+        revokes, restates = [], []
         for (q, idx), v in sorted(verified_changes.items()):
             c = v.change
             fam = v.family
@@ -471,6 +479,8 @@ class _Builder:
             if v.target_kind == "instrument":
                 if c.op == "revoke":
                     revokes.append((fam, q, idx, v.target_path, ref, t))
+                elif c.op == "restate":
+                    restates.append((fam, q, idx, ref, t))
                 continue
             key = v.target_key if v.target_kind == "slot" else slot_of_change(q, idx)
             sd = S.slots.get((fam, key or ""))
@@ -482,11 +492,38 @@ class _Builder:
             sd.events.append(Event(ref, op, q, "change", c.value, t.effective, t.earliest, t.expires, inst.executed or "", idx,
                                    target=target, ref_slot=v.ref_key, condition=t.condition))
             self.index(c.span, (fam, sd.key), ref)
-        for fam, q, idx, target_path, ref, t in revokes:
+        # a restatement that restates and supersedes ends every slot of the family from its effective date; what it states again
+        # (its own statements, after the marker) applies from then on
+        for fam, q, idx, ref, t in restates:
             for sid, sd in S.slots.items():
-                if sid[0] == fam and any(e.instrument == target_path for e in sd.events):
-                    sd.events.append(Event(ref, "revoke", q, "change", None, t.effective, t.earliest, t.expires,
-                                           L.facts[q].instrument.executed or "", idx, target=target_path))
+                if sid[0] == fam:
+                    sd.events.append(Event(ref, "restate", q, "change", None, t.effective, t.earliest, t.expires,
+                                           L.facts[q].instrument.executed or "", -1 - idx, condition=t.condition))
+        # a change whose new value is of another kind than every original statement of its slot cannot be a change of it (S4)
+        for sd in S.slots.values():
+            kinds = {_kind_group(e.value) for e in sd.events if e.op == "state" or (e.op == "set" and e.kind == "restatement")}
+            kinds.discard(None)
+            if not kinds:
+                continue
+            keep = []
+            for e in sd.events:
+                g = _kind_group(e.value) if e.op in ("set", "patch") and e.kind == "change" else None
+                if g is not None and g not in kinds:
+                    sd.doubts.append(Doubt(e.ref, e.instrument, "ambiguous_target", e.effective, e.earliest))
+                else:
+                    keep.append(e)
+            sd.events = keep
+        # revocations, to a fixed point: a revocation of an instrument that itself revokes reaches every slot that one reaches
+        for _ in range(MAX_REVOCATION_DEPTH):
+            added = False
+            for fam, q, idx, target_path, ref, t in revokes:
+                for sid, sd in S.slots.items():
+                    if sid[0] == fam and any(e.instrument == target_path for e in sd.events) and not any(e.ref == ref for e in sd.events):
+                        sd.events.append(Event(ref, "revoke", q, "change", None, t.effective, t.earliest, t.expires,
+                                               L.facts[q].instrument.executed or "", idx, target=target_path))
+                        added = True
+            if not added:
+                break
         # doubts: unresolved and refuted changes of members, instruments of unknown membership, proposals
         for u in L.unresolved:
             fam = L.family_of(u.path)
@@ -496,6 +533,11 @@ class _Builder:
             t = _change_timing(L, u.path, u.index, timing[u.path])
             ref = self.item(change_ref(u.path, u.index), c.span, "change", value=c.value, verified=False)
             keys = self._candidate_slots(fam, u.candidates, slot_of_change)
+            if u.reason == "old_value_mismatch" and c.old is not None and keys is not None:
+                # the stated old value names the slot actually meant: every slot that ever stated it is in doubt too
+                old_key = json.dumps(c.old.value_key(), sort_keys=True)
+                keys = sorted(set(keys) | {sid[1] for sid, sd in S.slots.items() if sid[0] == fam and any(
+                    e.value is not None and json.dumps(e.value.value_key(), sort_keys=True) == old_key for e in sd.events)})
             self._doubt(fam, keys, Doubt(ref, u.path, "ambiguous_target", t.effective, t.earliest, _new_value(c)), c.span)
         for v in refuted_changes:
             if v.family not in S.families:
@@ -608,6 +650,8 @@ class _Builder:
                     continue
                 if b.date and b.date != L.facts[p].instrument.executed:
                     continue
+                if not b.date and self.qual[q][0].registration_id != self.qual[m.family][0].registration_id:
+                    continue                      # decision S2: a title-only reference counts only in the base's own folder
                 fam_parties = tuple(sorted({T.norm(x) for x in L.facts[m.family].instrument.parties if T.norm(x)}))
                 if (b.parties and tuple(sorted({T.norm(x) for x in b.parties})) != fam_parties) or (own and own != fam_parties):
                     continue

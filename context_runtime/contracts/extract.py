@@ -18,12 +18,33 @@ from dataclasses import replace
 from time import monotonic as _monotonic
 from typing import Dict, List, Optional, Sequence, Tuple
 
-from runtime_contracts.graph.typed_value import (TypedValue, TypedValueError, parse_duration, parse_money,
-                                                 parse_percent)
+from runtime_contracts.graph.typed_value import (
+    TypedValue,
+    TypedValueError,
+    parse_duration,
+    parse_money,
+    parse_percent,
+)
 
 from . import text as T
-from .model import (Assertion, BaseRef, Change, Condition, Document, DocumentFacts, Effect, Instrument,
-                    LocalUnresolved, Precedence, Provision, RegisterEntry, Satisfaction, Span, Target, Term)
+from .model import (
+    Assertion,
+    BaseRef,
+    Change,
+    Condition,
+    Document,
+    DocumentFacts,
+    Effect,
+    Instrument,
+    LocalUnresolved,
+    Precedence,
+    Provision,
+    RegisterEntry,
+    Satisfaction,
+    Span,
+    Target,
+    Term,
+)
 
 MAX_FACTS_PER_DOCUMENT = 2_000
 #: Deterministic work budget for one document: the number of rule attempts (one per form tried on one sentence, plus one per
@@ -1014,6 +1035,11 @@ def extract_document(doc: Document) -> DocumentFacts:
     conditions: List[Condition] = []
     if inst.kind != "register":
         _effects(doc, sha, inst.executed, units, changes, effects, conditions)
+    if inst.kind not in ("base", "register"):
+        more, named = _unread_sentences(doc, sha, units, inst, (*changes, *unresolved, *statements, *assertions, *terms, *effects,
+                                                                *conditions, *sats, *precs, *regs))
+        unresolved.extend(more)
+        statements.extend(named)
     unread = list(unresolved)
     if unread:
         # change wording no rule could read: the document's coverage is partial, so nothing it may change is complete
@@ -1021,6 +1047,61 @@ def extract_document(doc: Document) -> DocumentFacts:
     return DocumentFacts(doc.path, sha, inst, tuple(provisions), tuple(terms), tuple(assertions), tuple(changes), tuple(effects),
                          tuple(conditions), tuple(sats), tuple(precs), tuple(regs), tuple(unresolved), tuple(dict.fromkeys(partial)),
                          cacheable, tuple(statements))
+
+
+#: Words that change a document's structure or end its terms: an instrument that uses them and is not read by a rule cannot be
+#: told to leave the family's facts alone (a renumbering moves every later clause reference).
+_STRUCTURAL = re.compile(r"\b(?:insert(?:ed|s)?|renumber\w*|re-?numbered|moved\s+to|added\s+as|ceases?\s+to\s+(?:apply|have\s+effect)|"
+                         r"shall\s+cease|supersed\w+|substitut\w+|in\s+(?:its|their)\s+entirety|terminat\w+\s+and\s+replac\w+)\b", re.I)
+
+
+_SUBJECT_START = re.compile(r"^(?:(?:A|An|The)\s+)?(?P<np>[A-Za-z][\w'’\-]*(?:\s+[A-Za-z][\w'’\-]*){0,6}?)"
+                            r"(?:\s*,[^,]{1,40},)?\s+(?:is|are|applies|apply|shall|will|must|may|bears?|accrues?|of|at)\b")
+
+
+def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: Instrument, items
+                      ) -> Tuple[List[LocalUnresolved], List[Assertion]]:
+    """Sentences of an instrument other than a base that state a typed value or change the structure (insert, renumber,
+    supersede, cease to apply) and that no rule read. A structural sentence, any such value sentence of a restatement, and a value
+    sentence whose subject cannot be told, is kept unread: the instrument's coverage is partial, so nothing of its family is complete. A value sentence whose subject
+    can be told ("The professional services Day Rate is USD 1,200") is kept as a statement of that subject; the linker counts it
+    unread when the subject names a slot of the family. The heading unit, identity sentences ("WHEREAS ...", "Except as
+    expressly modified ...") and every sentence a read item overlaps are left out."""
+    spans: List[Tuple[int, int]] = []
+    for x in items:
+        for name in ("span", "value_span", "date_span"):
+            sp = getattr(x, name, None)
+            if isinstance(sp, Span):
+                spans.append((sp.start, sp.end))
+    for sp in (inst.title_span, inst.executed_span, inst.parties_span, *(b.span for b in inst.base_refs)):
+        if sp is not None:
+            spans.append((sp.start, sp.end))
+    out: List[LocalUnresolved] = []
+    named: List[Assertion] = []
+    for u in units[1:]:
+        if len(u.text) > T.MAX_UNIT_CHARS:
+            continue
+        for s, e, sent in T.sentences(u.text, u.start):
+            if len(sent) > T.MAX_SENTENCE_CHARS or any(a < e and s < b for a, b in spans) or _is_identity_sentence(sent):
+                continue
+            if _STRUCTURAL.search(sent):
+                out.append(LocalUnresolved(_span(doc, sha, s, e), "unread_structure"))
+                continue
+            vals = T.value_matches(sent)
+            if not vals:
+                continue
+            body = re.sub(r"^\s*(?:(?:Section|Clause|Paragraph)\s+)?\d+(?:\.\d+)*[.)]?\s+", "", sent)
+            off = len(sent) - len(body)
+            m = _SUBJECT_START.match(body)
+            v = typed(vals[0])
+            if inst.kind == "restatement" or m is None or v is None or not T.slot_key_of(m.group("np")):
+                # a restatement restates the family's terms: any value it states and no rule reads is unread
+                out.append(LocalUnresolved(_span(doc, sha, s, e), "unread_value"))
+                continue
+            vs = _span(doc, sha, s + vals[0].start, s + vals[0].end)
+            del off
+            named.append(Assertion(f"u{u.index}", T.slot_key_of(m.group("np")), m.group("np"), "unread_subject", v, vs, _span(doc, sha, s, e)))
+    return out, named
 
 
 def _is_identity_sentence(s: str) -> bool:
