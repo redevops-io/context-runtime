@@ -1,0 +1,130 @@
+# Contract facts: resolution and the resolved context
+
+`context_runtime.contracts` resolves contract facts: for each slot (a defined term or captioned fact of one contract family) it
+decides which value is in force as of a date, from the verified statements and changes the extractor wrote
+([contract-facts-extraction.md](contract-facts-extraction.md)). Its output is the runtime-contracts v0.3.19 `ResolvedContext`,
+the one contract every answer-producing consumer renders from. It calls no model.
+
+## Pipeline
+
+| step | when | module | what it does |
+|---|---|---|---|
+| `link_scope(reader_scope, registrations)` | a registration is added, re-indexed, revoked, or the reader's authorised set changes | `scope.py` | Links the reader's registrations together and indexes every slot's events, doubts, precedence clauses and coverage |
+| `resolve_context(question_or_slots, reader_scope, as_of, snapshot, passages)` | per question | `context.py` | Resolves only the slots the question names or the passages' lines state or change, and returns a `ResolvedContext` |
+| `resolve_events(events, rules, as_of)` | per touched slot | `resolve.py` | The status and value of one slot as of one date |
+| `ReaderScopeResolver` | per question | `context.py` | Keeps one reader scope's snapshot current and binds each answer to one snapshot |
+
+A registration enters as `RegistrationFacts`: its graph scope, that scope's snapshot id, and the extraction of each document
+version. `ContractIndexer.registration(provider, scope)` gives it while the provider's scope holds exactly the indexer's last
+commit, and reports it unavailable otherwise (see Coverage). Nothing is extracted or read again.
+
+## Reader scopes (decisions D-A9, D-A10)
+
+A reader scope is the set of registrations one reader (a person, or an agent) may read. The linker links the union of those
+registrations only, so:
+
+* an amendment registered in one folder changes a contract registered in another only for a reader of both folders; each
+  chain step names the scopes it spans;
+* a registration the reader may not read adds, changes and withholds nothing, and no evidence, basis, gap or detail names it;
+* membership rests on the instrument's own words (title and date of the base, or its contract id); a register listing only
+  corroborates. An instrument joined only by a measurement-only `LinkPolicy` rule never sets a value: its changes make the slots
+  they name `unresolved`.
+
+The output for a reader scope equals the output of the same system indexed with only that scope's registrations.
+
+## Resolution rules
+
+The semantics are those of the ER-01 amendment workload (rules R1-R10), under the runtime-contracts chain rules where the two
+differ.
+
+| rule | behaviour |
+|---|---|
+| time (R1) | An event applies when its effective date is known and on or before `as_of`. The effective date is the instrument's own (on signature, a date, N days after signature, N days after a notice a family document states was given, the later of several, retroactive), else its signing date. An event effective after `as_of` is listed as `scheduled` and never applied |
+| conditions (R1) | A change that waits for a condition no family document states as met, or that has no date at all, makes the slot `conditional` from the earliest date it could take effect, with both values as candidates. A satisfaction statement with a date makes it apply from the date it gives |
+| order (R2, R3, R10) | Events apply in effective-date order. Two events of one slot from different instruments on the same day are ordered only by a verified precedence clause in force on `as_of` ("the later-signed instrument prevails", "the earlier …", or a ranked clause naming both instruments). Without one, unless the two commute (equal sets, two deletions), the slot is `conflicted` and the clause-free signing order is never used |
+| relative (R4) | A relative change applies to the value in force; with none in force the slot is `unresolved` |
+| restatement (R5) | A restatement's statements are absolute sets at the restatement's effective date: one that repeats an old value wins only if it takes effect after the change it repeats over |
+| deletion (R6) | A deletion makes the slot `deleted` (value `none`); a later set reinstates it |
+| patch (R7) | A patch replaces the changed change's value from the patch's effective date; a void patch or the revocation of the changing instrument removes it |
+| sunset (R8) | An instrument that ceases to apply on a date stops applying then; the value in force without it applies again |
+| reference (R9) | A set-by-reference takes the referenced slot's value as of `as_of`, when that value is stated (not computed or deleted) |
+
+Shapes the contract cannot check are `unresolved`, never answered: a relative change between a change and a later patch of it,
+a patch dated on or before what it changes, a reference to a computed or deleted value.
+
+## Unresolved and unread items
+
+Nothing that may change a slot is ignored.
+
+* A change the linker could not resolve, or that the verifier refuted, makes its candidate slots `unresolved` from the date it
+  could apply. When its candidates are not known (no candidate, an instrument or clause that states no slot, a target of
+  another kind), it makes **every slot of the family** `unresolved`, with one narrowing: a change that states a new value (a
+  set, a patch) can change only a slot whose stated values are of the same kind (money, duration, percent, count, date), so a
+  slot whose every stated value is of another kind is left alone. Slots with no typed value, or that once stated "none", are
+  always included, and so is every slot for a change without a new value (a relative change, a deletion, a revocation).
+* An instrument that names a family instrument by title, with no date or parties that contradict it, and whose membership
+  cannot be established, makes the slots its changes name `unresolved`. One that names another date or other parties is another
+  contract and has no effect.
+* A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`); it never sets a value.
+
+## Coverage
+
+A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part: a document longer than
+the extractor's bound, a work budget exceeded, a sentence with change wording no rule reads, or a value an amending
+instrument states without change wording. This holds whatever the partial instrument's effective date, because an unread
+sentence can carry its own date. A registration of the reader scope whose facts are not available (not indexed yet, emptied by
+a failed re-index, a restart) makes every slot of the reader scope `incomplete`. Neither is ever read as "no amendments".
+
+## The resolved context
+
+Each `ResolvedFact` carries the slot, `as_of`, the status, the value (only `in_force` and `deleted`), every statement and
+change of the slot as labelled evidence with its provenance (scope, source, version, content hash, verbatim span, extractor,
+verification state), the chain in the order it applies, the basis (later effective, precedence clause naming the clause,
+relative change, patch, deletion, reference, sole statement), the candidates of a withheld fact, the uncertainty, the gaps, the
+family's coverage, the snapshot id and the reader scope. Every fact passes the runtime-contracts constructor checks; a
+resolution those checks refuse is withheld as `unresolved` and counted in `context.DIAGNOSTICS`, never weakened.
+
+Every statement of a slot (base clause, definition, restatement) is evidence of that slot's fact, so every quoted line that
+states it carries the slot's status for it, wherever it is written. Line annotations are given for the passages passed in;
+`ResolvedContext.withheld_lines()` lists the lines of `incomplete` slots, which a consumer must not show.
+
+## Snapshot binding
+
+A scope snapshot's id names the reader scope, the snapshot id of every member registration and the resolver version.
+`ReaderScopeResolver.context` resolves on the current snapshot and checks the members did not move; if one did, it resolves
+once more on the new snapshot, and a second move raises `SnapshotChanged`. An answer never mixes snapshots.
+
+## Cost
+
+Question-time work is a lookup in the scope's label index (the question's words) and span index (the passages), then one
+resolution per touched slot over that slot's events only. Measured on synthetic families (six slots, one 2,000-character
+passage): median 0.83 ms and 95th percentile 1.1 ms at 2,207 units, and the same at 60,121 units. Linking a 60,121-unit
+reader scope takes about 10 s and happens only when the scope changes.
+
+## Testing
+
+* `tests/test_contracts_resolver_invariants.py`: invariants I1-I18, one named test each, over seeded synthetic families
+  (`tests/contracts_families.py`).
+* I6 is a differential test against `tests/er01_reference_solver.py`, a test-only port of the ER-01 reference solver (a
+  backward scan; the resolver folds forward). It runs on structured families and end to end from rendered documents,
+  `CONTRACT_RESOLVER_FAMILIES` families each (default 2,000; 20,000 in the nightly run). Agreement is exact except four
+  documented cases, each counted and bounded by the test:
+
+  | case | resolver | reference solver |
+  |---|---|---|
+  | a change whose condition is unknown and could already apply | `conditional` | places it at its earliest date, so a later change wins |
+  | a relative change between a change and its later patch | `unresolved` | replaces the patched value retroactively under the relative |
+  | a patch that takes effect on or before what it changes | `unresolved` | applies it |
+  | a same-day conflict that a later patch voids or makes equal | answers | keeps its static conflict flag |
+
+  Over 20,000 structured families (600,498 queries) the resolver agrees on 99.40%, withholds by design on 0.59%, answers by
+  design on 0.01%, and never gives a value the solver does not.
+* `eval/contract_extraction_eval.py --resolver` answers the ER-01 development queries through `resolve_context` and scores
+  them against the workload's own answers; `--oracle gold.py` runs the workload's forward simulation over the verified items.
+
+## Known limits
+
+The resolver can only resolve what the extractor verified. Changes the extractor does not read stay invisible unless their
+sentence has change wording (then the instrument is partial and its family `incomplete`); see the extractor's known limits.
+Notices and precedence letters that name the base without its date do not join the family under the default link policy, so a
+condition they satisfy stays `conditional` and a same-day conflict they would order stays `conflicted`.

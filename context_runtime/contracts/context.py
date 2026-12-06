@@ -1,0 +1,333 @@
+"""``resolve_context``: the one function every answer-producing consumer renders from.
+
+``resolve_context(question_or_slots, reader_scope, as_of, snapshot, passages=())`` returns a runtime-contracts
+``ResolvedContext``: the retrieved passages, the status of every quoted line that states a slot, and one ``ResolvedFact`` per
+slot the question names or the passages show, all bound to one snapshot, one as-of date and one reader scope.
+
+Question-time work is bounded by what the question touches: the slots its words name (a lookup in the scope's label index) and
+the slots the passages' lines state or change (a lookup in the scope's span index), plus the slots those reference. Each slot
+is resolved from its own events only (:mod:`.resolve`). Nothing is extracted, linked or scanned per question.
+
+Every fact passes the runtime-contracts constructor checks (status, labels, chain, value, time, membership and scope rules).
+If a resolution cannot be expressed as a fact those checks accept, it is withheld as ``unresolved`` (and counted in
+:data:`DIAGNOSTICS`), never weakened. No evidence item, basis, gap or detail names anything outside the reader scope: every item
+comes from the reader's own registrations.
+
+:class:`ReaderScopeResolver` keeps one reader scope's linked snapshot, rebuilds it when a member registration changes, and binds
+each answer to one snapshot: if a member changes while a context is resolved, it resolves once more on the new snapshot, and a
+second change raises :class:`SnapshotChanged` (never a mixed answer).
+"""
+from __future__ import annotations
+
+import threading
+from collections import Counter
+from dataclasses import dataclass
+from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+
+from runtime_contracts.graph import Completeness, CoverageRecord, CoverageStatus, EvidenceSpan, ScopeRef
+from runtime_contracts.graph import x_contracts as X
+from runtime_contracts.graph.resolved import (Alternative, BasisKind, ChainStep, ConditionState, EvidenceItem, EvidenceKind,
+                                              EvidenceRole, FactStatus, LineAnnotation, Passage, ResolutionBasis,
+                                              ResolvedContext, ResolvedFact, ResolvedFactError, SlotRef, Uncertainty,
+                                              VerificationState)
+
+from .resolve import (CONDITIONAL, CONFLICTED, DELETED, IN_FORCE, INCOMPLETE, NOT_STATED, UNRESOLVED, Doubt, Event,
+                      Outcome, resolve_events)
+from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
+
+#: Resolutions the contract refused and that were withheld instead (should stay zero; tests assert it).
+DIAGNOSTICS: Counter = Counter()
+
+
+class SnapshotChanged(RuntimeError):
+    """A member registration changed twice while one context was resolved: the answer is not given on a mixed snapshot."""
+
+
+@dataclass(frozen=True)
+class PassageRef:
+    """A retrieved passage: character offsets ``[start, end)`` of a document of a registration in the reader scope."""
+
+    id: str
+    registration_id: str
+    path: str
+    start: int
+    end: int
+
+
+SlotSelector = Union[str, Sequence[str]]
+
+
+# ------------------------------------------------------------------------------------------------ the context
+def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope, as_of: str, snapshot: ScopeSnapshot,
+                    passages: Iterable[PassageRef] = ()) -> ResolvedContext:
+    """Resolve the slots a question (a string) or an explicit list of slot refs (``fam:...#slot:<key>``) touches, plus the
+    slots the passages' lines state or change, over ``snapshot`` (which must be the snapshot of ``reader_scope``)."""
+    if snapshot.reader_scope.digest != reader_scope.digest:
+        raise ScopeError("the snapshot was linked for another reader scope")
+    passages = list(passages)
+    wanted: List[Tuple[str, str]] = []
+    if isinstance(question_or_slots, str):
+        wanted += snapshot.slots_named(question_or_slots)
+    else:
+        for s in question_or_slots:
+            sid = snapshot.slot_by_ref(s)
+            if sid is not None:
+                wanted.append(sid)
+    rc_passages: List[Passage] = []
+    texts: Dict[str, Tuple[str, str, str, int, int]] = {}
+    for p in passages:
+        scope = snapshot.scopes.get(p.registration_id)
+        if scope is None or not reader_scope.contains(scope):
+            raise ScopeError(f"passage {p.id!r} comes from outside the reader scope")
+        doc = snapshot.documents.get((p.registration_id, p.path))
+        if doc is None:
+            raise ScopeError(f"passage {p.id!r} names a document this snapshot has not indexed")
+        sha, text = doc
+        if not 0 <= p.start < p.end <= len(text):
+            raise ScopeError(f"passage {p.id!r} lies outside its document")
+        rc_passages.append(Passage(p.id, scope, p.registration_id, sha,
+                                   EvidenceSpan.of_quote(f"{p.path}#c{p.start}-{p.end}", text[p.start:p.end])))
+        texts[p.id] = (p.registration_id, p.path, text, p.start, p.end)
+        wanted += snapshot.slots_in(p.registration_id, p.path, p.start, p.end)
+    resolver = _SlotResolver(snapshot, reader_scope, as_of)
+    facts = {}
+    for sid in dict.fromkeys(wanted):
+        f = resolver.fact(sid)
+        facts[f.slot.ref] = f
+    annotations = _annotations(snapshot, facts, texts)
+    gaps = tuple(snapshot.unavailable[:20])
+    return ResolvedContext(snapshot.snapshot_id, as_of, reader_scope, tuple(rc_passages), tuple(annotations),
+                           tuple(facts.values()), gaps)
+
+
+def _annotations(S: ScopeSnapshot, facts: Dict[str, ResolvedFact], texts) -> List[LineAnnotation]:
+    """Every quoted line that states or changes a resolved slot carries that slot's status for that item."""
+    out = []
+    by_slot = {}
+    for f in facts.values():
+        by_slot[(f.slot.family, f.slot.key)] = f
+    for pid, (reg, path, text, start, end) in texts.items():
+        for s, e, sid, ref in S.spans.get((reg, path), []):
+            if e <= start or s >= end:
+                continue
+            sd = S.slots.get(sid)
+            if sd is None:
+                continue
+            f = facts.get(X.slot_ref(sd.family_ref, sd.key))
+            if f is None:
+                continue
+            st = f.status_of(ref)
+            if st is None:
+                continue
+            line = text.count("\n", 0, max(s, start)) + 1
+            out.append(LineAnnotation(f"{path}:{line}", pid, f.slot.ref, ref, st))
+    uniq = {(a.passage_id, a.line_id, a.slot, a.ref): a for a in out}
+    return list(uniq.values())
+
+
+# ------------------------------------------------------------------------------------------------ one slot
+_KIND = {"clause": EvidenceKind.CLAUSE, "definition": EvidenceKind.DEFINITION, "restatement": EvidenceKind.RESTATEMENT,
+         "change": EvidenceKind.CHANGE, "precedence_clause": EvidenceKind.PRECEDENCE_CLAUSE, "heading": EvidenceKind.HEADING,
+         "recital": EvidenceKind.RECITAL, "contract_id": EvidenceKind.CONTRACT_ID, "passage": EvidenceKind.PASSAGE}
+_STATUS = {IN_FORCE: FactStatus.IN_FORCE, DELETED: FactStatus.DELETED, CONFLICTED: FactStatus.CONFLICTED,
+           CONDITIONAL: FactStatus.CONDITIONAL, UNRESOLVED: FactStatus.UNRESOLVED, NOT_STATED: FactStatus.NOT_STATED,
+           INCOMPLETE: FactStatus.INCOMPLETE}
+
+
+class _SlotResolver:
+    def __init__(self, S: ScopeSnapshot, reader: X.ReaderScope, as_of: str) -> None:
+        self.S, self.reader, self.as_of = S, reader, as_of
+        self.outcomes: Dict[Tuple[str, str], Outcome] = {}
+
+    # outcomes ---------------------------------------------------------------------------------------------------------
+    def outcome(self, sid: Tuple[str, str], depth: int = 0) -> Outcome:
+        if sid in self.outcomes:
+            return self.outcomes[sid]
+        S = self.S
+        sd = S.slots[sid]
+        F = S.families[sid[0]]
+        if S.unavailable_registrations or S.unavailable or F.partial:
+            out = Outcome(INCOMPLETE, context=list(sd.events), reason="partial_coverage")
+        else:
+            def ref(key: str, d: int) -> Outcome:
+                other = (sid[0], key)
+                if other not in S.slots:
+                    return Outcome(UNRESOLVED, reason="reference_unknown", uncertainty=["unparsed_value"])
+                return self.outcome(other, d)
+            out = resolve_events(sd.events, F.rules, self.as_of, doubts=sd.doubts, resolve_ref=ref, depth=depth)
+        self.outcomes[sid] = out
+        return out
+
+    # facts ------------------------------------------------------------------------------------------------------------
+    def fact(self, sid: Tuple[str, str]) -> ResolvedFact:
+        out = self.outcome(sid)
+        try:
+            return self._fact(sid, out)
+        except ResolvedFactError as exc:
+            DIAGNOSTICS[f"refused:{out.status}:{exc}"[:200]] += 1
+            safe = Outcome(UNRESOLVED, context=[], candidates=[], reason="not_expressible", uncertainty=["unparsed_value"],
+                           basis=[("ambiguous_target", "")])
+            safe.context = [e for e in self.S.slots[sid].events]
+            return self._fact(sid, safe)
+
+    def _completeness(self, sid: Tuple[str, str]) -> Completeness:
+        """The coverage of every instrument of the family, plus an ``unknown`` record for each registration of the reader
+        scope whose facts are not available."""
+        cov = list(self.S.families[sid[0]].coverage)
+        for reg in self.S.unavailable_registrations:
+            cov.append(CoverageRecord(reg, "unindexed", COVERAGE_RELATION, CoverageStatus.UNKNOWN))
+        return Completeness(tuple(cov), True)
+
+    def _scope_of(self, instrument: str) -> ScopeRef:
+        return self.S.scopes[self.S.instruments[instrument][0]]
+
+    def _ev(self, ref: str, role: EvidenceRole, status: FactStatus, *, value_from: Optional[Event] = None,
+            effective_from: str = "", superseded_by: str = "") -> EvidenceItem:
+        it: Item = self.S.items[ref]
+        value = it.value if value_from is None else value_from.value
+        ver = VerificationState.VERIFIED_RULE if it.verified else VerificationState.PROPOSED
+        return EvidenceItem(ref, role, status, _KIND[it.kind], it.scope, it.registration_id, it.sha256, it.content_hash,
+                            it.span, it.extractor, ver, value, effective_from, superseded_by)
+
+    def _fact(self, sid: Tuple[str, str], out: Outcome) -> ResolvedFact:
+        S = self.S
+        sd = S.slots[sid]
+        F = S.families[sid[0]]
+        st = _STATUS[out.status]
+        slot = SlotRef(sd.family_ref, sd.key, sd.label[:500] or sd.key, sd.term)
+        ev: Dict[Tuple[str, EvidenceRole], EvidenceItem] = {}
+        labels: Dict[str, FactStatus] = {}
+
+        def add(e: EvidenceItem) -> None:
+            if e.ref in labels and labels[e.ref] is not e.status:
+                return                                   # one ref, one label: its first (most specific) role wins
+            labels[e.ref] = e.status
+            ev.setdefault((e.ref, e.role), e)
+
+        eff = lambda e: e.effective or ""                 # noqa: E731
+        chain: List[ChainStep] = []
+        basis: List[ResolutionBasis] = []
+        alternatives: List[Alternative] = []
+        uncertainty = [Uncertainty(u) for u in out.uncertainty]
+        gaps: List[str] = []
+        value = out.value
+        if out.status in (IN_FORCE, DELETED):
+            ctrl = out.controlling[-1]
+            for c in out.controlling:
+                add(self._ev(c.ref, EvidenceRole.CONTROLLING, st, effective_from=eff(c)))
+            for s in out.chain:
+                if s.event.ref not in labels:
+                    add(self._ev(s.event.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(s.event),
+                                 superseded_by=ctrl.ref))
+            for e in out.superseded:
+                it = S.items[e.ref]
+                if it.value is None or e.op in ("revoke",):
+                    add(self._ev(e.ref, EvidenceRole.CONTEXT, FactStatus.NOT_STATED, effective_from=eff(e)))
+                else:
+                    add(self._ev(e.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(e),
+                                 superseded_by=ctrl.ref))
+            self._scheduled(out, add)
+            base_scope = self._scope_of(F.base)
+            for s in out.chain:
+                spans = tuple(sorted({S.items[s.event.ref].scope, base_scope}, key=lambda x: x.key()))
+                chain.append(ChainStep(s.event.ref, s.op, VerificationState.VERIFIED_RULE, spans, eff(s.event),
+                                       ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
+                                       s.precedence))
+            for r in out.rules:
+                add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
+            contributors = {c.instrument for c in out.controlling} | {s.event.instrument for s in out.chain}
+            for q in sorted(contributors):
+                mref = F.membership.get(q)
+                if mref is not None:
+                    add(self._ev(mref, EvidenceRole.MEMBERSHIP, FactStatus.NOT_STATED))
+            if out.reference is not None:
+                key, sub = out.reference
+                rc = sub.controlling[0]
+                add(self._ev(rc.ref, EvidenceRole.REFERENCE, FactStatus.NOT_STATED, effective_from=eff(rc)))
+            for kind, ref in out.basis:
+                basis.append(ResolutionBasis(BasisKind(kind), ref))
+        elif out.status == INCOMPLETE:
+            for e in sd.events:
+                add(self._ev(e.ref, EvidenceRole.CONTEXT, FactStatus.INCOMPLETE))
+            for d in sd.doubts:
+                add(self._ev(d.ref, EvidenceRole.CONTEXT, FactStatus.INCOMPLETE))
+            basis.append(ResolutionBasis(BasisKind.PARTIAL_COVERAGE))
+            uncertainty.append(Uncertainty.PARTIAL_COVERAGE)
+            gaps += F.partial[:10] + S.unavailable[:10]
+        else:
+            for c in out.candidates:
+                add(self._ev(c.ref, EvidenceRole.CANDIDATE, st))
+            for d in out.doubts:
+                add(self._ev(d.ref, EvidenceRole.CANDIDATE, st))
+            self._scheduled(out, add)
+            for e in out.context:
+                add(self._ev(e.ref, EvidenceRole.CONTEXT, st))
+            for r in out.rules:
+                add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
+            for s in out.chain:
+                chain.append(ChainStep(s.event.ref, s.op, VerificationState.VERIFIED_RULE, (S.items[s.event.ref].scope,), "",
+                                       ConditionState.UNKNOWN if s.condition == "unknown" else ConditionState.NOT_APPLICABLE,
+                                       s.precedence))
+            for a in out.alternatives:
+                alternatives.append(Alternative(a.refs, BasisKind(a.basis), a.value, a.applies_from))
+            for kind, ref in out.basis:
+                basis.append(ResolutionBasis(BasisKind(kind), ref))
+            if out.status == UNRESOLVED and not uncertainty:
+                uncertainty.append(Uncertainty.UNPARSED_VALUE)
+            if out.status == UNRESOLVED:
+                gaps += sorted({self._gap(d) for d in out.doubts})[:10]
+            if out.status == NOT_STATED and not basis:
+                basis.append(ResolutionBasis(BasisKind.NO_STATEMENT))
+        return ResolvedFact(slot, self.as_of, st, tuple(ev.values()), self._completeness(sid), S.snapshot_id, self.reader,
+                            value, tuple(chain), tuple(basis), tuple(alternatives), tuple(sorted(set(uncertainty), key=lambda u: u.value)),
+                            tuple(gaps))
+
+    def _scheduled(self, out: Outcome, add: Callable[[EvidenceItem], None]) -> None:
+        for e in out.scheduled:
+            when = e.effective if e.effective is not None else e.earliest
+            if when and when > self.as_of:
+                add(self._ev(e.ref, EvidenceRole.SCHEDULED, FactStatus.NOT_STATED, effective_from=when))
+
+    def _gap(self, d: Doubt) -> str:
+        it = self.S.items[d.ref]
+        why = {"ambiguous_target": "which provision it changes cannot be told",
+               "membership_not_established": "whether that document belongs to this contract cannot be told",
+               "proposed_only": "it was proposed by a model and is not verified"}.get(d.reason, "it could not be read")
+        return f"a change in {it.path} may apply to this; {why}"[:480]
+
+
+# ------------------------------------------------------------------------------------------------ snapshot binding
+class ReaderScopeResolver:
+    """One reader scope's linked snapshot, kept current. ``sources`` returns the reader's registrations as currently indexed;
+    ``current`` returns each member's current snapshot id (scope key -> id), cheaply (the graph provider's ``snapshot_id``)."""
+
+    def __init__(self, reader_scope: X.ReaderScope, sources: Callable[[], Sequence[RegistrationFacts]],
+                 current: Callable[[], Dict[str, str]], **link_options) -> None:
+        self.reader_scope = reader_scope
+        self._sources, self._current = sources, current
+        self._opts = link_options
+        self._snap: Optional[ScopeSnapshot] = None
+        self._lock = threading.Lock()
+        self.relinks = 0
+
+    def snapshot(self) -> ScopeSnapshot:
+        with self._lock:
+            cur = self._current()
+            if self._snap is None or self._snap.members != cur:
+                self._snap = link_scope(self.reader_scope, self._sources(), **self._opts)
+                self.relinks += 1
+            return self._snap
+
+    def context(self, question_or_slots: SlotSelector, as_of: str, passages: Iterable[PassageRef] = ()) -> ResolvedContext:
+        passages = list(passages)
+        for attempt in range(2):
+            snap = self.snapshot()
+            ctx = resolve_context(question_or_slots, self.reader_scope, as_of, snap, passages)
+            if self._current() == snap.members:
+                return ctx
+        raise SnapshotChanged("the documents changed twice while this answer was resolved; ask again")
+
+
+def registrations_of(items: Iterable[Tuple[object, ScopeRef, str]]) -> List[RegistrationFacts]:
+    """``(ContractGraph, scope, snapshot_id)`` triples as :class:`RegistrationFacts`."""
+    return [RegistrationFacts.from_graph(g, s, sid) for g, s, sid in items]

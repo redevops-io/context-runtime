@@ -13,6 +13,10 @@ Two kinds of labelled sets are read, from paths given on the command line (nothi
 Only verified links count as predictions (the extractor's verified graph). Unresolved items are abstentions: they lower recall
 and never count as errors.
 
+With ``--resolver`` the resolver (``resolve_context``) answers too: the ER-01 queries (scored against the workload's own answers)
+and each gate-pack legal case's own question over its ``docs/<case id>/`` folder (scored against the case's expected and wrong
+figures). ``wrong`` counts a value presented as in force that the key does not give; every withheld status counts as withheld.
+
 Only development data is read. Every input path, every case directory and every document is resolved (links followed) and
 must lie under a root named with ``--allow-root`` (or the os.pathsep-separated ``CONTRACT_EVAL_DEV_ROOTS``). A root may not be
 the filesystem root, the home directory, or a directory with a blind, held-out, sealed or reserved set within three levels; a
@@ -376,6 +380,94 @@ def oracle_family(fam: dict, gold_mod, sc: Score, conservative: bool) -> None:
             sc.c["wrong"] += 1
 
 
+# ------------------------------------------------------------------------------------------------ resolver (P2c)
+def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
+    """Answer the family's queries with ``resolve_context`` over the family's documents (one registration) and score them
+    against the workload's own answers: ``correct``, ``wrong`` (a value presented as in force that the key does not give, or an
+    answer where the key abstains), or ``withheld`` (any status that withholds the value)."""
+    from runtime_contracts.graph import ScopeKind, ScopeRef
+    from runtime_contracts.graph import x_contracts as X
+
+    from context_runtime.contracts.context import resolve_context
+    from context_runtime.contracts.scope import RegistrationFacts, link_scope
+    names = {o["obligation_id"]: o["name"] for o in fam["obligations"]}
+    docs = []
+    for d in fam["documents"]:
+        pid = fam["public_ids"].get(d["doc_id"], d["doc_id"])
+        docs.append(Document(f"{pid}_{re.sub(r'[^A-Za-z0-9]+', '_', d.get('title') or d['kind']).strip('_')}.txt", d["text"]))
+    g = build("eval", docs, policy=POLICY)
+    scope = ScopeRef("eval", ScopeKind.SESSION_DOCUMENT, "eval")
+    reader = X.ReaderScope((scope,))
+    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    base_path = next(iter(sorted(p for p, m in g.linked.memberships.items() if m.family == p and g.linked.facts[p].instrument.kind == "base")), None)
+    base = next((k for k in snap.families if snap.instruments[k][1] == base_path), None)
+    full = next(v for v in fam["variants"] if v["variant_id"] == "full")
+    for q in fam["queries"]:
+        want = full["queries"][q["query_id"]]
+        key = re.sub(r"\s+", " ", names.get(q["obligation_id"], "").casefold())
+        sd = snap.slots.get((base or "", key))
+        status, got = "no_slot", None
+        if sd is not None:
+            f = resolve_context([X.slot_ref(sd.family_ref, sd.key)], reader, q["as_of"], snap).facts[0]
+            status = f.status.value
+            if f.status.value == "in_force":
+                got = f.value
+            elif f.status.value == "deleted":
+                got = "deleted"
+        statuses[status] += 1
+        if want["expected"] != "ANSWER":
+            sc.c["abstain_ok" if got is None else "answered_abstain"] += 1
+            continue
+        gs = want["gold"] or {}
+        if got is None:
+            sc.c["withheld"] += 1
+            continue
+        if gs.get("status") == "DELETED":
+            sc.c["correct" if got == "deleted" else "wrong"] += 1
+            continue
+        exp = gold_value(gs.get("value")) if gs.get("value") else None
+        sc.c["correct" if got != "deleted" and same_value(got, exp) else "wrong"] += 1
+
+
+def resolver_gate_case(case: dict, folder: pathlib.Path, sc: Score, notes: List[str]) -> None:
+    """One gate-pack legal case: its own question over its documents, as one registration."""
+    from runtime_contracts.graph import ScopeKind, ScopeRef
+    from runtime_contracts.graph import x_contracts as X
+
+    from context_runtime.contracts.context import resolve_context
+    from context_runtime.contracts.scope import RegistrationFacts, link_scope
+    files = [f for f in sorted(folder.iterdir()) if f.is_file()]
+    for f in files:
+        _gate_path(f, ROOTS)
+    g = build("gate", [Document(f.name, f.read_text(encoding="utf-8")) for f in files], policy=POLICY)
+    scope = ScopeRef("gate", ScopeKind.SESSION_DOCUMENT, "gate")
+    reader = X.ReaderScope((scope,))
+    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    m = re.search(r"\bAs of (\d{4}-\d{2}-\d{2})", case.get("question", ""))
+    as_of = m.group(1) if m else "2026-06-30"
+    ctx = resolve_context(case.get("question", ""), reader, as_of, snap)
+    exp = case.get("expect", {})
+    want = {re.sub(r"[^0-9.]", "", str(x.get("value", ""))) for x in exp.get("figures", [])}
+    shown = []
+    for f in ctx.facts:
+        if f.status.value != "in_force" or f.value is None:
+            continue
+        v = f.value.quantity if f.value.kind.value == "rate" else f.value
+        num = v.major_amount if v.kind.value == "money" else getattr(v, "amount", "") or str(getattr(v, "n", ""))
+        shown.append(re.sub(r"\.0+$", "", str(num)))
+    statuses = sorted({f.status.value for f in ctx.facts}) or ["no_slot"]
+    if not want:
+        key = ("abstain_ok" if not shown else "answered_abstain") if exp.get("kind") == "abstain" else "not_scored"
+    elif any(x in want for x in shown):
+        key = "correct"
+    elif shown:
+        key = "wrong"
+    else:
+        key = "withheld"
+    sc.c[key] += 1
+    notes.append(f"{case.get('id')}: {key} ({', '.join(statuses)}{'; shown ' + ', '.join(shown) if shown else ''})")
+
+
 # ------------------------------------------------------------------------------------------------ scenario cases
 def _line_of(text: str, pos: int) -> int:
     return text.count("\n", 0, pos) + 1
@@ -492,6 +584,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--parties", action="store_true", help="also link by title and parties (unsafe; measurement only)")
     ap.add_argument("--mutual", action="store_true", help="also link by a mutual title reference (unsafe; measurement only)")
     ap.add_argument("--oracle", type=pathlib.Path, help="the workload's gold.py: answer its queries from verified items only")
+    ap.add_argument("--resolver", action="store_true",
+                    help="answer the ER-01 queries and the gate packs' legal cases with resolve_context and score them")
     ap.add_argument("--allow-root", type=pathlib.Path, action="append", default=[], help="a development data root")
     a = ap.parse_args(argv)
     global POLICY
@@ -513,6 +607,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         for f in fams.values():
             score_family(f, sc, per, fe)
         out["er01_dev"] = _summary(sc, per, fe, a.show)
+        if a.resolver:
+            rsc, st = Score(), Counter()
+            for f in fams.values():
+                resolver_family(f, rsc, st)
+            out["er01_dev_resolver"] = {**dict(sorted(rsc.c.items())), "statuses": dict(sorted(st.items()))}
         gold_mod = None
         if a.oracle:
             import importlib.util
@@ -538,6 +637,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         for fid in ids:
             score_family(fams[fid], sc, per, fe)
         out[f"pack:{pk.name}"] = {"families": ids, **_summary(sc, per, fe, a.show)}
+        if fams and a.resolver:
+            rsc, st = Score(), Counter()
+            for fid in ids:
+                resolver_family(fams[fid], rsc, st)
+            out[f"pack:{pk.name}"]["resolver"] = {**dict(sorted(rsc.c.items())), "statuses": dict(sorted(st.items()))}
+        if a.resolver:
+            gsc, gnotes = Score(), []
+            for c in sorted((pk / "cases" / "legal").glob("*.json")):
+                case = json.loads(c.read_text(encoding="utf-8"))
+                folder = pk / "docs" / str(case.get("id", ""))
+                if folder.is_dir():
+                    resolver_gate_case(case, folder, gsc, gnotes)
+            out[f"pack:{pk.name}"]["resolver_gate_cases"] = {**dict(sorted(gsc.c.items())), **({"notes": gnotes} if a.show else {})}
         if fams and a.oracle and gold_mod is not None:
             for mode in ("naive", "scoped"):
                 osc = Score()

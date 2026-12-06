@@ -16,7 +16,7 @@ How the replacement is made atomic:
   to re-index, never as stale facts. (A port-level ``replace`` would close that window; it needs a runtime-contracts release.)
 
 Rebuilding the scope from the full document set keeps the links between documents of one registration exact (a family can span
-files). Links across registrations belong to the reader-scope linker (phase P2c), not here.
+files). Links across registrations belong to the reader-scope linker (:mod:`.scope`), not here.
 """
 from __future__ import annotations
 
@@ -60,6 +60,7 @@ class ContractIndexer:
         self._previous: Optional[Tuple[list, list, list]] = None
         self._digests: Tuple[Tuple[str, str], ...] = ()
         self._recorded_at = ""
+        self._written: Optional[Tuple[ContractGraph, str]] = None    # the graph this indexer last committed, and its snapshot id
 
     def build(self, documents: Iterable[Document]) -> ContractGraph:
         self.last = build(self.registration_id, list(documents), proposer=self.proposer, cache=self.cache)
@@ -84,6 +85,7 @@ class ContractIndexer:
             res = self._staged_replace(provider, scope, g, recorded_at, nodes, edges, coverage)
         self._previous = (nodes, edges, coverage)
         self._digests, self._recorded_at = digests, recorded_at
+        self._written = (g, res.snapshot_id)
         partial = tuple(sorted(p for p, f in g.linked.facts.items() if f.partial_reasons))
         return IndexReport(res.snapshot_id, len(nodes), len(edges), tuple(self.cache.extracted), len(g.refuted()),
                            len(g.linked.unresolved) + sum(len(f.unresolved) for f in g.linked.facts.values()), partial,
@@ -137,8 +139,27 @@ class ContractIndexer:
         """The registration is revoked: drop its graph scope and forget every cached extraction."""
         self.cache = FactsCache()
         self.last = None
-        self._previous, self._digests, self._recorded_at = None, (), ""
+        self._previous, self._digests, self._recorded_at, self._written = None, (), "", None
         return provider.drop(scope)
+
+    def registration(self, provider: GraphProvider, scope: GraphScope):
+        """This registration for the reader-scope linker (:func:`.scope.link_scope`): the facts this indexer last committed, when
+        the provider's scope still holds exactly that commit. Otherwise (never indexed by this process, a failed or interrupted
+        re-index, an emptied scope, a write by another process, a dropped scope) it is reported unavailable, which makes every
+        fact of a reader scope containing it ``incomplete``."""
+        from runtime_contracts.canonical import content_hash
+
+        from .scope import RegistrationFacts
+        if scope.registration_id != self.registration_id:
+            raise ValueError("the scope belongs to another registration")
+        try:
+            current = provider.snapshot_id(scope)
+        except Exception:                                      # noqa: BLE001 - no scope (dropped, never written): unavailable
+            current = None
+        if self._written is None or current != self._written[1]:
+            return RegistrationFacts.unavailable(scope.ref, current or content_hash({"no_scope": scope.ref.canonical_form()}),
+                                                 "the folder's index does not match its last complete indexing")
+        return RegistrationFacts.from_graph(self._written[0], scope.ref, current)
 
 
 def _now() -> str:
