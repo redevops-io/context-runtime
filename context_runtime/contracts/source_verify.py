@@ -34,7 +34,7 @@ from . import text as T
 from .extract import _PREC_ORDER, _PREC_RANKED, extract_document, typed
 from .model import Document
 
-__all__ = ["verify_response_against_sources", "fact_problems", "source_verifier"]
+__all__ = ["verify_response_against_sources", "fact_problems", "separation_problems", "source_verifier"]
 
 
 def _plain(s: str) -> str:
@@ -250,6 +250,25 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     out["context"]["line_annotations"] = [a for a in ctx.get("line_annotations", []) if a.get("slot") not in dropped]
     out["decisions"] = [d for d in response["decisions"] if not (isinstance(d, dict) and d.get("fact_ref") in dropped)]
     return out
+
+
+def separation_problems(record: Mapping[str, Any], documents: Mapping[str, str]) -> List[str]:
+    """Every way a clearing record (:meth:`.terms.Separation.to_dict`: "sentence S cannot change slot X") departs from the
+    stored ``documents`` (path -> text, the registration's documents) when everything is derived again from them: the
+    extraction, the linking, the family's terms, the slot's names and the predicate (:func:`.terms.recheck`). Nothing of the
+    record is trusted but the sentence and slot it names; a record the texts do not give is refused."""
+    from .graph import build
+    from .terms import SeparationContext, recheck
+    try:
+        g = build("source-verify", [Document(p, t) for p, t in documents.items()])
+        fam, path = str(record["family"]), str(record["path"])
+    except Exception as exc:                                        # noqa: BLE001 - nothing can be derived: refused
+        return [f"the documents or the record cannot be read: {exc}"[:200]]
+    L = g.linked
+    if L.family_of(path) != fam or fam not in L.slots or str(record.get("slot")) not in L.slots[fam]:
+        return ["the sentence's document, family or slot is not the one the documents give"]
+    ctx = SeparationContext.of(L, fam, g.documents)
+    return recheck(record, ctx.texts, ctx.terms, ctx.names(str(record["slot"])), ctx.earlier(path))
 
 
 def source_verifier(documents: Mapping[str, str]):

@@ -30,6 +30,7 @@ from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, Document
 from ..activation import contract_item_status, is_active_status
 from .confirm import ConfirmationStore, accepted_reading, same_reading, shown_for
 from .proposals import ProposalOutcome, RelationProposer, SentenceOutcome, admit, candidates_of, classify, slot_options
+from .terms import apply_separations
 from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
 RULE_EXTRACTOR = Extractor(ExtractorKind.RULE, RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION)
@@ -163,7 +164,7 @@ def build(registration_id: str, documents: Iterable[Document], *, proposer: Opti
         slots = {fam: slot_options(L, fam) for fam in cands}
         titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
         readings = list(proposer.read(docs, flat, slots, titles)) if flat else []
-        sentence_outcomes = classify(flat, readings, docs, L)
+        sentence_outcomes = apply_separations(classify(flat, readings, docs, L), readings, docs, L)
         outcomes = [o for so in sentence_outcomes if so.verdict == "mapped" for o in so.verified]
     elif proposer is not None:
         outcomes = admit(proposer.propose(ordered, L), docs, L)
