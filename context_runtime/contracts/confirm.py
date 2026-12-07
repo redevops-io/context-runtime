@@ -1,39 +1,65 @@
-"""A person's confirmation of a model-proposed change (decision D-A7: "allow, after a person confirms").
+"""A person's confirmation of a model-proposed reading (decision D-A7: "allow, after a person confirms").
 
-A model proposal never sets a value in force by itself. A ``verified_model`` proposal (every deterministic check passed and the
-sentence's own words name its slot, :mod:`.proposals`) may control a fact only after a named person accepts it, and only while
-everything that person was shown still holds:
+A model proposal never sets a figure in force by itself. Context Runtime decides what a confirmation activates; the agentic-os
+identity and approvals layer decides who may confirm, issues the approval record and signs it. The lifecycle:
 
-* :func:`pending` lists the confirmable candidates of a linked reader scope, each as a :class:`Shown` record: exactly what a
-  person is shown (the sentence span and its verbatim text, the document's content hash, the slot, the operation and value,
-  the model id and revision, the prompt version, the verifier version, and the content hash of every document of the
-  contract family);
-* :func:`decide` records an ``accept`` or a ``reject`` by a named person, with the time and that record, in a
-  :class:`ConfirmationStore` (append-only; a later decision on the same candidate replaces an earlier one);
-* the linker (:func:`.scope.link_scope` with ``confirmations=``) applies an acceptance only when the candidate's
-  :attr:`Shown.binding` is unchanged. The binding is a digest of everything shown, so a change of any family document, of the
-  verifier version, of the model revision or of the prompt voids the confirmation by itself: the slot is withheld again with its
-  candidate, until someone confirms the new candidate.
-
-A model's "no change" reading of a sentence (``none``) is confirmable too (:func:`shown_for_negative`): until a person accepts
-it, the sentence keeps every slot it could change incomplete; once accepted, it is cleared. An accepted change candidate becomes
-an event of its slot whose evidence keeps the ``model`` extractor and carries the runtime-contracts
-verification state ``verified_human`` (v0.3.19 lets a person-verified item of any extractor control a fact). A rejection keeps
-the slot withheld (the sentence may still change it in a way nobody has confirmed) and says so. Only ``set`` and ``delete``
-proposals can be accepted; a relative change stays withheld.
+* **Cards.** :meth:`ConfirmationService.pending` lists the confirmable readings of the current reader-scope snapshot, each a
+  :class:`Shown` record: exactly what a person is shown (the sentence span and text, the document's content hash, the slot,
+  the operation and value, the model extractor with its revision and artifact, the verifier version, and the content hash of
+  every document of the contract family). Two kinds are confirmable: a ``verified_model`` set or delete (its slot named by the
+  sentence's own words), and a model's "no change" reading of a sentence (``op == "no_change"``), which otherwise keeps every
+  slot the sentence could change withheld.
+* **Binding.** :attr:`Shown.binding` follows the runtime-contracts recipe (``runtime_contracts.graph.analysis.binding_of``):
+  the slot, the value, the span, the document's content hash, the extractor, the verifier version and every family document
+  hash. Anything that changes gives another binding.
+* **Submission.** :meth:`ConfirmationService.submit` takes the binding of a card, the decision, the person and the approval
+  record reference. It refuses (:class:`NotAuthorised`) unless the approvals layer's ``authorise`` callback accepts the person
+  and the record; it refuses (:class:`StaleConfirmation`) a binding that is not a card of the *current* snapshot (a document,
+  the verifier or the model changed since the card was shown); and it refuses (:class:`DecisionConflict`) a second decision on
+  a binding: the first committed decision wins, also across processes sharing a :class:`JsonlConfirmationStore`.
+* **Effect.** The linker applies an acceptance only while its binding is current; an accepted change becomes an event of its slot
+  whose evidence keeps the ``model`` extractor, is ``verified_human`` and carries the runtime-contracts ``HumanConfirmation``.
+  Effective dates, conditions, conflicts, precedence, coverage and the reader scope still apply. A rejection never makes the
+  earlier figure current: the slot stays withheld unless a complete analysis resolves it independently. Only ``set``, ``delete``
+  and ``no_change`` can be accepted.
+* **Invalidation.** Nothing caches a confirmation's effect apart from the binding: a changed document gives new bindings, so the
+  reader-scope snapshot, the graph's activation and every resolved context built after the change stop applying it.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
+from runtime_contracts.graph import EvidenceSpan
+from runtime_contracts.graph import x_contracts as X
+from runtime_contracts.graph.analysis import HumanConfirmation
+from runtime_contracts.graph.analysis import binding_of as rc_binding_of
+
+from . import text as T
+
+try:                                                      # POSIX
+    import fcntl
+
+    def _lock(fh) -> None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+    def _unlock(fh) -> None:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+except ImportError:                                       # Windows
+    import msvcrt
+
+    def _lock(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+
+    def _unlock(fh) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 from .verify import VERIFIED_MODEL, VERIFIER_VERSION
-
 
 DECISIONS = ("accept", "reject")
 CONFIRMABLE_OPS = ("set", "delete")
@@ -42,9 +68,25 @@ NO_CHANGE = "no_change"
 MAX_PERSON_CHARS = 200
 
 
+class ConfirmationError(ValueError):
+    """A confirmation cannot be recorded."""
+
+
+class StaleConfirmation(ConfirmationError):
+    """The card is not current: a document of the family, the verifier or the model changed since it was shown."""
+
+
+class DecisionConflict(ConfirmationError):
+    """A decision on this binding is already recorded; the first committed decision stands."""
+
+
+class NotAuthorised(ConfirmationError):
+    """The approvals layer did not authorise this person and approval record."""
+
+
 @dataclass(frozen=True)
 class Shown:
-    """What a person is shown for one model-proposed change, and the binding that ties a decision to it."""
+    """What a person is shown for one model reading, and the binding that ties a decision to it."""
 
     registration_id: str
     path: str
@@ -52,32 +94,39 @@ class Shown:
     start: int
     end: int
     quote: str                                   # the sentence, verbatim
+    slot_ref: str                                # "" for a no-change reading
     slot_key: str
     slot_label: str
-    op: str
-    value: str                                   # the value as written ("" for a delete)
-    value_key: str                               # the typed value's canonical key (JSON)
-    model_id: str                                # the model extractor id (names the model root)
-    model_version: str                           # the model extractor version (prompt version + model revision)
+    op: str                                      # set | delete | no_change
+    value: str                                   # the value as written ("" for a delete or no change)
+    value_key: str                               # the typed value's canonical key (JSON), "" for none
+    extractor: Tuple[str, str, str]              # the model extractor (kind, id, version: prompt, revision, artifact)
     verifier_version: str
     family_documents: Tuple[Tuple[str, str, str], ...]   # (registration, path, content hash) of every family document
-    target_evidence: str = ""                    # label | clause_reference
+    content_hash: str                            # the evidence document's content hash (rcv1)
+    target_evidence: str = ""                    # label | clause_reference | model_negative
     binding: str = ""
+
+    @property
+    def locator(self) -> str:
+        return f"{self.path}#c{self.start}-{self.end}"
 
     @staticmethod
     def bind(**fields) -> "Shown":
         s = Shown(**{**fields, "binding": ""})
         return Shown(**{**fields, "binding": binding_of(s)})
 
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
 
 def binding_of(s: Shown) -> str:
-    """A digest of what identifies the candidate and everything it depends on (the slot label is shown, not bound: it is
-    derived from the family documents, which are bound)."""
-    d = asdict(s)
-    d.pop("binding", None)
-    d.pop("slot_label", None)
-    d["family_documents"] = sorted(list(x) for x in d["family_documents"])
-    return hashlib.sha256(json.dumps(d, sort_keys=True).encode("utf-8")).hexdigest()
+    """The runtime-contracts binding of a card (its normative recipe)."""
+    span = EvidenceSpan.of_quote(s.locator, s.quote)
+    return rc_binding_of(slot_ref=s.slot_ref, value_key=json.loads(s.value_key) if s.value_key else None, locator=s.locator,
+                         quote_hash=span.quote_hash, content_hash=s.content_hash,
+                         extractor={"kind": s.extractor[0], "id": s.extractor[1], "version": s.extractor[2]},
+                         verifier_version=s.verifier_version, documents=[d[2] for d in s.family_documents])
 
 
 @dataclass(frozen=True)
@@ -87,21 +136,35 @@ class Confirmation:
     person: str
     at: str                                      # ISO 8601 UTC
     shown: Shown
+    approval_ref: str = ""
     note: str = ""
 
+    def record(self) -> HumanConfirmation:
+        """The runtime-contracts record carried by the evidence it activates."""
+        return HumanConfirmation(self.person, self.at, self.binding, self.shown.verifier_version,
+                                 tuple(sorted({d[2] for d in self.shown.family_documents})), self.approval_ref)
+
     def to_dict(self) -> dict:
-        return {"binding": self.binding, "decision": self.decision, "person": self.person, "at": self.at,
-                "note": self.note, "shown": asdict(self.shown)}
+        d = {"binding": self.binding, "decision": self.decision, "person": self.person, "at": self.at,
+             "approval_ref": self.approval_ref, "note": self.note, "shown": asdict(self.shown)}
+        d["record_digest"] = _digest(d)
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> "Confirmation":
+        d = dict(d)
+        if d.pop("record_digest", None) != _digest(d):
+            raise ConfirmationError("the decision record was altered after it was written")
         sh = dict(d["shown"])
         sh["family_documents"] = tuple(tuple(x) for x in sh["family_documents"])
-        return Confirmation(d["binding"], d["decision"], d["person"], d["at"], Shown(**sh), d.get("note", ""))
+        sh["extractor"] = tuple(sh["extractor"])
+        return Confirmation(d["binding"], d["decision"], d["person"], d["at"], Shown(**sh), d.get("approval_ref", ""),
+                            d.get("note", ""))
 
 
 class ConfirmationStore:
-    """Decisions in memory; :class:`JsonlConfirmationStore` also appends each to a file. The latest decision per binding wins."""
+    """Decisions in memory; one decision per binding, the first committed wins (:class:`DecisionConflict` for the next).
+    :class:`JsonlConfirmationStore` also appends each to a file shared by processes."""
 
     def __init__(self) -> None:
         self._latest: Dict[str, Confirmation] = {}
@@ -110,12 +173,14 @@ class ConfirmationStore:
 
     def record(self, c: Confirmation) -> None:
         with self._lock:
-            self._write(c)
-            self._latest[c.binding] = c
-            self._count += 1
+            self._commit(c)
 
-    def _write(self, c: Confirmation) -> None:
-        pass
+    def _commit(self, c: Confirmation) -> None:
+        if c.binding in self._latest:
+            raise DecisionConflict(f"a decision on this reading is already recorded ({self._latest[c.binding].decision} by "
+                                   f"{self._latest[c.binding].person})")
+        self._latest[c.binding] = c
+        self._count += 1
 
     def latest(self, binding: str) -> Optional[Confirmation]:
         return self._latest.get(binding)
@@ -130,80 +195,89 @@ class ConfirmationStore:
 
 
 class JsonlConfirmationStore(ConfirmationStore):
-    """Append-only JSON lines at ``path``: every decision is kept, and the latest per binding applies."""
+    """Append-only JSON lines at ``path``, shared by processes: a decision is committed under an exclusive file lock after the
+    file is read again, so two processes deciding on one binding get one success and one :class:`DecisionConflict`."""
 
     def __init__(self, path: str) -> None:
         super().__init__()
         self.path = path
-        if os.path.isfile(path):
-            with open(path, encoding="utf-8") as fh:
-                for line in fh:
-                    if line.strip():
-                        c = Confirmation.from_dict(json.loads(line))
-                        if c.binding == binding_of(c.shown):          # a record altered after it was written is ignored
-                            self._latest[c.binding] = c
-                            self._count += 1
+        self._load()
 
-    def _write(self, c: Confirmation) -> None:
-        with open(self.path, "a", encoding="utf-8") as fh:
-            fh.write(json.dumps(c.to_dict(), sort_keys=True) + "\n")
-            fh.flush()
-            os.fsync(fh.fileno())
+    def _load(self) -> None:
+        self._latest, self._count = {}, 0
+        if not os.path.isfile(self.path):
+            return
+        with open(self.path, encoding="utf-8") as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    c = Confirmation.from_dict(json.loads(line))
+                except (ConfirmationError, ValueError, KeyError, TypeError):
+                    continue                                     # an altered or malformed record is ignored
+                if c.binding == binding_of(c.shown) and c.binding not in self._latest:
+                    self._latest[c.binding] = c
+                    self._count += 1
+
+    def record(self, c: Confirmation) -> None:
+        with self._lock, open(self.path, "a+", encoding="utf-8") as fh:
+            _lock(fh)
+            try:
+                self._load()                                     # another process may have committed since
+                self._commit(c)
+                fh.seek(0, os.SEEK_END)
+                fh.write(json.dumps(c.to_dict(), sort_keys=True) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            finally:
+                _unlock(fh)
+
+    @property
+    def version(self) -> int:
+        try:
+            with open(self.path, encoding="utf-8") as fh:
+                n = sum(1 for line in fh if line.strip())
+        except OSError:
+            n = 0
+        if n != self._count:
+            with self._lock:
+                self._load()
+        return self._count
 
 
-def shown_for(o, L, locate: Callable[[str], Tuple[str, str, str]], slot_label: str = "") -> Optional[Shown]:
-    """The record a person is shown for an admitted model proposal ``o`` (a :class:`.proposals.ProposalOutcome`), or None
-    when it cannot be confirmed (not ``verified_model``, or a relative change). ``locate(path)`` gives (registration, path,
-    content hash) of a linked document."""
-    ch = o.change
-    if ch is None or o.state != VERIFIED_MODEL or ch.change.op not in CONFIRMABLE_OPS:
-        return None
-    reg, path, sha = locate(o.proposal.path)
-    span, v = ch.change.span, ch.change.value
-    return Shown.bind(registration_id=reg, path=path, sha256=sha, start=span.start, end=span.end, quote=span.quote,
-                      slot_key=ch.target_key, slot_label=slot_label or ch.change.target.label or ch.target_key, op=ch.change.op,
-                      value=v.raw if v is not None else "",
-                      value_key=json.dumps(v.value_key(), sort_keys=True) if v is not None else "",
-                      model_id=o.proposal.proposer.id, model_version=o.proposal.proposer.version,
-                      verifier_version=VERIFIER_VERSION,
-                      family_documents=tuple(sorted(locate(q) for q in L.members(ch.family))),
-                      target_evidence=o.target_evidence)
+def _digest(d: dict) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps({k: v for k, v in d.items() if k != "record_digest"}, sort_keys=True,
+                                     default=list).encode("utf-8")).hexdigest()
 
 
-def shown_for_negative(c, L, locate: Callable[[str], Tuple[str, str, str]], extractor) -> Shown:
-    """The record a person is shown for a model's "no change" reading of candidate sentence ``c``: accepting it clears the
-    sentence (a person, not the model, decides that it changes none of the family's terms)."""
-    reg, path, sha = locate(c.path)
-    return Shown.bind(registration_id=reg, path=path, sha256=sha, start=c.start, end=c.end, quote=c.quote, slot_key="",
-                      slot_label="(none of the contract's terms)", op=NO_CHANGE, value="", value_key="",
-                      model_id=extractor.id, model_version=extractor.version, verifier_version=VERIFIER_VERSION,
-                      family_documents=tuple(sorted(locate(q) for q in L.members(c.family))), target_evidence="model_negative")
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def decide(store: ConfirmationStore, shown: Shown, person: str, decision: str, *, at: Optional[str] = None,
-           note: str = "") -> Confirmation:
-    """Record a named person's decision on exactly what they were shown."""
+           approval_ref: str = "", note: str = "") -> Confirmation:
+    """Record a decision on a card. Prefer :meth:`ConfirmationService.submit`, which also refuses stale cards and asks the
+    approvals layer; this records what it is given after checking the card itself."""
     person = (person or "").strip()
     if not person or len(person) > MAX_PERSON_CHARS:
-        raise ValueError("a decision needs the name of the person who takes it")
+        raise ConfirmationError("a decision needs the name of the person who takes it")
     if decision not in DECISIONS:
-        raise ValueError(f"decision must be one of {DECISIONS}")
+        raise ConfirmationError(f"decision must be one of {DECISIONS}")
     if shown.binding != binding_of(shown):
-        raise ValueError("the record shown was altered: its binding does not match it")
+        raise ConfirmationError("the record shown was altered: its binding does not match it")
     if decision == "accept" and shown.op not in (*CONFIRMABLE_OPS, NO_CHANGE):
-        raise ValueError(f"only {CONFIRMABLE_OPS} proposals and no-change readings can be accepted; a {shown.op} change "
-                         "stays withheld")
+        raise ConfirmationError(f"only {CONFIRMABLE_OPS} proposals and no-change readings can be accepted")
     if decision == "accept" and not shown.target_evidence:
-        raise ValueError("only a verified_model proposal (its slot named by the sentence's own words) can be accepted")
-    c = Confirmation(shown.binding, decision, person, at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), shown,
+        raise ConfirmationError("only a verified_model proposal or a no-change reading can be accepted")
+    c = Confirmation(shown.binding, decision, person, at or _now(), shown, approval_ref or f"local:{shown.binding[:16]}",
                      note[:500])
     store.record(c)
     return c
 
 
 def accepted(store: Optional[ConfirmationStore], shown: Shown) -> Tuple[Optional[Confirmation], str]:
-    """The applying decision for ``shown`` (an acceptance whose binding is current), and the latest decision's kind
-    (accept | reject | "")."""
+    """The applying decision for ``shown`` (an acceptance whose binding is current), and the decision's kind."""
     if store is None:
         return None, ""
     c = store.latest(shown.binding)
@@ -213,11 +287,79 @@ def accepted(store: Optional[ConfirmationStore], shown: Shown) -> Tuple[Optional
 
 
 def pending(snapshot) -> List[Shown]:
-    """The confirmable candidates of a linked reader scope (``verified_model`` set or delete proposals not yet accepted under
-    their current binding)."""
-    return [s for s, applied in getattr(snapshot, "confirmable", ()) if not applied]
+    """The cards of a linked reader scope that no decision answers yet."""
+    return [s for s, decided in getattr(snapshot, "confirmable", ()) if not decided]
 
 
-__all__ = ["CONFIRMABLE_OPS", "Confirmation", "ConfirmationStore", "DECISIONS", "JsonlConfirmationStore", "Shown", "accepted",
-           "NO_CHANGE", "binding_of", "decide", "pending", "shown_for", "shown_for_negative"]
+def family_slot_ref(L, fam: str, key: str, locate: Callable[[str], Tuple[str, str, str]]) -> str:
+    """The slot ref the resolver gives ``key`` of family ``fam`` (the base instrument's ref, its parties and date)."""
+    reg, path, sha = locate(fam)
+    base = L.facts[fam].instrument
+    return X.slot_ref(X.family_ref(X.instrument_ref(reg, path, sha), [T.norm(p) for p in base.parties], base.executed), key)
 
+
+def shown_for(o, L, locate: Callable[[str], Tuple[str, str, str]], content_hash: Callable[[str], str],
+              slot_label: str = "") -> Optional[Shown]:
+    """The card for an admitted model proposal ``o``, or None when it cannot be confirmed (not ``verified_model``, or a
+    relative change). ``locate(path)`` gives (registration, path, content hash) of a linked document; ``content_hash(path)``
+    its rcv1 content hash."""
+    ch = o.change
+    if ch is None or o.state != VERIFIED_MODEL or ch.change.op not in CONFIRMABLE_OPS:
+        return None
+    reg, path, sha = locate(o.proposal.path)
+    span, v = ch.change.span, ch.change.value
+    ex = o.proposal.proposer
+    return Shown.bind(registration_id=reg, path=path, sha256=sha, start=span.start, end=span.end, quote=span.quote,
+                      slot_ref=family_slot_ref(L, ch.family, ch.target_key, locate), slot_key=ch.target_key,
+                      slot_label=slot_label or ch.change.target.label or ch.target_key, op=ch.change.op,
+                      value=v.raw if v is not None else "",
+                      value_key=json.dumps(v.value_key(), sort_keys=True) if v is not None else "",
+                      extractor=(ex.kind.value, ex.id, ex.version), verifier_version=VERIFIER_VERSION,
+                      family_documents=tuple(sorted(locate(q) for q in L.members(ch.family))),
+                      content_hash=content_hash(o.proposal.path), target_evidence=o.target_evidence)
+
+
+def shown_for_negative(c, L, locate: Callable[[str], Tuple[str, str, str]], content_hash: Callable[[str], str],
+                       extractor) -> Shown:
+    """The card for a model's "no change" reading of candidate sentence ``c``: accepting it clears the sentence (a person,
+    not the model, decides that it changes none of the family's terms)."""
+    reg, path, sha = locate(c.path)
+    return Shown.bind(registration_id=reg, path=path, sha256=sha, start=c.start, end=c.end, quote=c.quote, slot_ref="",
+                      slot_key="", slot_label="(none of the contract's terms)", op=NO_CHANGE, value="", value_key="",
+                      extractor=(extractor.kind.value, extractor.id, extractor.version), verifier_version=VERIFIER_VERSION,
+                      family_documents=tuple(sorted(locate(q) for q in L.members(c.family))),
+                      content_hash=content_hash(c.path), target_evidence="model_negative")
+
+
+Authorise = Callable[[str, Shown, str], bool]
+
+
+class ConfirmationService:
+    """The confirmation API P3a calls. ``resolver`` is the reader scope's :class:`.context.ReaderScopeResolver` (linked with a
+    proposer and this ``store``); ``authorise(person, shown, approval_ref)`` is the approvals layer's check. Without it every
+    submission is refused."""
+
+    def __init__(self, resolver, store: ConfirmationStore, authorise: Optional[Authorise] = None) -> None:
+        self.resolver, self.store, self.authorise = resolver, store, authorise
+
+    def pending(self) -> List[Shown]:
+        return pending(self.resolver.snapshot())
+
+    def submit(self, binding: str, decision: str, *, person: str, approval_ref: str, at: Optional[str] = None,
+               note: str = "") -> Confirmation:
+        """Record a decision on the current card with ``binding``. Errors: :class:`NotAuthorised`,
+        :class:`StaleConfirmation`, :class:`DecisionConflict`, :class:`ConfirmationError` (a malformed decision)."""
+        card = next((s for s, _d in self.resolver.snapshot().confirmable if s.binding == binding), None)
+        if card is None:
+            raise StaleConfirmation("this reading is not current: a document of the contract, the verifier or the model "
+                                    "changed since it was shown; show the current card")
+        if not approval_ref or self.authorise is None or not self.authorise(person, card, approval_ref):
+            raise NotAuthorised("the approvals layer did not authorise this decision")
+        if self.store.latest(binding) is not None:
+            raise DecisionConflict("a decision on this reading is already recorded")
+        return decide(self.store, card, person, decision, at=at, approval_ref=approval_ref, note=note)
+
+
+__all__ = ["CONFIRMABLE_OPS", "Confirmation", "ConfirmationError", "ConfirmationService", "ConfirmationStore", "DECISIONS",
+           "DecisionConflict", "JsonlConfirmationStore", "NO_CHANGE", "NotAuthorised", "Shown", "StaleConfirmation", "accepted",
+           "binding_of", "decide", "family_slot_ref", "pending", "shown_for", "shown_for_negative"]

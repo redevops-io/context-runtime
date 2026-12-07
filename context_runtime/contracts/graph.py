@@ -81,7 +81,8 @@ class ContractGraph:
 
     def confirmed(self, o: ProposalOutcome) -> bool:
         """A person accepted this model proposal under its current binding (D-A7)."""
-        shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256))
+        shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256),
+                          lambda q: content_hash({"text": self.documents[q].text}))
         return shown is not None and accepted(self.confirmations, shown)[0] is not None
 
     # -- views ----------------------------------------------------------------------------------------------------

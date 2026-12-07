@@ -67,7 +67,12 @@ from .resolve import (
 )
 from runtime_contracts.graph.analysis import AnalysisReason, DocumentAnalysis, FactAnalysis
 
+from runtime_contracts.graph.decision import FactDecision, ResolutionInputs, check_decision, decide
+from runtime_contracts.graph.validate_resolved import response
+
 from ..activation import verification_state
+from .link import LINKER_VERSION
+from .verify import VERIFIER_VERSION
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 
 #: The disclosed limit (owner decision 2026-12-06, "disclose now, P5 must close") carried by every in-force fact of a family with
@@ -149,7 +154,35 @@ def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope
     annotations = _annotations(snapshot, facts, texts)
     gaps = tuple(snapshot.unavailable[:20])
     return ResolvedContext(snapshot.snapshot_id, as_of, reader_scope, tuple(rc_passages), tuple(annotations),
-                           tuple(facts.values()), gaps, context_analysis(snapshot, {sid[0] for sid in dict.fromkeys(wanted)}))
+                           tuple(facts.values()), gaps,
+                           context_analysis(snapshot, {sid[0] for sid in dict.fromkeys(wanted)},
+                                            {(p.source_id, p.source_version) for p in rc_passages} |
+                                            {(e.source_id, e.source_version) for f in facts.values() for e in f.evidence}))
+
+
+def decisions_of(snapshot: ScopeSnapshot, ctx: ResolvedContext) -> List[FactDecision]:
+    """One validated effective-state decision per fact of ``ctx`` (runtime-contracts ``FactDecision``): the only thing a
+    consumer may present a figure as current from."""
+    out = []
+    for f in ctx.facts:
+        sid = snapshot.slot_by_ref(f.slot.ref)
+        fam_docs = {sha for _r, _p, sha in snapshot.families[sid[0]].documents} if sid else set()
+        docs = fam_docs | {e.source_version for e in f.evidence} | \
+            ({x.source_version for x in f.analysis.documents} if f.analysis is not None else set())
+        inputs = ResolutionInputs(tuple(sorted(docs)), snapshot.extractor_version, LINKER_VERSION, VERIFIER_VERSION,
+                                  tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
+        d = decide(f, inputs)
+        check_decision(d, f)
+        out.append(d)
+    return out
+
+
+def resolve_response(question_or_slots: SlotSelector, reader_scope: X.ReaderScope, as_of: str, snapshot: ScopeSnapshot,
+                     passages: Iterable[PassageRef] = (), *, known_on: Optional[str] = None) -> Dict[str, Any]:
+    """The answer a consumer receives: ``{"schema": "aos.resolution-response/v1", "contract_version", "context",
+    "decisions"}``. Consumers read it through ``runtime_contracts.graph.validate_resolved.present``."""
+    ctx = resolve_context(question_or_slots, reader_scope, as_of, snapshot, passages, known_on=known_on)
+    return response(ctx, decisions_of(snapshot, ctx))
 
 
 def _annotations(S: ScopeSnapshot, facts: Dict[str, ResolvedFact], texts) -> List[LineAnnotation]:
@@ -183,52 +216,66 @@ def _verification(it: Item) -> VerificationState:
     return verification_state(it.extractor.kind, verified=it.verified, confirmed=it.confirmation is not None)
 
 
-def _analysis(S: ScopeSnapshot, sid: Tuple[str, str], as_of: str) -> FactAnalysis:
-    """How completely the documents behind one slot were analysed as of ``as_of``: the family's notes (every slot), the
-    slot's own notes, and, for a note tied to a model proposal, only once that proposal could apply."""
+def _analysis(S: ScopeSnapshot, sid: Tuple[str, str], as_of: str, evidence: Iterable[EvidenceItem]) -> FactAnalysis:
+    """How completely the documents behind one slot were analysed as of ``as_of`` (runtime-contracts ``FactAnalysis``): every
+    document of the evidence, every family document a reason or a count applies to (the family's notes and this slot's; a note
+    tied to a model proposal counts once that proposal could apply), and every family document a confirmation depended on."""
     sd, F = S.slots[sid], S.families[sid[0]]
-    per: Dict[Tuple[str, str, str], Dict[str, Any]] = {d: {"reasons": set(), "count": 0, "pending": 0} for d in F.documents}
+    evidence = list(evidence)
+    cited = {(e.source_id, e.source_version) for e in evidence}
+    confirmed = {d for e in evidence if e.confirmation is not None for d in e.confirmation.documents}
+    per: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    paths: Dict[Tuple[str, str], str] = {}
+    for reg, path, sha in F.documents:
+        paths[(reg, sha)] = path
+    seen = set()
     for n in [*F.notes, *sd.notes]:
         if n.doubt is not None and not n.doubt.live(as_of):
             continue
-        x = per.setdefault(n.doc, {"reasons": set(), "count": 0, "pending": 0})
+        if n.key:
+            if (n.doc, n.reason, n.key) in seen:
+                continue
+            seen.add((n.doc, n.reason, n.key))
+        k = (n.doc[0], n.doc[2])
+        paths.setdefault(k, n.doc[1])
+        x = per.setdefault(k, {"reasons": set(), "count": 0, "pending": 0})
         x["reasons"].add(n.reason)
         x["count"] += n.count
         x["pending"] += n.pending
-    docs = tuple(DocumentAnalysis(reg, sha, path, tuple(sorted(x["reasons"])), x["count"], x["pending"])
-                 for (reg, path, sha), x in sorted(per.items()))
+    keys = set(per) | cited | {k for k in paths if k[1] in confirmed}
+    docs = []
+    for k in sorted(keys):
+        x = per.get(k, {"reasons": set(), "count": 0, "pending": 0})
+        reasons = set(x["reasons"])
+        if x["count"]:
+            reasons.add("unread_candidates")
+        if x["pending"]:
+            reasons.add("unconfirmed")
+        docs.append(DocumentAnalysis(k[0], k[1], paths.get(k, ""), tuple(sorted(reasons)), x["count"], x["pending"]))
     fact_reasons = []
     if S.unavailable or S.unavailable_registrations:
         fact_reasons.append(AnalysisReason.NOT_PROCESSED)
-    if F.amended and not F.model_used:
-        fact_reasons.append(AnalysisReason.MODEL_NOT_USED)
-    return FactAnalysis(docs, tuple(fact_reasons))
+    return FactAnalysis(tuple(docs), tuple(fact_reasons), VERIFIER_VERSION, S.analysed_at)
 
 
-def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None) -> Tuple[DocumentAnalysis, ...]:
-    """Every document of the given families (default: the reader scope's) as analysed: the reasons and counts over all their
-    slots (undated), and an unindexed registration as not processed. Per question only the touched families are listed, so
-    question-time work stays bounded by what the question touches."""
-    per: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None,
+                     passages: Iterable[Tuple[str, str]] = ()) -> Tuple[DocumentAnalysis, ...]:
+    """The documents of the given families (default: all of the reader scope's) and of the passages, each with its
+    document-wide reasons (those that apply to every fact it could affect: a bound that cut its reading, sentences with change
+    wording no rule reads), and an unindexed registration as not processed."""
+    per: Dict[Tuple[str, str], Dict[str, Any]] = {}
     keys = S.families.keys() if families is None else sorted(set(families))
     for F in (S.families[k] for k in keys if k in S.families):
-        for d in F.documents:
-            per.setdefault(d, {"reasons": set(), "count": 0, "pending": 0})
-        notes = list(F.notes) + [n for key in F.slot_keys for n in S.slots[(F.key, key)].notes]
-        seen = set()
-        for n in notes:
-            if n.key:
-                if (n.doc, n.reason, n.key) in seen:
-                    continue                                 # one sentence or proposal counts once per document
-                seen.add((n.doc, n.reason, n.key))
-            x = per.setdefault(n.doc, {"reasons": set(), "count": 0, "pending": 0})
-            x["reasons"].add(n.reason)
-            x["count"] += n.count
-            x["pending"] += n.pending
-    out = [DocumentAnalysis(reg, sha, path, tuple(sorted(x["reasons"])), x["count"], x["pending"])
-           for (reg, path, sha), x in sorted(per.items())]
+        for reg, path, sha in F.documents:
+            per.setdefault((reg, sha), {"path": path, "reasons": set()})
+        for n in F.notes:
+            per.setdefault((n.doc[0], n.doc[2]), {"path": n.doc[1], "reasons": set()})["reasons"].add(n.reason)
+    for reg, sha in passages:
+        per.setdefault((reg, sha), {"path": "", "reasons": set()})
+    out = [DocumentAnalysis(reg, sha, x["path"], tuple(sorted(x["reasons"]))) for (reg, sha), x in sorted(per.items())]
     for reg in S.unavailable_registrations:
-        out.append(DocumentAnalysis(reg, "unindexed", "", (AnalysisReason.NOT_PROCESSED,)))
+        if (reg, "unindexed") not in per:
+            out.append(DocumentAnalysis(reg, "unindexed", "", (AnalysisReason.NOT_PROCESSED,)))
     return tuple(out)
 
 
@@ -342,7 +389,7 @@ class _SlotResolver:
                 spans = tuple(sorted({S.items[s.event.ref].scope, base_scope}, key=lambda x: x.key()))
                 chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), spans, eff(s.event),
                                        ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence))
+                                       s.precedence, S.items[s.event.ref].confirmation))
             for r in out.rules:
                 add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
             contributors = {c.instrument for c in out.controlling} | {s.event.instrument for s in out.chain}
@@ -360,11 +407,6 @@ class _SlotResolver:
                 it = S.items[ref]
                 if it.confirmed_by:
                     notes.append(f"a model reading of {it.path} confirmed by {it.confirmed_by}")
-            if F.amended and not F.p5:
-                notes.append(UNRECOGNISED_WORDING)
-                gaps.append(UNRECOGNISED_WORDING)
-            if F.p5_unavailable:
-                gaps.append(PROPOSALS_UNAVAILABLE)
             note = "; ".join(notes)[:480]
             for i, (kind, ref) in enumerate(out.basis):
                 basis.append(ResolutionBasis(BasisKind(kind), ref, note if i == 0 else ""))
@@ -389,7 +431,7 @@ class _SlotResolver:
             for s in out.chain:
                 chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), (S.items[s.event.ref].scope,), "",
                                        ConditionState.UNKNOWN if s.condition == "unknown" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence))
+                                       s.precedence, S.items[s.event.ref].confirmation))
             for a in out.alternatives:
                 alternatives.append(Alternative(a.refs, BasisKind(a.basis), a.value, a.applies_from))
             for kind, ref in out.basis:
@@ -402,7 +444,7 @@ class _SlotResolver:
                 basis.append(ResolutionBasis(BasisKind.NO_STATEMENT))
         return ResolvedFact(slot, self.as_of, st, tuple(ev.values()), self._completeness(sid), S.snapshot_id, self.reader,
                             value, tuple(chain), tuple(basis), tuple(alternatives), tuple(sorted(set(uncertainty), key=lambda u: u.value)),
-                            tuple(gaps), _analysis(S, sid, self.as_of))
+                            tuple(gaps), _analysis(S, sid, self.as_of, ev.values()))
 
     def _scheduled(self, out: Outcome, add: Callable[[EvidenceItem], None]) -> None:
         for e in out.scheduled:
@@ -473,6 +515,19 @@ class ReaderScopeResolver:
             if reader.digest == snap.reader_scope.digest and \
                     self._state(reader) == {k: v for k, v in snap.members.items() if k in self._state(reader)}:
                 return ctx
+        raise SnapshotChanged("the documents or the reader's access changed twice while this answer was resolved; ask again")
+
+    def response(self, question_or_slots: SlotSelector, as_of: str, passages: Iterable[PassageRef] = (), *,
+                 known_on: Optional[str] = None) -> Dict[str, Any]:
+        """The answer envelope with one decision per fact, bound to one snapshot (see :func:`resolve_response`)."""
+        passages = list(passages)
+        for _attempt in range(2):
+            snap = self.snapshot()
+            out = resolve_response(question_or_slots, snap.reader_scope, as_of, snap, passages, known_on=known_on)
+            reader = self._reader()
+            if reader.digest == snap.reader_scope.digest and \
+                    self._state(reader) == {k: v for k, v in snap.members.items() if k in self._state(reader)}:
+                return out
         raise SnapshotChanged("the documents or the reader's access changed twice while this answer was resolved; ask again")
 
 

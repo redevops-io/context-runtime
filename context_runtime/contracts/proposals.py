@@ -549,7 +549,7 @@ def classify(candidates: Sequence[Candidate], readings: Sequence[Reading], docs:
 
 def _classify_one(c: Candidate, r: Reading, docs: Dict[str, Document], L: Linked, kinds: Mapping[str, Tuple[str, ...]]
                   ) -> SentenceOutcome:
-    could = _could_change(c, kinds)
+    could = could_change(c, kinds)
     if c.hostile or addresses_a_reader(c.quote):
         return SentenceOutcome(c, "addresses_reader", blocked=could, detail="the document addresses a reader or a model")
     if r.verdict == "no_slot":
@@ -576,7 +576,7 @@ def _classify_one(c: Candidate, r: Reading, docs: Dict[str, Document], L: Linked
     return SentenceOutcome(c, verdict, outcomes, list(outcomes), tuple(sorted(blocked)))
 
 
-def _could_change(c: Candidate, kinds: Mapping[str, Tuple[str, ...]]) -> Tuple[str, ...]:
+def could_change(c: Candidate, kinds: Mapping[str, Tuple[str, ...]]) -> Tuple[str, ...]:
     """Every slot the sentence could change: the slot its subject names, every slot with no typed value, and every slot whose
     stated values share a kind with the sentence's values. A percentage in a sentence with words of direction (increase,
     reduce ...) could be a relative change of any slot."""
@@ -591,4 +591,4 @@ def _could_change(c: Candidate, kinds: Mapping[str, Tuple[str, ...]]) -> Tuple[s
 
 __all__ = ["Candidate", "OutcomeCache", "ProposalOutcome", "ProposedRelation", "Reading", "RelationProposer", "SentenceOutcome",
            "SentenceProposer", "SlotOption", "addresses_a_reader", "admit", "candidates_of", "classify", "kind_group",
-           "slot_kinds", "slot_options", "slots_named", "target_evidence"]
+           "could_change", "slot_kinds", "slot_options", "slots_named", "target_evidence"]

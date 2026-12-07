@@ -46,7 +46,7 @@ def test_r2b1_a_paraphrased_amendment_never_leaves_the_old_value_in_force(body):
         assert "unconfirmed" in {r.value for r in got["monthly fee"].analysis.all_reasons}
     # a duration term cannot be changed by a money sentence: it still answers, with a complete analysis
     pp = got["payment period"]
-    assert state(pp) == ("in_force", "45 days") and pp.analysis.complete and UNRECOGNISED_WORDING not in pp.gaps
+    assert state(pp) == ("in_force", "45 days") and pp.analysis.complete
     assert not DIAGNOSTICS
 
 
@@ -88,41 +88,40 @@ def test_generated_reworded_families_never_show_a_wrong_value():
 
 
 # ------------------------------------------------------------------------------------------------ unavailable
-def test_model_unavailable_keeps_the_rules_reading_and_says_so():
-    docs = {"msa.txt": MSA, "a1.txt": am("The recurring monthly charge is USD 15,000.", "The Monthly Fees are USD 15,000.")}
-    rules, _ = facts(docs, None)
+def test_model_unavailable_withholds_what_unread_sentences_could_change():
+    """Owner decision 2026-12-06: with the model down, every slot an unread sentence could change is withheld (incomplete,
+    model_unavailable), the others answer, and a failed call is never cached."""
     down = proposer_of(Scripted(fail=OSError("connection refused")))
-    got, snap = facts(docs, down)
-    assert {k: state(f) for k, f in got.items()} == {k: state(f) for k, f in rules.items()}
-    assert all(o.verdict == "unavailable" for o in snap.sentence_outcomes)
-    one, _ = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, down)
-    f = one["monthly fee"]
-    assert state(f) == ("in_force", "USD 13,600")                   # the rules' reading, never "complete"
-    assert UNRECOGNISED_WORDING in f.gaps and PROPOSALS_UNAVAILABLE in f.gaps
-    assert not f.analysis.complete and {r.value for r in f.analysis.all_reasons} == {"model_unavailable"}
-    assert all(c.error for c in down.calls) and not down.cache.entries()       # a failed call is never cached
+    got, snap = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, down)
+    f = got["monthly fee"]
+    assert f.status.value == "incomplete" and {"model_unavailable", "unread_candidates"} <= {r.value for r in f.analysis.all_reasons}
+    assert state(got["payment period"]) == ("in_force", "45 days") and got["payment period"].analysis.complete
+    assert all(o.verdict == "model_unavailable" for o in snap.sentence_outcomes)
+    assert all(c.error for c in down.calls) and not down.cache.entries()
 
 
-def test_rules_only_is_partial_analysis_with_the_limit_stated():
+def test_without_a_model_unread_sentences_withhold_what_they_could_change():
     got, _ = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, None)
     f = got["monthly fee"]
-    assert state(f) == ("in_force", "USD 13,600") and not f.analysis.complete
-    assert "model_not_used" in {r.value for r in f.analysis.all_reasons} and UNRECOGNISED_WORDING in f.gaps
+    assert f.status.value == "incomplete" and "model_not_used" in {r.value for r in f.analysis.all_reasons}
+    assert state(got["payment period"]) == ("in_force", "45 days") and got["payment period"].analysis.complete
+    plain, _ = facts({"msa.txt": MSA, "a1.txt": am("The Monthly Fee is amended to read USD 15,000.")}, None)
+    assert state(plain["monthly fee"]) == ("in_force", "USD 15,000") and plain["monthly fee"].analysis.complete
 
 
 def test_a_model_other_than_the_authorised_one_is_never_asked():
     t = Scripted(none_for_all)
     p = LocalModelProposer(t, "other", model_root="Some/Other-Model", artifact_digest="x", expected_root="Qwen/Qwen3.8-27B-FP8")
     got, snap = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, p)
-    assert not t.requests and all(o.verdict == "unavailable" for o in snap.sentence_outcomes)
-    assert PROPOSALS_UNAVAILABLE in got["monthly fee"].gaps
+    assert not t.requests and all(o.verdict == "model_unavailable" for o in snap.sentence_outcomes)
+    assert got["monthly fee"].status.value == "incomplete"
 
 
 def test_no_artifact_digest_means_no_answers():
     t = Scripted(none_for_all)
     p = LocalModelProposer(t, "m", model_root="r")
     _got, snap = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, p)
-    assert not t.requests and all(o.verdict == "unavailable" for o in snap.sentence_outcomes)
+    assert not t.requests and all(o.verdict == "model_unavailable" for o in snap.sentence_outcomes)
 
 
 # ------------------------------------------------------------------------------------------------ malformed output
@@ -428,3 +427,20 @@ def test_a_redirect_or_a_proxy_is_never_followed(monkeypatch):
         assert not p.authorised                                              # /models did not confirm the model: unavailable
     finally:
         srv.shutdown()
+
+
+@pytest.mark.parametrize("start,want", [(0, {"correct": 589, "wrong": 0, "withheld": 4800}),
+                                        (200, {"correct": 535, "wrong": 0, "withheld": 4906})])
+def test_the_reported_generated_rows_reproduce_offline(start, want):
+    """The PR's generated-family rows, recomputed from the recorded local-model answers with no model call."""
+    import pathlib
+    import sys
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "eval"))
+    import contract_p5
+    from contract_relations_eval import generated
+    p = recorded()
+    M = contract_p5.Measures()
+    out = generated(p, 200, start, 0.5, 2, M)
+    got = M.summary(p)["correctness"]
+    assert {k: got[k] for k in want} == want and out["old_value_in_force"] == 0
+    assert not [c for c in p.calls if c.error]

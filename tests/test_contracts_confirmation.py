@@ -39,7 +39,7 @@ def test_before_confirmation_the_slot_is_withheld_with_a_candidate():
     assert f.status.value == "unresolved" and f.analysis.pending_confirmations == 1
     (shown,) = pending(snap)
     assert (shown.op, shown.value, shown.slot_key, shown.target_evidence) == ("set", "USD 15,000", "monthly fee", "label")
-    assert shown.verifier_version and shown.model_id and shown.model_version and len(shown.family_documents) == 2
+    assert shown.verifier_version and shown.extractor[0] == "model" and len(shown.family_documents) == 2
 
 
 def test_an_accepted_candidate_controls_the_fact_with_its_record():
@@ -106,7 +106,7 @@ def test_only_a_named_person_and_a_verified_model_set_or_delete_can_be_accepted(
     with pytest.raises(ValueError):
         decide(store, shown, "Dana", "approve")
     with pytest.raises(ValueError):
-        decide(store, dataclasses.replace(shown, value="USD 99,000"), "Dana", "accept")   # altered after it was shown
+        decide(store, dataclasses.replace(shown, value_key='{"x": 1}'), "Dana", "accept")   # altered after it was shown
     with pytest.raises(ValueError):
         decide(store, dataclasses.replace(shown, op="relative", binding=""), "Dana", "accept")
     _got, snap = facts(_docs("The recurring monthly charge is USD 15,000."), proposer_of(Scripted(fee_for("USD 15,000"))))
@@ -169,3 +169,155 @@ def test_a_model_none_clears_a_sentence_only_once_a_person_confirms_it():
     changed = {"msa.txt": MSA, "a1.txt": am(DECOYS[0], "This instrument is signed in two counterparts.")}
     got, _ = facts(changed, proposer_of(Scripted(none_for_all)), confirmations=store)
     assert got["monthly fee"].status.value == "incomplete"               # a changed document voids the confirmation
+
+
+# ------------------------------------------------------------------------------------------------ the service (P3a calls it)
+import random  # noqa: E402
+import threading  # noqa: E402
+
+from contracts_resolver_util import registration, scope_of  # noqa: E402
+from runtime_contracts.graph import x_contracts as X  # noqa: E402
+
+from context_runtime.contracts.confirm import (ConfirmationService, DecisionConflict, NotAuthorised,  # noqa: E402
+                                               StaleConfirmation)
+from context_runtime.contracts.context import ReaderScopeResolver  # noqa: E402
+
+
+def _service(docs_ref, store, authorise=lambda person, shown, ref: person != "Mallory"):
+    p = proposer_of(Scripted(fee_for("USD 15,000")))
+    reader = X.ReaderScope((scope_of("reg-1"),))
+
+    def regs():
+        return [registration("reg-1", docs_ref[0])]
+    rs = ReaderScopeResolver(reader, regs, lambda: {r.scope.key(): r.snapshot_id for r in regs()}, proposer=p,
+                             confirmations=store)
+    return ConfirmationService(rs, store, authorise), rs
+
+
+def test_service_refuses_unauthorised_and_stale_submissions():
+    docs = [_docs()]
+    svc, rs = _service(docs, ConfirmationStore())
+    (card,) = svc.pending()
+    with pytest.raises(NotAuthorised):
+        svc.submit(card.binding, "accept", person="Mallory", approval_ref="approvals:1")
+    with pytest.raises(NotAuthorised):
+        svc.submit(card.binding, "accept", person="Dana", approval_ref="")
+    with pytest.raises(NotAuthorised):
+        ConfirmationService(rs, ConfirmationStore()).submit(card.binding, "accept", person="Dana", approval_ref="a")
+    docs[0] = _docs(base=MSA.replace("USD 250,000", "USD 260,000"))       # a family document changes after the card
+    with pytest.raises(StaleConfirmation):
+        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    (fresh,) = svc.pending()
+    assert fresh.binding != card.binding
+    svc.submit(fresh.binding, "accept", person="Dana", approval_ref="approvals:1")
+    assert state(rs.context("Monthly Fee", "2022-07-01").facts[0]) == ("in_force", "USD 15,000")
+
+
+@pytest.mark.parametrize("seed", range(20))
+def test_concurrent_decisions_on_one_reading_resolve_to_the_first_commit(seed, tmp_path):
+    """A confirm and a reject race on one binding (threads, and two store instances sharing one file): exactly one commits,
+    the other gets DecisionConflict, and every reader sees the committed one."""
+    rng = random.Random(seed)
+    path = str(tmp_path / "c.jsonl")
+    a, b = JsonlConfirmationStore(path), JsonlConfirmationStore(path)
+    docs = [_docs()]
+    svc_a, _ = _service(docs, a)
+    svc_b, _ = _service(docs, b)
+    (card,) = svc_a.pending()
+    outcomes = {}
+    order = [("accept", svc_a), ("reject", svc_b)]
+    rng.shuffle(order)
+    barrier = threading.Barrier(2)
+
+    def go(decision, svc):
+        barrier.wait()
+        try:
+            svc.submit(card.binding, decision, person=f"P-{decision}", approval_ref="approvals:1")
+            outcomes[decision] = "ok"
+        except DecisionConflict:
+            outcomes[decision] = "conflict"
+    threads = [threading.Thread(target=go, args=x) for x in order]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert sorted(outcomes.values()) == ["conflict", "ok"]
+    winner = next(k for k, v in outcomes.items() if v == "ok")
+    for st in (a, b, JsonlConfirmationStore(path)):
+        assert st.version >= 1 and st.latest(card.binding).decision == winner
+
+
+def test_a_rejection_never_makes_the_earlier_figure_current():
+    docs = [_docs()]
+    svc, rs = _service(docs, ConfirmationStore())
+    (card,) = svc.pending()
+    svc.submit(card.binding, "reject", person="Dana", approval_ref="approvals:1")
+    f = rs.context("Monthly Fee", "2022-07-01").facts[0]
+    assert f.status.value == "unresolved" and state(f) != ("in_force", "USD 13,600")
+    with pytest.raises(DecisionConflict):
+        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+
+
+def test_confirmation_does_not_override_incomplete_analysis():
+    """Another sentence of the same amendment that could change the slot keeps it withheld after the acceptance."""
+    docs = [{"msa.txt": MSA, "a1.txt": am(LABELLED, "A charge of USD 900 applies from the next invoice.")}]
+    svc, rs = _service(docs, ConfirmationStore())
+    card = next(c for c in svc.pending() if c.op == "set")
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    f = rs.context("Monthly Fee", "2022-07-01").facts[0]
+    assert f.status.value == "incomplete" and not f.analysis.complete
+
+
+def test_invalidation_reaches_every_consumer_path():
+    """After a document change no path returns the confirmed figure: the reader-scope resolver, a fresh link, the graph."""
+    store = ConfirmationStore()
+    docs = [_docs()]
+    svc, rs = _service(docs, store)
+    (card,) = svc.pending()
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    assert state(rs.context("Monthly Fee", "2022-07-01").facts[0]) == ("in_force", "USD 15,000")
+    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
+    assert rs.context("Monthly Fee", "2022-07-01").facts[0].status.value == "unresolved"      # resolver cache
+    got, _ = facts(docs[0], proposer_of(Scripted(fee_for("USD 15,000"))), confirmations=store)
+    assert got["monthly fee"].status.value == "unresolved"                                     # a fresh link
+    g = build("reg-1", [Document(k, v) for k, v in docs[0].items()], proposer=proposer_of(Scripted(fee_for("USD 15,000"))),
+              confirmations=store)
+    nodes, edges, _ = g.items(SCOPE, recorded_at="2026-12-06T00:00:00Z")
+    assert not [e for e in edges if e.provenance.extractor.kind is ExtractorKind.MODEL and e.status is ItemStatus.ACTIVE]
+
+
+def test_the_resolved_context_passes_the_shared_validator_with_the_confirmation():
+    from runtime_contracts.graph.validate_resolved import validate_context
+
+    from context_runtime.contracts.verify import VERIFIER_VERSION
+    docs = [_docs()]
+    svc, rs = _service(docs, ConfirmationStore())
+    (card,) = svc.pending()
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    ctx = rs.context("Monthly Fee", "2022-07-01")
+    assert validate_context(ctx.to_dict(), verifier_version=VERIFIER_VERSION) == ctx
+    f = ctx.facts[0]
+    rec = next(e.confirmation for e in f.evidence if e.confirmation is not None)
+    assert rec.approval_ref == "approvals:1" and rec.binding == card.binding
+
+
+def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
+    from runtime_contracts.graph.validate_resolved import present
+    docs = [_docs()]
+    svc, rs = _service(docs, ConfirmationStore())
+    w = rs.response("Monthly Fee Late Fee Payment Period", "2022-07-01")
+    p = present(w)
+    assert p.withheld_all is None and len(w["decisions"]) == len(w["context"]["facts"]) == 3
+    by_key = {ref.split("#slot:")[1]: v for ref, v in p.facts.items()}
+    assert not by_key["monthly fee"].presentable                       # a proposal waits for a person
+    assert by_key["payment period"].presentable and by_key["payment period"].value.raw == "45 days"
+    (card,) = svc.pending()
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    p2 = present(rs.response("Monthly Fee", "2022-07-01"))
+    (v,) = p2.facts.values()
+    assert v.presentable and v.value.raw == "USD 15,000"
+    assert card.binding in v.decision.inputs.confirmations
+    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
+    p3 = present(rs.response("Monthly Fee", "2022-07-01"))
+    (v3,) = p3.facts.values()
+    assert not v3.presentable and v3.decision.resolution_version != v.decision.resolution_version

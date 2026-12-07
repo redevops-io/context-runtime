@@ -7,8 +7,9 @@ precedence clauses and register listings), each grounded in a verbatim evidence 
 * :func:`extract_document` (``extract``): one document, rules only, pure and cacheable by content digest.
 * :func:`link` (``link``): families and targets inside one document set; unique explicit evidence only, else unresolved.
 * :func:`verify_linked` (``verify``): re-grounding, strict value parsing, membership and unique-target checks.
-* :mod:`.proposals`: model-proposed relations (phase P5) and their deterministic verification; only the verifier activates one,
-  and none ever sets a value in force. :mod:`.relations`: the local-model proposer.
+* :mod:`.proposals`: model-proposed relations (phase P5) and their deterministic verification; :mod:`.relations`: the
+  local-model proposer (one approved endpoint); :mod:`.confirm`: a named person's confirmation (decision D-A7), the only way a
+  model proposal ever becomes active (``context_runtime.activation`` decides).
 * :func:`build` / :class:`ContractGraph` (``graph``): the pipeline and the graph items; :class:`ContractIndexer` (``index``):
   writing one registration's scope in one transaction, re-reading changed documents only.
 

@@ -70,9 +70,41 @@ Nothing that may change a slot is ignored.
 * A change whose new value is of another kind than every original statement of its slot (a duration for a money slot) cannot
   be a change of that slot: the slot is `unresolved`.
 * A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`), with the proposed value as a
-  labelled candidate; it never sets a value. With model-assisted reading (P5,
+  labelled candidate. It sets a value only after a named person accepted it (below). With model-assisted reading (P5,
   [contract-facts-extraction.md](contract-facts-extraction.md#model-assisted-reading-p5)) a value sentence no rule read makes
   only the slots it could change `incomplete`, instead of the whole family.
+
+## Person confirmation (decision D-A7, "allow, after a person confirms")
+
+A model proposal never sets a figure in force by itself. `confirm.pending(snapshot)` lists what a person may confirm, each as a
+`confirm.Shown` record of exactly what the person is shown: the sentence span and its text, the document's content hash, the
+slot, the operation and value, the model id, revision, artifact and prompt version, the verifier version, and the content hash
+of every document of the family. `confirm.decide(store, shown, person, "accept" | "reject")` records the named person's
+decision with the time (append-only, `JsonlConfirmationStore`). Two things can be confirmed: a `verified_model` set or delete
+(its slot named by the sentence's own words), and a model's "no change" reading of a sentence (which then stops withholding
+the slots it could change).
+
+`link_scope(..., confirmations=store)` applies an acceptance only while its binding (a digest of everything shown) is current:
+a change of any family document, of the verifier version, of the model, its revision or artifact, or of the prompt voids it, and
+the slot is withheld again with its candidate. An accepted change is an event of its slot like any other: its evidence keeps
+the `model` extractor, is `verified_human`, and carries the runtime-contracts `HumanConfirmation` record; effective dates,
+conditions, conflicts, precedence and the reader scope apply to it unchanged. A rejection keeps the slot withheld and says so.
+`ReaderScopeResolver` relinks when the store records a decision.
+
+Activation is decided in one place, `context_runtime.activation`: graph writing, traversal (the DuckDB provider), dependency
+closure, effective-state resolution and rendering all call it, and `tests/test_activation_guard.py` fails if a graph module
+reads or writes activation another way. An unconfirmed model item is inactive everywhere.
+
+## Analysis completeness
+
+Every fact carries `analysis` (runtime-contracts `FactAnalysis`): one `DocumentAnalysis` per document of its family, scoped to
+this slot, with the reasons it was analysed in part and the number of sentences that could change the slot and are unresolved
+or wait for a person. The context carries the same per document for the families it touches. Reasons: `truncated` (a length,
+count or work bound, or value sentences never offered to the model), `timeout`, `not_processed` (an unavailable registration),
+`unread_candidates`, `model_negative` (only the model's "none" says a sentence leaves the slot alone), `unconfirmed` (a model
+proposal or "none" waiting for a person, counted once it could apply), `model_unavailable` and `model_not_used`. A value is
+shown only on a complete analysis, or one partial for `model_unavailable` / `model_not_used` with the disclosed limit in its
+gaps; the runtime-contracts constructor enforces it.
 
 ## Coverage
 
@@ -157,9 +189,11 @@ read with model assistance therefore carries the disclosed limit, in its `gaps` 
 change wording) may not be recognised" (`context.UNRECOGNISED_WORDING`). A consumer must show it with the value.
 
 With model-assisted reading every such sentence is offered to the local model, and the family's facts no longer carry the limit:
-a paraphrased change makes its slot `unresolved` with the new value as a candidate; a sentence the model cannot read safely makes
-the slots it could change `incomplete`. When the model is unavailable for a document, that document is read by the rules only
-and the facts carry the limit and `context.PROPOSALS_UNAVAILABLE`.
+a paraphrased change makes its slot `unresolved` with the new value as a candidate, and every other sentence that could change a
+slot keeps it `incomplete` until a person confirms the model's reading. The old value is never shown in force, whatever the model
+answers; the cost is withheld answers, measured as the abstention rate and the human-confirmation burden. When the model is
+unavailable for a document, that document is read by the rules only and the facts carry the limit and
+`context.PROPOSALS_UNAVAILABLE`.
 
 The resolver can only resolve what the extractor verified. Changes the extractor does not read stay invisible unless their
 sentence has change wording (then the instrument is partial and its family `incomplete`); see the extractor's known limits.

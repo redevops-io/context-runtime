@@ -59,6 +59,8 @@ def essence(f) -> tuple:
     d = f.to_dict()
     d.pop("snapshot_id")
     d.pop("reader_scope")
+    if "analysis" in d:
+        d["analysis"].pop("analysed_at", None)                  # the time of the analysis, not what it says
     return json.dumps(d, sort_keys=True)
 
 

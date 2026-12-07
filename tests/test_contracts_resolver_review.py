@@ -164,10 +164,12 @@ RESTATED = ("AMENDED AND RESTATED MASTER SERVICES AGREEMENT between Alder System
 
 
 @pytest.mark.parametrize("fee", ["Customer shall pay Supplier a Monthly Fee of USD 15,000 each month.", "Monthly Fee | USD 15,000 | per month"])
-def test_B4_a_restatement_value_no_rule_reads_makes_the_family_incomplete(fee):
+def test_B4_a_restatement_value_no_rule_reads_withholds_every_term_it_could_change(fee):
+    # owner decision 2026-12-06: an unread sentence withholds the terms it could change (here: the money terms)
     docs = {"msa.txt": MSA_LATE, "r.txt": RESTATED.format(fee=fee)}
-    for key in ("payment period", "monthly fee", "late fee"):
+    for key in ("monthly fee", "late fee"):
         assert get(docs, key, "2023-06-01") == ("incomplete", None)
+    assert get(docs, "payment period", "2023-06-01") == ("in_force", "30 days")
 
 
 def test_B4_restate_and_supersede_ends_the_terms_the_restatement_omits():

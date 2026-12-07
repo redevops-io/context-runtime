@@ -507,7 +507,7 @@ def test_I12_an_answer_names_one_snapshot_and_a_moving_one_fails_closed():
 
 
 # ------------------------------------------------------------------------------------------------ I13
-def test_I13_partial_coverage_of_any_instrument_means_nothing_of_its_family_is_in_force():
+def test_I13_partial_coverage_withholds_every_fact_it_could_change():
     for seed in range(120):
         fam = make_family(seed, text_safe=True)
         docs = render(fam)
@@ -519,7 +519,6 @@ def test_I13_partial_coverage_of_any_instrument_means_nothing_of_its_family_is_i
         variants = [
             {**docs, amd[0]: docs[amd[0]] + f"\n\n9. The {name} is amended as set out in Schedule 9 for some of the services."},
             {**docs, amd[0]: docs[amd[0]] + "\n\n" + ("Filler text for a very long instrument. " * 11_000)},
-            {**docs, amd[0]: docs[amd[0]] + f"\n\n9. {name.upper()}: {sample}."},
         ]
         for v in variants:
             reader, snap = link({"reg-1": v})
@@ -528,6 +527,20 @@ def test_I13_partial_coverage_of_any_instrument_means_nothing_of_its_family_is_i
                 f = fact(snap, reader, fk, _key(obl), as_of)
                 assert f.status is FactStatus.INCOMPLETE, (seed, obl, as_of, f.status)
                 assert all(e.status is FactStatus.INCOMPLETE for e in f.evidence)
+                assert not f.analysis.complete
+        # an unread value sentence withholds every slot it could change (the slot it names, and every slot of its value
+        # kind), and only those: owner decision 2026-12-06
+        kind = OBLIGATIONS[fam.obligations[1]][1]
+        reader, snap = link({"reg-1": {**docs, amd[0]: docs[amd[0]] + f"\n\n9. {name.upper()}: {sample}."}})
+        fk = family_key(snap, BASE)
+        for obl, as_of in fam.queries[::3]:
+            f = fact(snap, reader, fk, _key(obl), as_of)
+            okind = OBLIGATIONS[obl][1]
+            same = (okind == "money") == (kind == "money")              # money, or a duration (days, months)
+            if obl == fam.obligations[1] or same:
+                assert f.status is FactStatus.INCOMPLETE and not f.analysis.complete, (seed, obl, as_of, f.status)
+            if f.status in VALUE:
+                assert f.analysis.complete
     reader = X.ReaderScope((scope_of("reg-1"), scope_of("reg-2")))
     from contracts_resolver_util import registration
 

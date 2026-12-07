@@ -28,10 +28,11 @@ Doubts (an unresolved or unread change is never ignored):
 Model-assisted reading (phase P5): with a sentence proposer (:class:`.relations.LocalModelProposer`), every value sentence no
 rule read in an amending member is offered to it with the family's slots, and its answers go through
 :func:`.proposals.classify`. For a member whose every such sentence got an answer, coverage is decided per slot instead of per
-family: a sentence with an admitted proposal makes the slot it names ``unresolved``; a decoy the proposer maps to no slot
-(and whose subject names none) changes nothing; any other sentence makes every slot it could change ``incomplete``. A member
-the proposer could not read (unavailable) keeps the rules' reading: its unread statements make the family ``incomplete`` and
-its in-force facts carry the disclosed limit.
+family: a sentence with an admitted proposal makes the slot it names ``unresolved``; any sentence a model's answer alone would
+clear (a "none", a target named only by the model) keeps every slot it could change ``incomplete`` until a person confirms the
+reading (:mod:`.confirm`, decision D-A7). A member the proposer could not read (unavailable) keeps the rules' reading: its
+unread statements make the family ``incomplete`` and its in-force facts carry the disclosed limit. Every slot records why its
+documents were analysed in part (:class:`AnalysisNote`), which :mod:`.context` reports as the fact's ``analysis``.
 
 Coverage: a member document read only in part (length bounds, work budget, sentences with change wording no rule reads, values
 stated without change wording) makes every slot of its family ``incomplete``; a registration of the reader scope whose facts are
@@ -44,6 +45,7 @@ member's graph scope gives a new one.
 from __future__ import annotations
 
 import bisect
+from datetime import datetime, timezone
 import json
 import re
 from dataclasses import dataclass, field, fields, is_dataclass, replace
@@ -65,8 +67,9 @@ from ..activation import admits_event
 from . import text as T
 from .graph import RULE_EXTRACTOR, ContractGraph
 from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
-from .model import Document, DocumentFacts, Span
+from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
+                        could_change, slot_kinds,
                         slot_options)
 from .resolve import Doubt, Event, Rule
 from .confirm import ConfirmationStore, Shown, accepted, shown_for, shown_for_negative
@@ -212,6 +215,8 @@ class ScopeSnapshot:
     sentence_outcomes: List[SentenceOutcome] = field(default_factory=list)   # P5: what each offered sentence did
     confirmable: List[Tuple["Shown", bool]] = field(default_factory=list)     # D-A7: (what a person is shown, accepted now)
     confirmations_version: int = -1                                         # the store's version this snapshot applied
+    analysed_at: str = ""                                                   # UTC instant this snapshot was linked
+    extractor_version: str = ""                                             # the rule extractor (+ the model's, with P5)
 
     # ------------------------------------------------------------------ lookups (question time; no corpus scan)
     def slots_named(self, question: str) -> List[Tuple[str, str]]:
@@ -399,16 +404,11 @@ class _Builder:
         assertions, changes = verify_linked(self.docs, L)
         self.L, self.S = L, S
         self.applied_confirmations: List[str] = []
-        self.rules_candidates: Dict[str, List[Candidate]] = {}
-        if self.proposer is None:
-            for cs in candidates_of(L, self.docs).values():
-                for c in cs:
-                    self.rules_candidates.setdefault(c.path, []).append(c)
         proposals = []
-        if self.proposer is not None and callable(getattr(self.proposer, "read", None)):
-            self.p5 = self._read_with_model(L)
-            S.sentence_outcomes = self.p5[2]
-        elif self.proposer is not None:
+        if self.proposer is None or callable(getattr(self.proposer, "read", None)):
+            self.p5 = self._read_candidates(L)
+            S.sentence_outcomes = [o for o in self.p5[2] if o.verdict not in ("model_not_used",)]
+        else:
             proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], L), self.docs, L)
         self._families(assertions, changes, proposals)
         for sid, sd in S.slots.items():
@@ -420,6 +420,9 @@ class _Builder:
                 S.labels.setdefault(toks[0], []).append((toks, sid))
         for k in S.spans:
             S.spans[k].sort()
+        S.analysed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ex = getattr(self.proposer, "extractor", None)
+        S.extractor_version = f"rules:{RULE_EXTRACTOR_VERSION}" + (f"+{ex.id}@{ex.version}" if ex is not None else "")
         if self.confirmations is not None:
             S.confirmations_version = self.confirmations.version
         if self.proposer is not None or self.applied_confirmations:
@@ -470,15 +473,9 @@ class _Builder:
                 F.documents.append(doc)
                 F.spans.add(r.scope)
                 f = L.facts[q]
-                if self.p5 is not None and q in self.p5[0]:
-                    reasons = self._family_wide_reasons(q)             # P5 decides the value sentences per slot
-                else:
-                    reasons = self._rules_reasons(q)
-                    if q != fam and self.p5 is not None and q in self.p5[1]:
-                        F.p5_unavailable.append(d.path)
-                        F.notes.append(AnalysisNote(doc, "model_unavailable", len(self.p5[3].get(q, []))))
-                    elif q != fam and self.proposer is None and self.rules_candidates.get(q):
-                        F.notes.append(AnalysisNote(doc, "model_not_used", len(self.rules_candidates[q])))
+                reasons = self._family_wide_reasons(q) if self.p5 is not None else self._legacy_reasons(q)
+                if self.p5 is not None and q in self.p5[1]:
+                    F.p5_unavailable.append(d.path)
                 why = [t for t, _r, _n in reasons]
                 F.notes.extend(AnalysisNote(doc, rsn, n) for _t, rsn, n in reasons)
                 partial = bool(why)
@@ -500,7 +497,7 @@ class _Builder:
                 ref = self.item(f"{self.inst_ref(pl.path)}#p{pl.index}", pr.span, "precedence_clause")
                 F.rules.append(Rule(ref, pr.kind, pl.path, timing[pl.path].effective, L.facts[pl.path].instrument.executed or "",
                                     pl.higher, pl.lower))
-            F.p5 = self.p5 is not None and all(q in self.p5[0] for q in members if q != fam)
+            F.p5 = self.proposer is not None and not F.p5_unavailable
             for key, _info in sorted(L.slots.get(fam, {}).items()):
                 label = key
                 S.slots[(fam, key)] = SlotData(fam, fref, key, label)
@@ -655,22 +652,36 @@ class _Builder:
             self._doubt(fam, [key], Doubt(ref, o.proposal.path, "proposed_only", t.effective, t.earliest), span)
 
     # P5 ----------------------------------------------------------------------------------------------------------------
-    def _read_with_model(self, L: Linked):
-        """Offer every value sentence no rule read to the sentence proposer and classify its answers. Returns the members whose
-        every sentence got an answer (covered), those with an unavailable answer, the outcomes, and the candidates."""
+    def _read_candidates(self, L: Linked):
+        """Every value sentence no rule read, in every established member other than the base, and what it does. With a
+        sentence proposer the sentences are offered to it and its answers classified; without one (or for a document it could
+        not read) each sentence keeps every slot it could change withheld (owner decision 2026-12-06): ``model_not_used`` or
+        ``model_unavailable``. Returns the members (all established non-base members), the members the proposer could not read,
+        the outcomes and the candidates by document."""
         cands = candidates_of(L, self.docs)
         flat = [c for fam in sorted(cands) for c in cands[fam]]
-        slots = {fam: slot_options(L, fam) for fam in cands}
-        titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
-        readings = list(self.proposer.read(self.docs, flat, slots, titles)) if flat else []
-        outcomes = classify(flat, readings, self.docs, L, cache=self.outcome_cache)
-        unavailable = {o.candidate.path for o in outcomes if o.verdict == "unavailable"}
-        covered = {p for p, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")
-                   and p != m.family and p not in unavailable}
+        outcomes: List[SentenceOutcome] = []
+        if self.proposer is not None and callable(getattr(self.proposer, "read", None)) and flat:
+            slots = {fam: slot_options(L, fam) for fam in cands}
+            titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
+            readings = list(self.proposer.read(self.docs, flat, slots, titles))
+            outcomes = classify(flat, readings, self.docs, L, cache=self.outcome_cache)
+        else:
+            outcomes = [SentenceOutcome(c, "unavailable") for c in flat]
+        kinds_cache: Dict[str, Dict[str, Tuple[str, ...]]] = {}
+        unread = "model_unavailable" if self.proposer is not None else "model_not_used"
+        fixed: List[SentenceOutcome] = []
+        for o in outcomes:
+            if o.verdict == "unavailable":
+                kinds = kinds_cache.setdefault(o.candidate.family, slot_kinds(L, o.candidate.family))
+                o = SentenceOutcome(o.candidate, unread, blocked=could_change(o.candidate, kinds), detail=o.detail)
+            fixed.append(o)
+        unavailable = {o.candidate.path for o in fixed if o.verdict == "model_unavailable"}
+        covered = {p for p, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id") and p != m.family}
         by_path: Dict[str, List[Candidate]] = {}
         for c in flat:
             by_path.setdefault(c.path, []).append(c)
-        return covered, unavailable, outcomes, by_path
+        return covered, unavailable, fixed, by_path
 
     def _bounds(self, q: str) -> List[Tuple[str, str, int]]:
         """The extractor's own bounds that cut the reading of ``q``: (text, analysis reason, count)."""
@@ -681,23 +692,22 @@ class _Builder:
             out.append((r, "timeout" if "watchdog" in r else "truncated", 0))
         return out
 
-    def _rules_reasons(self, q: str) -> List[Tuple[str, str, int]]:
-        """Why ``q`` is read in part for every slot of its family when only the rules read it."""
+    def _legacy_reasons(self, q: str) -> List[Tuple[str, str, int]]:
+        """A proposer with only ``propose`` (no sentence reading): the rules' family-wide reading."""
         L = self.L
         f = L.facts[q]
         out = self._bounds(q)
         if f.unresolved:
-            out.append((f"{len(f.unresolved)} sentence(s) with change wording were not read "
-                        f"({', '.join(sorted({x.reason for x in f.unresolved}))})", "unread_candidates", len(f.unresolved)))
+            out.append((f"{len(f.unresolved)} sentence(s) with change wording were not read", "unread_candidates", len(f.unresolved)))
         unread = [k for (p, _i, k) in L.unread_statements if p == q]
         if unread:
             out.append((f"{len(unread)} value statement(s) without change wording", "unread_candidates", len(unread)))
         return out
 
     def _family_wide_reasons(self, q: str) -> List[Tuple[str, str, int]]:
-        """Why a member read with model assistance is still read in part for every slot of its family: the extractor's bounds,
-        sentences with change wording or structure no rule reads, and value sentences that were never offered to the proposer
-        (too many). Value sentences that were offered are decided per slot."""
+        """Why a member is read in part for every slot of its family: the extractor's bounds, sentences with change wording or
+        structure no rule reads, and value sentences that were never offered (too many of them). The value sentences offered
+        are decided per slot."""
         f = self.L.facts[q]
         offered = {(c.start, c.end) for c in self.p5[3].get(q, [])}
         rest = [u for u in f.unresolved if not (u.reason == "unread_value" and (u.span.start, u.span.end) in offered)]
@@ -712,8 +722,8 @@ class _Builder:
         return out
 
     def _model_readings(self, timing: Dict[str, "Timing"]) -> None:
-        """Per-slot effects of the offered sentences of covered members: admitted proposals make their slot unresolved, and
-        every sentence that could not be cleared makes each slot it could change incomplete."""
+        """Per-slot effects of the value sentences: an admitted proposal makes its slot unresolved (or, accepted by a person,
+        changes it); every sentence nothing cleared keeps each slot it could change incomplete, with the reasons."""
         S = self.S
         covered = self.p5[0]
         for so in self.p5[2]:
@@ -723,17 +733,18 @@ class _Builder:
             r, d = self.qual[c.path]
             doc = (r.registration_id, d.path, d.sha256)
             if so.verdict == "model_negative" and not c.hostile:
-                shown = shown_for_negative(c, self.L, lambda q: (self.qual[q][0].registration_id, self.qual[q][1].path,
-                                                                 self.qual[q][1].sha256), self.proposer.extractor)
+                shown = shown_for_negative(c, self.L, self._locate, self._chash, self.proposer.extractor)
                 applied, _decision = accepted(self.confirmations, shown)
-                S.confirmable.append((shown, applied is not None))
+                S.confirmable.append((shown, _decision != ""))
                 if applied is not None:
                     self.applied_confirmations.append(applied.binding)
                     continue                                 # a person confirmed that it changes none of the terms
                 for key in so.blocked:
                     sd = S.slots.get((c.family, key))
-                    if sd is not None:
+                    if sd is not None and not _decision:
                         sd.notes.append(AnalysisNote(doc, "unconfirmed", 0, 1, key=c.id))
+            reason = {"model_negative": "model_negative", "model_not_used": "model_not_used",
+                      "model_unavailable": "model_unavailable"}.get(so.verdict, "")
             for key in so.blocked:
                 sd = S.slots.get((c.family, key))
                 if sd is None:
@@ -741,14 +752,20 @@ class _Builder:
                 sd.partial.append(f"{d.path} has a sentence that may change this term and could not be read ({so.verdict}): "
                                   f"{c.quote[:160]}"[:480])
                 sd.partial_records.add((r.registration_id, d.sha256))
-                sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256),
-                                             "model_negative" if so.verdict == "model_negative" else "unread_candidates", 1,
-                                             key=c.id))
+                sd.notes.append(AnalysisNote(doc, "unread_candidates", 1, key=c.id))
+                if reason:
+                    sd.notes.append(AnalysisNote(doc, reason, 0, key=c.id))
             for o in so.verified:
                 ch = o.change
                 if ch is None or (c.family, ch.target_key) not in S.slots:
                     continue
                 self._model_change(c, so, o, timing)
+
+    def _locate(self, q: str) -> Tuple[str, str, str]:
+        return (self.qual[q][0].registration_id, self.qual[q][1].path, self.qual[q][1].sha256)
+
+    def _chash(self, q: str) -> str:
+        return self.chash[q]
 
     def _model_change(self, c: Candidate, so: SentenceOutcome, o, timing: Dict[str, "Timing"]) -> None:
         """An admitted model proposal: a doubt of its slot (withheld, with the proposed value as a candidate), or, for a
@@ -764,15 +781,13 @@ class _Builder:
             eff = min(x for x in (eff, o.effective_date) if x) if eff else None
             earliest = min(x for x in (earliest, o.effective_date) if x)
         decision, applied = "", None
-        shown = shown_for(o, L, lambda q: (self.qual[q][0].registration_id, self.qual[q][1].path, self.qual[q][1].sha256),
-                          sd.label)
+        shown = shown_for(o, L, self._locate, self._chash, sd.label)
         if shown is not None:
             applied, decision = accepted(self.confirmations, shown)
-            S.confirmable.append((shown, applied is not None))
+            S.confirmable.append((shown, decision != ""))
         base_ref = f"{X.provision_ref(self.inst_ref(c.path), ch.change.clause)}#pc{span.start}"
         if applied is not None and admits_event(o.proposal.proposer.kind, verified=True, confirmed=True):
-            record = HumanConfirmation(applied.person, applied.at, applied.binding, applied.shown.verifier_version,
-                                       tuple(x[2] for x in applied.shown.family_documents))
+            record = applied.record()
             ref = self.item(base_ref + "h", span, "change", value=ch.change.value, verified=True, extractor=o.proposal.proposer,
                             confirmation=record)
             when = o.effective_date or t.effective           # the sentence's own date, when it states one
@@ -786,8 +801,9 @@ class _Builder:
         ref = self.item(base_ref, span, "change", verified=False, extractor=o.proposal.proposer, value=ch.change.value, note=note)
         doubt = Doubt(ref, c.path, "proposed_only", eff, earliest, ch.change.value if ch.change.op == "set" else None)
         self._doubt(c.family, [ch.target_key], doubt, span)
-        sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256), "unconfirmed", 1,
-                                     1 if shown is not None and decision != "reject" else 0, doubt, key=f"{c.id}:{sd.key}"))
+        pend = 1 if shown is not None and not decision else 0
+        sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256), "unread_candidates", 1, 0, doubt, key=f"{c.id}:{sd.key}"))
+        sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256), "unconfirmed", 0, pend, doubt, key=f"{c.id}:{sd.key}"))
 
     def _candidate_slots(self, fam: str, candidates: Sequence[str], slot_of_change) -> Optional[List[str]]:
         """The slots an unresolved change may name; None when they cannot be told (then: every slot of the family)."""
