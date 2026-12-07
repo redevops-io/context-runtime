@@ -70,7 +70,7 @@ from . import text as T
 from .graph import RULE_EXTRACTOR, ContractGraph
 from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
-from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
+from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify, post_classify,
                         could_change, slot_kinds,
                         slot_options)
 from .resolve import Doubt, Event, Rule
@@ -732,7 +732,7 @@ class _Builder:
             slots = {fam: slot_options(L, fam) for fam in cands}
             titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
             readings = list(self.proposer.read(self.docs, flat, slots, titles))
-            outcomes = classify(flat, readings, self.docs, L, cache=self.outcome_cache)
+            outcomes = post_classify(classify(flat, readings, self.docs, L, cache=self.outcome_cache), readings, self.docs, L)
         else:
             outcomes = [SentenceOutcome(c, "unavailable") for c in flat]
         kinds_cache: Dict[str, Dict[str, Tuple[str, ...]]] = {}
@@ -799,6 +799,8 @@ class _Builder:
                 continue
             r, d = self.qual[c.path]
             doc = (r.registration_id, d.path, d.sha256)
+            if so.verdict == "model_negative" and not c.hostile and not so.blocked and getattr(so, "separations", ()):
+                continue                                     # a gate cleared every slot the sentence could change
             if so.verdict == "model_negative" and not c.hostile:
                 shown = shown_for_negative(c, self.L, self._locate, self._chash, self.proposer.extractor)
                 applied, _decision = accepted(self.confirmations, shown)

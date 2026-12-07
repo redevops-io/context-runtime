@@ -518,6 +518,17 @@ def outcome_key(c: Candidate, r: Reading, docs: Mapping[str, Document], L: Linke
                                      sort_keys=True).encode("utf-8")).hexdigest()
 
 
+#: Prototype seam (doc-level feasibility): gates applied after classification, each
+#: ``gate(outcomes, readings, docs, L) -> outcomes``; empty by default.
+POST_CLASSIFY: List = []
+
+
+def post_classify(outcomes, readings, docs, L):
+    for g in POST_CLASSIFY:
+        outcomes = g(outcomes, readings, docs, L)
+    return list(outcomes)
+
+
 def classify(candidates: Sequence[Candidate], readings: Sequence[Reading], docs: Dict[str, Document], L: Linked, *,
              cache: Optional[OutcomeCache] = None) -> List[SentenceOutcome]:
     """Verify every reading and decide what each candidate does (see the module's gate). A candidate with no reading is
