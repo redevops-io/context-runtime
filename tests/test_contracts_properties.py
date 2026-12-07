@@ -166,7 +166,7 @@ class _Proposer:
         return out
 
 
-def test_proposals_are_verified_and_only_the_verifier_activates_them():
+def test_proposals_are_verified_and_never_active_without_a_person():
     for seed in range(0, min(N, 80)):
         fam = make_family(seed, forms=["varied"])
         g = build("reg-1", [Document(p, t) for p, t in fam.docs.items()], proposer=_Proposer(fam))
@@ -174,11 +174,9 @@ def test_proposals_are_verified_and_only_the_verifier_activates_them():
         assert "refuted" in states and states & {"proposed", "verified_model"}, (seed, [(o.state, o.reasons) for o in g.proposals])
         nodes, edges, _ = g.items(SCOPE, recorded_at=AT)
         model_edges = [e for e in edges if e.provenance.extractor.kind.value == "model"]
-        verified = {o.proposal.quote for o in g.proposals if o.state == "verified_model"}
-        proposed = {o.proposal.quote for o in g.proposals if o.state == "proposed"}
-        # I18 (P5): a model edge is ACTIVE only when the verifier passed it with target evidence; otherwise DISABLED
-        for e in model_edges:
-            assert any(e.provenance.evidence_span.matches(q) for q in (verified if e.status is ItemStatus.ACTIVE else proposed)), seed
+        # I18 (D-A7): no model item is active without a person's recorded confirmation (none is given here)
+        assert model_edges and all(e.status is ItemStatus.DISABLED for e in model_edges), seed
+        assert all(n.status is ItemStatus.DISABLED for n in nodes if "#pc" in n.ref or "#pa" in n.ref), seed
         for o in g.proposals:
             if o.proposal.quote == "not the text":
                 assert o.state == "refuted" and "span_does_not_reground" in o.reasons

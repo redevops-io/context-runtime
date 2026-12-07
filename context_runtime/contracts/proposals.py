@@ -33,21 +33,25 @@ defined term of exactly one slot of the family (singular or plural, the longest 
 words limiting its scope ("for Site B", "in respect of", "except"), or a reference to the one clause of the base that states
 it. Otherwise it stays ``proposed``. A unique figure, or a slot that shares one word with the sentence, is never evidence.
 
-**States.** ``verified_model`` is written to the graph ACTIVE with the proposer's ``model`` extractor; ``proposed`` is written
-DISABLED; ``refuted`` is reported with its reasons and never written. Neither model state ever sets a value in force: the
-resolver makes the slot ``unresolved`` (``proposed_only``) with the proposed value as a labelled candidate. Under
-runtime-contracts v0.3.19 a model item never controls a fact ("a proposed item never controls a fact"; decision D-A7 decides
-whether it ever may).
+**States and activation** (:mod:`context_runtime.activation` decides). ``verified_model`` and ``proposed`` are admitted
+proposals; ``refuted`` is reported with its reasons and never written. No model proposal is active by itself: on the graph it
+is written DISABLED, and the resolver makes its slot ``unresolved`` (``proposed_only``) with the proposed value as a labelled
+candidate. A ``verified_model`` set or delete becomes active only after a named person accepts it under its current
+binding (:mod:`.confirm`, decision D-A7); every effective-date, condition, conflict and scope rule still applies to it.
 
-**The gate** (:func:`classify`). A candidate sentence with an admitted proposal (``verified_model`` or ``proposed``) makes the
-slot it names unresolved. A ``no_slot`` answer given with high or medium confidence lets a sentence the rules tied to no slot
-pass (a decoy); it never clears a sentence whose subject names a slot, nor a definition of a term with a value
-('"Service Charge" means the monthly amount of USD 15,000.'). Everything else leaves every slot the sentence could
-change incomplete (the slot the rules tied it to, and every slot whose stated values share the sentence's value kind): a
-refuted or invalid answer, a low-confidence answer, conflicting proposals, and a sentence that addresses a reader like an
-instruction. When a sentence names several slots by their labels, the ones not proposed stay incomplete too. Outcomes are
-cached by the content hashes of the family's documents, the proposer's model id and prompt version, and
-:data:`.verify.VERIFIER_VERSION`, so a changed document or a changed verifier re-verifies.
+**The gate** (:func:`classify`). A model's answer never clears a slot by itself:
+
+* an admitted proposal makes its slot unresolved; when only the model's word names the target (``proposed``), every other
+  slot the sentence could change stays incomplete too (that the sentence changes nothing else is a model negative);
+* ``none`` is a model negative: every slot the sentence could change stays incomplete (the slot its subject names, and every
+  slot whose stated values share the sentence's value kind; a percentage with words of direction could change any slot);
+* a refuted or invalid answer, a low-confidence answer, conflicting proposals, and any sentence of a document that addresses
+  a reader or a model, leave every slot the sentence could change incomplete;
+* a sentence whose value kinds no slot states changes nothing, deterministically.
+
+A document with more value sentences than :data:`MAX_CANDIDATES_PER_DOCUMENT` offers none of them, and its family stays
+incomplete. Outcomes are cached by the content hashes of the family's documents, the reading (with the model id, revision
+and prompt version) and the verifier, extractor and linker versions.
 """
 from __future__ import annotations
 
@@ -61,8 +65,8 @@ from runtime_contracts.graph import Extractor, ExtractorKind
 
 from . import text as T
 from .extract import _QUALIFIED, ASSERTING_KINDS, _asserting, typed
-from .link import Linked, slot_of_assertion
-from .model import Assertion, Change, Document, Span, Target
+from .link import LINKER_VERSION, Linked, slot_of_assertion
+from .model import RULE_EXTRACTOR_VERSION, Assertion, Change, Document, Span, Target
 from .verify import PROPOSED, REFUTED, VERIFIED_MODEL, VERIFIER_VERSION, VerifiedAssertion, VerifiedChange, check_assertion, check_change, regrounds
 
 PROPOSAL_OPS = ("set", "relative", "delete")
@@ -231,7 +235,9 @@ def candidates_of(L: Linked, documents: Mapping[str, Document]) -> Dict[str, Lis
             rows.append(Candidate(f"{p}#c{u.span.start}-{u.span.end}", p, fam, u.span.start, u.span.end, u.span.quote,
                                   "unread_value", "", _kinds_in(u.span.quote), hostile))
         rows.sort(key=lambda c: c.start)
-        out.setdefault(fam, []).extend(rows[:MAX_CANDIDATES_PER_DOCUMENT])
+        if len(rows) > MAX_CANDIDATES_PER_DOCUMENT:
+            continue                 # too many to offer: none is offered, and the document stays read in part (never covered)
+        out.setdefault(fam, []).extend(rows)
     return out
 
 
@@ -441,7 +447,7 @@ def _no_disagreement(out: List[ProposalOutcome]) -> List[ProposalOutcome]:
     refuted: which reading holds cannot be told."""
     by_sentence: Dict[Tuple[str, int, int], List[int]] = {}
     for i, o in enumerate(out):
-        if o.state == PROPOSED and o.change is not None:
+        if o.state in (PROPOSED, VERIFIED_MODEL) and o.change is not None:
             by_sentence.setdefault((o.proposal.path, o.proposal.start, o.proposal.end), []).append(i)
     for idxs in by_sentence.values():
         if len(idxs) < 2:
@@ -469,7 +475,7 @@ class SentenceOutcome:
     """What one candidate sentence does to its family after verification."""
 
     candidate: Candidate
-    verdict: str        # mapped | no_slot | low_confidence | invalid | unavailable | refuted | addresses_reader
+    verdict: str        # mapped | no_slot | model_negative | low_confidence | invalid | unavailable | refuted | addresses_reader
     outcomes: List[ProposalOutcome] = field(default_factory=list)
     verified: List[ProposalOutcome] = field(default_factory=list)   # admitted proposals (verified_model or proposed)
     blocked: Tuple[str, ...] = ()                        # slots left incomplete by this sentence
@@ -506,8 +512,10 @@ def outcome_key(c: Candidate, r: Reading, docs: Mapping[str, Document], L: Linke
     reading = [r.verdict, r.confidence, r.detail,
                [(p.slot_label, p.op, p.value_start, p.value_end, p.direction, p.date_start, p.date_end, p.confidence,
                  p.proposer.kind.value, p.proposer.id, p.proposer.version) for p in r.proposals]]
-    return hashlib.sha256(json.dumps({"verifier": VERIFIER_VERSION, "family": fam_docs, "candidate": [c.id, c.path, c.start, c.end],
-                                      "reading": reading}, sort_keys=True).encode("utf-8")).hexdigest()
+    return hashlib.sha256(json.dumps({"verifier": VERIFIER_VERSION, "extractor": RULE_EXTRACTOR_VERSION, "linker": LINKER_VERSION,
+                                      "family": fam_docs,
+                                      "candidate": [c.id, c.path, c.start, c.end], "reading": reading},
+                                     sort_keys=True).encode("utf-8")).hexdigest()
 
 
 def classify(candidates: Sequence[Candidate], readings: Sequence[Reading], docs: Dict[str, Document], L: Linked, *,
@@ -545,13 +553,8 @@ def _classify_one(c: Candidate, r: Reading, docs: Dict[str, Document], L: Linked
     if c.hostile or addresses_a_reader(c.quote):
         return SentenceOutcome(c, "addresses_reader", blocked=could, detail="the document addresses a reader or a model")
     if r.verdict == "no_slot":
-        if r.confidence == "low":
-            return SentenceOutcome(c, "low_confidence", blocked=could, detail="no slot, with low confidence")
-        if c.defines:
-            # an amending instrument that defines a term with a value defines it for a reason: a "none" is not enough to
-            # clear it (the model's word alone never decides that a sentence changes nothing it could change)
-            return SentenceOutcome(c, "definition_not_cleared", blocked=could, detail="a definition with a value")
-        return SentenceOutcome(c, "no_slot", blocked=(c.rule_slot,) if c.rule_slot else ())
+        # a model's "none" is unverified output: it never establishes, on its own, that the sentence changes nothing
+        return SentenceOutcome(c, "model_negative", blocked=could, detail="only the model says it sets no offered slot")
     if r.verdict != "mapped" or not r.proposals:
         return SentenceOutcome(c, "invalid", blocked=could, detail=r.detail)
     outcomes = admit([p for p in r.proposals if p.candidate == c.id and p.path == c.path], docs, L, candidates={c.id: c})
@@ -567,16 +570,21 @@ def _classify_one(c: Candidate, r: Reading, docs: Dict[str, Document], L: Linked
     if r.confidence == "low" or any(o.proposal.confidence == "0.3" for o in outcomes):
         blocked |= set(could) - mapped                               # a low-confidence reading clears nothing
         verdict = "low_confidence"
+    elif any(o.state != VERIFIED_MODEL for o in outcomes):
+        # only the model's word names the target: that the sentence changes no other slot is a model negative too
+        blocked |= set(could) - mapped
     return SentenceOutcome(c, verdict, outcomes, list(outcomes), tuple(sorted(blocked)))
 
 
 def _could_change(c: Candidate, kinds: Mapping[str, Tuple[str, ...]]) -> Tuple[str, ...]:
     """Every slot the sentence could change: the slot its subject names, every slot with no typed value, and every slot whose
-    stated values share a kind with the sentence's values (a percent could be a relative change of any slot)."""
+    stated values share a kind with the sentence's values. A percentage in a sentence with words of direction (increase,
+    reduce ...) could be a relative change of any slot."""
     mine = set(c.kinds)
+    relative = "percent" in mine and bool(_UP.search(c.quote) or _DOWN.search(c.quote))
     out = {c.rule_slot} if c.rule_slot else set()
     for key, ks in kinds.items():
-        if not ks or "percent" in mine or not mine or mine & set(ks):
+        if not ks or relative or not mine or mine & set(ks):
             out.add(key)
     return tuple(sorted(out))
 

@@ -23,6 +23,8 @@ from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import Any, Iterable, Mapping, Protocol, Sequence, runtime_checkable
 
+from ..activation import is_active
+
 #: Breadth-first hop limit used when the caller names none. ``hops=None`` means unbounded.
 DEFAULT_HOPS = 64
 
@@ -273,8 +275,7 @@ def dependencies_from_edges(edges: Iterable[Any], *, closure_types: Iterable[str
             others += 1
             continue
         pairs = _pairs(o, e.src, e.dst)
-        status = getattr(e, "status", "active")
-        if getattr(status, "value", status) != "active":
+        if not is_active(e):
             pending.append(ExcludedEdge(e.relation_type, e.src, e.dst, "pending_review", pairs))
             continue
         if when is not None:

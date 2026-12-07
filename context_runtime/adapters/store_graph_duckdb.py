@@ -40,6 +40,8 @@ from pathlib import Path
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
+from ..activation import SQL_ACTIVE, SQL_SET_ACTIVE, imported_status, is_active, is_active_status, sql_active
+
 try:
     from runtime_contracts.canonical import canonical_json, content_hash
     from runtime_contracts.graph import (MAX_DEPTH_HARD_CAP, MAX_EDGES_HARD_CAP, MAX_NODES_HARD_CAP,
@@ -147,10 +149,10 @@ _EDGE_COLUMNS = ("id, relation_type, src, dst, status, imported_from, source_id,
                  "valid_from, valid_to")
 _NODE_COLUMNS = "ref, node_type, label, recorded_at, status"
 
-_ELIGIBLE = ("e.status = 'active' AND e.relation_type IN (SELECT unnest($types)) AND e.recorded_us > $cutoff "
+_ELIGIBLE = (f"{sql_active('e')} AND e.relation_type IN (SELECT unnest($types)) AND e.recorded_us > $cutoff "
              "AND ($as_of IS NULL OR ((e.valid_from_us IS NULL OR e.valid_from_us <= $as_of) "
              "AND (e.valid_to_us IS NULL OR $as_of < e.valid_to_us)))")
-_LIVE = "n.status = 'active' AND n.recorded_us > $cutoff"
+_LIVE = f"{sql_active('n')} AND n.recorded_us > $cutoff"
 _ADJ_TERMS: Mapping[Direction, Tuple[Tuple[str, str, bool], ...]] = {
     Direction.OUT: (("src", "dst", False), ("dst", "src", True)),
     Direction.IN: (("dst", "src", False), ("src", "dst", True)),
@@ -164,8 +166,8 @@ def _adjacency(direction: Direction) -> str:
     for stand, move, symmetric_only in _ADJ_TERMS[direction]:
         parts.append(
             f"SELECT e.{stand} AS a, e.{move} AS b, e.id AS eid FROM edges e "
-            f"JOIN nodes n1 ON n1.ref = e.{stand} AND n1.status = 'active' AND n1.recorded_us > $cutoff "
-            f"JOIN nodes n2 ON n2.ref = e.{move} AND n2.status = 'active' AND n2.recorded_us > $cutoff "
+            f"JOIN nodes n1 ON n1.ref = e.{stand} AND {sql_active('n1')} AND n1.recorded_us > $cutoff "
+            f"JOIN nodes n2 ON n2.ref = e.{move} AND {sql_active('n2')} AND n2.recorded_us > $cutoff "
             f"WHERE {_ELIGIBLE} {'AND e.relation_type IN (SELECT unnest($sym))' if symmetric_only else ''}")
     return " UNION ALL ".join(parts)
 
@@ -194,7 +196,7 @@ _EDGES_AMONG = (f"SELECT {', '.join('e.' + c.strip() for c in _EDGE_COLUMNS.spli
                 f"AND {_ELIGIBLE} ORDER BY e.id LIMIT $cap")
 _LIVE_SEEDS = (f"SELECT n.ref FROM nodes n WHERE n.ref IN (SELECT unnest($seeds)) AND {_LIVE}")
 _NODES_BY_REF = f"SELECT {_NODE_COLUMNS} FROM nodes WHERE ref IN (SELECT unnest($refs))"
-_SOURCES = ("SELECT DISTINCT source_id, source_version FROM edges WHERE status = 'active' AND recorded_us > $cutoff "
+_SOURCES = (f"SELECT DISTINCT source_id, source_version FROM edges WHERE {SQL_ACTIVE} AND recorded_us > $cutoff "
             "UNION SELECT source_id, source_version FROM coverage")
 _COVERAGE = ("SELECT source_id, source_version, relation_type, status FROM coverage "
              "WHERE relation_type IN (SELECT unnest($types))")
@@ -336,7 +338,7 @@ class _Transaction:
                 raise ProvenanceError("upsert_edges takes Edge values, and every Edge carries provenance")
             if e.provenance.scope != self._scope.ref:
                 raise ScopeError("an edge's provenance names a different scope than the transaction")
-            if e.imported_from and e.status is ItemStatus.ACTIVE:
+            if e.imported_from and is_active(e):
                 raise GraphContractError("an imported claim cannot be written active; import it and review it")
             staged.append(self._p._vocab.normalize_edge(e))
         self._edges.extend(staged)
@@ -574,11 +576,11 @@ class DuckDBGraphProvider:
         try:
             with self._reading(scope) as (h, cur):
                 cutoff = self._cutoff(h, self._clock())
-                n = cur.execute("SELECT COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0), "
-                                "COALESCE(SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END), 0) "
+                n = cur.execute(f"SELECT COALESCE(SUM(CASE WHEN {SQL_ACTIVE} THEN 1 ELSE 0 END), 0), "
+                                f"COALESCE(SUM(CASE WHEN NOT ({SQL_ACTIVE}) THEN 1 ELSE 0 END), 0) "
                                 "FROM nodes WHERE recorded_us > ?", [cutoff]).fetchone()
-                e = cur.execute("SELECT COALESCE(SUM(CASE WHEN status = 'active' THEN 1 ELSE 0 END), 0), "
-                                "COALESCE(SUM(CASE WHEN status = 'disabled' THEN 1 ELSE 0 END), 0) "
+                e = cur.execute(f"SELECT COALESCE(SUM(CASE WHEN {SQL_ACTIVE} THEN 1 ELSE 0 END), 0), "
+                                f"COALESCE(SUM(CASE WHEN NOT ({SQL_ACTIVE}) THEN 1 ELSE 0 END), 0) "
                                 "FROM edges WHERE recorded_us > ?", [cutoff]).fetchone()
                 cov = cur.execute("SELECT count(*) FROM coverage").fetchone()[0]
                 tomb = cur.execute("SELECT count(*) FROM tombstones").fetchone()[0]
@@ -819,21 +821,21 @@ class DuckDBGraphProvider:
                 for i in ids:
                     e = conn.execute("SELECT status, src, dst FROM edges WHERE id = ?", [i]).fetchone()
                     if e is not None:
-                        if e[0] == "active":
+                        if is_active_status(e[0]):
                             already.append(i)
                             continue
-                        conn.execute("UPDATE edges SET status = 'active' WHERE id = ?", [i])
+                        conn.execute(f"UPDATE edges {SQL_SET_ACTIVE} WHERE id = ?", [i])
                         for ref in (e[1], e[2]):
-                            conn.execute("UPDATE nodes SET status = 'active' WHERE ref = ?", [ref])
+                            conn.execute(f"UPDATE nodes {SQL_SET_ACTIVE} WHERE ref = ?", [ref])
                         done.append(i)
                         continue
                     n = conn.execute("SELECT status FROM nodes WHERE id = ?", [i]).fetchone()
                     if n is None:
                         unknown.append(i)
-                    elif n[0] == "active":
+                    elif is_active_status(n[0]):
                         already.append(i)
                     else:
-                        conn.execute("UPDATE nodes SET status = 'active' WHERE id = ?", [i])
+                        conn.execute(f"UPDATE nodes {SQL_SET_ACTIVE} WHERE id = ?", [i])
                         done.append(i)
                 if done:
                     self._bump(conn)
@@ -1017,7 +1019,7 @@ class DuckDBGraphProvider:
             here, steps = hit.seed, []
             for eid in hit.path:
                 row = cur.execute(f"SELECT {_EDGE_COLUMNS} FROM edges WHERE id = ? AND recorded_us > ? "
-                                  "AND status = 'active'", [eid, cutoff]).fetchone()
+                                  f"AND {SQL_ACTIVE}", [eid, cutoff]).fetchone()
                 if row is None:
                     raise ExplainError(f"edge {eid} is no longer in the graph")
                 e = _edge_from_row(row, h.scope)
@@ -1035,12 +1037,12 @@ class DuckDBGraphProvider:
         with self._reading(scope) as (h, cur):
             now = self._clock()
             cutoff = self._cutoff(h, now)
-            rows = cur.execute(f"SELECT {_NODE_COLUMNS} FROM nodes WHERE status = 'active' AND recorded_us > ?",
+            rows = cur.execute(f"SELECT {_NODE_COLUMNS} FROM nodes WHERE {SQL_ACTIVE} AND recorded_us > ?",
                                [cutoff]).fetchall()
             node_values = _values_of(cur, [r[0] for r in rows])
             nodes = tuple(_node_from_row(r, h.scope, node_values) for r in rows)
             edges = tuple(_edge_from_row(r, h.scope) for r in cur.execute(
-                f"SELECT {_EDGE_COLUMNS} FROM edges WHERE status = 'active' AND recorded_us > ?", [cutoff]).fetchall())
+                f"SELECT {_EDGE_COLUMNS} FROM edges WHERE {SQL_ACTIVE} AND recorded_us > ?", [cutoff]).fetchall())
             return GraphPack.build(scope.ref, nodes, edges, snapshot_id=self._snapshot(h, cur, now))
 
     def import_pack(self, scope: GraphScope, pack: GraphPack) -> ImportResult:
@@ -1049,7 +1051,7 @@ class DuckDBGraphProvider:
             raise PackError("a pack of one scope kind cannot be imported into another")
         with self._writing(scope) as (h, conn):
             stamp = format_ts(self._clock())
-            nodes = [Node(n.ref, n.node_type, scope.ref, stamp, n.label, ItemStatus.DISABLED, n.value)
+            nodes = [Node(n.ref, n.node_type, scope.ref, stamp, n.label, imported_status(), n.value)
                      for n in p_nodes]
             edges: List[Edge] = []
             rejected: List[Tuple[str, str]] = []
@@ -1057,7 +1059,7 @@ class DuckDBGraphProvider:
                 try:
                     prov = replace(e.provenance, scope=scope.ref, recorded_at=stamp)
                     edges.append(self._vocab.normalize_edge(
-                        Edge(e.relation_type, e.src, e.dst, prov, ItemStatus.DISABLED, pack.digest)))
+                        Edge(e.relation_type, e.src, e.dst, prov, imported_status(), pack.digest)))
                 except UndeclaredRelationType as exc:
                     rejected.append((e.id, str(exc)))
             conn.begin()

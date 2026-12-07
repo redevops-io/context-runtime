@@ -9,8 +9,8 @@
   the ER-01 reference solver (``tests/er01_reference_solver.py``): ``correct``, ``wrong`` (a value shown in force that the solver
   does not give), ``withheld``. ``old_value_in_force`` counts the wrong answers on a reworded obligation (the R2-B1 failure).
 
-Runs with the rules only, and with a local model when ``--model-url`` is given (or with recorded answers, ``--recorded FILE``,
-which never calls a model). ``--record FILE`` writes every model answer used, for replay in tests.
+Modes and measures: see ``contract_p5`` (``--p5 off|model|recorded|unavailable``). ``--record FILE`` writes every model answer
+used (sanitised), so ``--p5 recorded`` reproduces a live run offline.
 """
 from __future__ import annotations
 
@@ -33,6 +33,9 @@ from runtime_contracts.graph import x_contracts as X  # noqa: E402
 from runtime_contracts.graph.typed_value import Comparison, compare  # noqa: E402
 
 from context_runtime.contracts.context import UNRECOGNISED_WORDING, resolve_context  # noqa: E402
+
+sys.path.insert(0, str(ROOT / "eval"))
+import contract_p5  # noqa: E402
 
 PA, PB = "Alder Systems Ltd", "Brook Logistics Inc"
 MSA = (f"MASTER SERVICES AGREEMENT between {PA} (\"Supplier\") and {PB} (\"Customer\"), made on 2022-01-10.\n\n"
@@ -88,83 +91,60 @@ def r2b1(proposer) -> Dict[str, object]:
     return {"summary": dict(c), "cases": rows}
 
 
-def generated(proposer, n: int, start: int, paraphrase: float, decoys: int) -> Dict[str, object]:
-    c = Counter()
+def generated(proposer, n: int, start: int, paraphrase: float, decoys: int, M: "contract_p5.Measures") -> Dict[str, object]:
     wrong = []
+    old = 0
+    reworded_sets = 0
     for seed in range(start, start + n):
         fam = make_family(seed, text_safe=True)
         docs, reworded = render_reworded(fam, seed, paraphrase=paraphrase, decoys=decoys)
-        c["reworded_sets"] += len(reworded)
-        reader, snap = link({"reg-1": docs}, proposer=proposer)
+        reworded_sets += len(reworded)
+        (reader, snap), secs = contract_p5.timed(link, {"reg-1": docs}, proposer=proposer)
+        M.snapshot(snap, secs)
         base = family_key(snap, "B0_Master_Services_Agreement.txt")
         view = solver_view(fam)
         touched = {o for _p, o in reworded}
-        for so in snap.sentence_outcomes:
-            c[f"sentence_{so.verdict}"] += 1
         for obl, as_of in fam.queries:
             want = solve(view, obl, as_of)
             sd = snap.slots.get((base or "", OBLIGATIONS[obl][0].lower()))
             if sd is None:
-                c["no_slot"] += 1
+                M.c["no_slot"] += 1
                 continue
             f = resolve_context([X.slot_ref(sd.family_ref, sd.key)], reader, as_of, snap).facts[0]
             st = f.status.value
-            c["queries"] += 1
+            if want is None:
+                M.fact(f, False, "abstain_ok" if st not in VALUE else "answered_abstain")
+                continue
             if st not in VALUE:
-                c["withheld"] += 1
+                M.fact(f, True, "withheld")
                 continue
-            ok = (want is not None and ((want["status"] == "DELETED" and st == "deleted") or
-                  (want["status"] != "DELETED" and st == "in_force" and compare(f.value, typed(want["value"])) is Comparison.EQUAL)))
-            if ok:
-                c["correct"] += 1
-                continue
-            c["wrong"] += 1
-            if obl in touched:
-                c["old_value_in_force"] += 1
-            if len(wrong) < 20:
-                wrong.append({"seed": seed, "obligation": obl, "as_of": as_of, "want": want, "got": f.value.raw if f.value else st})
-    return {"summary": dict(sorted(c.items())), "wrong_examples": wrong}
+            ok = (want["status"] == "DELETED" and st == "deleted") or \
+                (want["status"] != "DELETED" and st == "in_force" and compare(f.value, typed(want["value"])) is Comparison.EQUAL)
+            M.fact(f, True, "correct" if ok else "wrong")
+            if not ok:
+                old += obl in touched
+                if len(wrong) < 20:
+                    wrong.append({"seed": seed, "obligation": obl, "as_of": as_of, "want": want, "got": f.value.raw if f.value else st})
+    return {"reworded_sets": reworded_sets, "old_value_in_force": old, "wrong_examples": wrong}
 
 
 def main(argv: Optional[list] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--model-url")
-    ap.add_argument("--model-name", default="")
-    ap.add_argument("--expect-model-root", default="")
-    ap.add_argument("--model-root", default="", help="the model identity of recorded answers (with --recorded)")
-    ap.add_argument("--proposal-cache", type=pathlib.Path)
-    ap.add_argument("--recorded", type=pathlib.Path, help="replay recorded answers (no model is called)")
-    ap.add_argument("--record", type=pathlib.Path, help="write every model answer used to this file")
+    contract_p5.add_arguments(ap)
     ap.add_argument("--families", type=int, default=200)
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--paraphrase", type=float, default=0.5)
     ap.add_argument("--decoys", type=int, default=2)
     a = ap.parse_args(argv)
-    proposer = None
-    if a.model_url or a.recorded:
-        from context_runtime.contracts.relations import HttpTransport, LocalModelProposer, ProposalCache, offline_transport
-        entries = json.loads(a.recorded.read_text(encoding="utf-8")) if a.recorded else None
-        cache = ProposalCache(str(a.proposal_cache) if a.proposal_cache else None, entries)
-        transport = HttpTransport(a.model_url) if a.model_url else offline_transport
-        proposer = LocalModelProposer(transport, a.model_name or "recorded", model_root=a.model_root,
-                                      cache=cache, expected_root=a.expect_model_root)
+    proposer = contract_p5.make_proposer(a)
     t0 = time.perf_counter()
-    out = {"r2b1": r2b1(proposer),
-           "generated": generated(proposer, a.families, a.start, a.paraphrase, a.decoys)}
+    M = contract_p5.Measures()
+    out: Dict[str, object] = {"mode": a.p5, "r2b1": r2b1(proposer)}
+    out["generated"] = generated(proposer, a.families, a.start, a.paraphrase, a.decoys, M)
+    out["generated"]["measures"] = M.summary(proposer)
     out["seconds"] = round(time.perf_counter() - t0, 1)
-    if proposer is not None:
-        calls = [c for c in proposer.calls if not c.cached and not c.error]
-        secs = sorted(c.seconds for c in calls)
-        out["model"] = {"model": proposer.model_root, "prompt": proposer.extractor.version, "calls": len(calls),
-                        "cached": sum(c.cached for c in proposer.calls), "errors": sum(bool(c.error) for c in proposer.calls),
-                        "sentences": sum(c.sentences for c in proposer.calls if not c.error),
-                        "seconds_median": round(secs[len(secs) // 2], 3) if secs else None,
-                        "seconds_p95": round(secs[int(len(secs) * 0.95)], 3) if secs else None,
-                        "seconds_total": round(sum(secs), 1)}
-        if a.record:
-            used = {c.cache_key for c in proposer.calls if not c.error}
-            a.record.write_text(json.dumps({k: v for k, v in proposer.cache.entries().items() if k in used}, sort_keys=True, indent=1),
-                                encoding="utf-8")
+    if proposer is not None and a.record:
+        out["recorded_answers"] = contract_p5.write_recorded(proposer, a.record)
     print(json.dumps(out, indent=1))
     return 0
 

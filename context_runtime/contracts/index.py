@@ -28,6 +28,7 @@ from runtime_contracts.graph import GraphProvider, GraphScope
 from .graph import ContractGraph, FactsCache, build
 from .graph import now_iso as _now_iso
 from .model import Document
+from .confirm import ConfirmationStore
 from .proposals import RelationProposer
 
 #: Registration ids ending in this suffix are reserved: the indexer stages a replacement there (and refuses such an id).
@@ -49,12 +50,14 @@ class IndexReport:
 class ContractIndexer:
     """Builds and writes one registration's contract facts. Not thread-safe; one indexer per registration."""
 
-    def __init__(self, registration_id: str, *, proposer: Optional[RelationProposer] = None) -> None:
+    def __init__(self, registration_id: str, *, proposer: Optional[RelationProposer] = None,
+                 confirmations: Optional[ConfirmationStore] = None) -> None:
         if registration_id.endswith(STAGING_SUFFIX):
             raise ValueError(f"registration ids ending in {STAGING_SUFFIX!r} are reserved for index staging")
         self.registration_id = registration_id
         self.cache = FactsCache()
         self.proposer = proposer
+        self.confirmations = confirmations
         self.last: Optional[ContractGraph] = None
         self._previous: Optional[Tuple[list, list, list]] = None
         self._digests: Tuple[Tuple[str, str], ...] = ()
@@ -62,7 +65,8 @@ class ContractIndexer:
         self._written: Optional[Tuple[ContractGraph, str]] = None    # the graph this indexer last committed, and its snapshot id
 
     def build(self, documents: Iterable[Document]) -> ContractGraph:
-        self.last = build(self.registration_id, list(documents), proposer=self.proposer, cache=self.cache)
+        self.last = build(self.registration_id, list(documents), proposer=self.proposer, cache=self.cache,
+                          confirmations=self.confirmations)
         return self.last
 
     def index(self, provider: GraphProvider, scope: GraphScope, documents: Iterable[Document], *,

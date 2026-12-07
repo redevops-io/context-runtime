@@ -201,9 +201,8 @@ def test_s3_a_proposal_from_an_amender_signed_before_the_base_is_refuted():
     assert [o.state for o in g.proposals] == ["refuted"] and "predating" in g.proposals[0].reasons
 
 
-def test_only_the_verifier_activates_a_model_edge_or_node():
-    # P5: a model proposal that passes every check and whose target the sentence names is written ACTIVE (model extractor);
-    # a failing one is never written
+def test_proposals_never_write_an_active_model_edge_or_node():
+    # D-A7: a model proposal that passes every check is written DISABLED until a person accepts it; a failing one is not written
     a2 = amendment("Amendment No. 2", "June 1, 2022", "The Monthly Fee is amended to read USD 16,000.")
     s, v = a2.index("The Monthly Fee"), a2.index("USD 16,000")
     e = a2.index(".", v) + 1
@@ -215,7 +214,8 @@ def test_only_the_verifier_activates_a_model_edge_or_node():
     assert [o.state for o in g.proposals] == ["verified_model", "refuted", "refuted", "refuted"]
     nodes, edges, _ = g.items(SCOPE.ref, recorded_at=AT)
     model = [x for x in edges if x.provenance.extractor.kind is ExtractorKind.MODEL]
-    assert model and all(x.status is ItemStatus.ACTIVE for x in model)
+    assert model and all(x.status is ItemStatus.DISABLED for x in model)
+    assert all(n.status is ItemStatus.DISABLED for n in nodes if "#pc" in n.ref or "#pa" in n.ref)
     assert all(x.provenance.evidence_span.matches(a2[s:e]) for x in model)        # the good proposal only, at its own span
 
 

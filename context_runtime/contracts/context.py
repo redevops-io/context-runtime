@@ -22,7 +22,7 @@ from __future__ import annotations
 import threading
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from runtime_contracts.graph import (
     Completeness,
@@ -65,6 +65,9 @@ from .resolve import (
     Outcome,
     resolve_events,
 )
+from runtime_contracts.graph.analysis import AnalysisReason, DocumentAnalysis, FactAnalysis
+
+from ..activation import verification_state
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 
 #: The disclosed limit (owner decision 2026-12-06, "disclose now, P5 must close") carried by every in-force fact of a family with
@@ -146,7 +149,7 @@ def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope
     annotations = _annotations(snapshot, facts, texts)
     gaps = tuple(snapshot.unavailable[:20])
     return ResolvedContext(snapshot.snapshot_id, as_of, reader_scope, tuple(rc_passages), tuple(annotations),
-                           tuple(facts.values()), gaps)
+                           tuple(facts.values()), gaps, context_analysis(snapshot, {sid[0] for sid in dict.fromkeys(wanted)}))
 
 
 def _annotations(S: ScopeSnapshot, facts: Dict[str, ResolvedFact], texts) -> List[LineAnnotation]:
@@ -175,6 +178,60 @@ def _annotations(S: ScopeSnapshot, facts: Dict[str, ResolvedFact], texts) -> Lis
 
 
 # ------------------------------------------------------------------------------------------------ one slot
+def _verification(it: Item) -> VerificationState:
+    """How an item renders, decided by :mod:`context_runtime.activation` (a model item a person accepted is verified_human)."""
+    return verification_state(it.extractor.kind, verified=it.verified, confirmed=it.confirmation is not None)
+
+
+def _analysis(S: ScopeSnapshot, sid: Tuple[str, str], as_of: str) -> FactAnalysis:
+    """How completely the documents behind one slot were analysed as of ``as_of``: the family's notes (every slot), the
+    slot's own notes, and, for a note tied to a model proposal, only once that proposal could apply."""
+    sd, F = S.slots[sid], S.families[sid[0]]
+    per: Dict[Tuple[str, str, str], Dict[str, Any]] = {d: {"reasons": set(), "count": 0, "pending": 0} for d in F.documents}
+    for n in [*F.notes, *sd.notes]:
+        if n.doubt is not None and not n.doubt.live(as_of):
+            continue
+        x = per.setdefault(n.doc, {"reasons": set(), "count": 0, "pending": 0})
+        x["reasons"].add(n.reason)
+        x["count"] += n.count
+        x["pending"] += n.pending
+    docs = tuple(DocumentAnalysis(reg, sha, path, tuple(sorted(x["reasons"])), x["count"], x["pending"])
+                 for (reg, path, sha), x in sorted(per.items()))
+    fact_reasons = []
+    if S.unavailable or S.unavailable_registrations:
+        fact_reasons.append(AnalysisReason.NOT_PROCESSED)
+    if F.amended and not F.model_used:
+        fact_reasons.append(AnalysisReason.MODEL_NOT_USED)
+    return FactAnalysis(docs, tuple(fact_reasons))
+
+
+def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None) -> Tuple[DocumentAnalysis, ...]:
+    """Every document of the given families (default: the reader scope's) as analysed: the reasons and counts over all their
+    slots (undated), and an unindexed registration as not processed. Per question only the touched families are listed, so
+    question-time work stays bounded by what the question touches."""
+    per: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    keys = S.families.keys() if families is None else sorted(set(families))
+    for F in (S.families[k] for k in keys if k in S.families):
+        for d in F.documents:
+            per.setdefault(d, {"reasons": set(), "count": 0, "pending": 0})
+        notes = list(F.notes) + [n for key in F.slot_keys for n in S.slots[(F.key, key)].notes]
+        seen = set()
+        for n in notes:
+            if n.key:
+                if (n.doc, n.reason, n.key) in seen:
+                    continue                                 # one sentence or proposal counts once per document
+                seen.add((n.doc, n.reason, n.key))
+            x = per.setdefault(n.doc, {"reasons": set(), "count": 0, "pending": 0})
+            x["reasons"].add(n.reason)
+            x["count"] += n.count
+            x["pending"] += n.pending
+    out = [DocumentAnalysis(reg, sha, path, tuple(sorted(x["reasons"])), x["count"], x["pending"])
+           for (reg, path, sha), x in sorted(per.items())]
+    for reg in S.unavailable_registrations:
+        out.append(DocumentAnalysis(reg, "unindexed", "", (AnalysisReason.NOT_PROCESSED,)))
+    return tuple(out)
+
+
 _KIND = {"clause": EvidenceKind.CLAUSE, "definition": EvidenceKind.DEFINITION, "restatement": EvidenceKind.RESTATEMENT,
          "change": EvidenceKind.CHANGE, "precedence_clause": EvidenceKind.PRECEDENCE_CLAUSE, "heading": EvidenceKind.HEADING,
          "recital": EvidenceKind.RECITAL, "contract_id": EvidenceKind.CONTRACT_ID, "passage": EvidenceKind.PASSAGE}
@@ -238,9 +295,9 @@ class _SlotResolver:
             effective_from: str = "", superseded_by: str = "") -> EvidenceItem:
         it: Item = self.S.items[ref]
         value = it.value if value_from is None else value_from.value
-        ver = VerificationState.VERIFIED_RULE if it.verified else VerificationState.PROPOSED
+        ver = _verification(it)
         return EvidenceItem(ref, role, status, _KIND[it.kind], it.scope, it.registration_id, it.sha256, it.content_hash,
-                            it.span, it.extractor, ver, value, effective_from, superseded_by)
+                            it.span, it.extractor, ver, value, effective_from, superseded_by, it.confirmation)
 
     def _fact(self, sid: Tuple[str, str], out: Outcome) -> ResolvedFact:
         S = self.S
@@ -283,7 +340,7 @@ class _SlotResolver:
             base_scope = self._scope_of(F.base)
             for s in out.chain:
                 spans = tuple(sorted({S.items[s.event.ref].scope, base_scope}, key=lambda x: x.key()))
-                chain.append(ChainStep(s.event.ref, s.op, VerificationState.VERIFIED_RULE, spans, eff(s.event),
+                chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), spans, eff(s.event),
                                        ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
                                        s.precedence))
             for r in out.rules:
@@ -299,6 +356,10 @@ class _SlotResolver:
                 add(self._ev(rc.ref, EvidenceRole.REFERENCE, FactStatus.NOT_STATED, effective_from=eff(rc)))
             retro = sorted({(e.signed, S.items[e.ref].path) for e in out.retroactive})
             notes = [f"set retroactively by {p} signed {d}, after {self.as_of}" for d, p in retro]
+            for ref in sorted({c.ref for c in out.controlling} | {s.event.ref for s in out.chain}):
+                it = S.items[ref]
+                if it.confirmed_by:
+                    notes.append(f"a model reading of {it.path} confirmed by {it.confirmed_by}")
             if F.amended and not F.p5:
                 notes.append(UNRECOGNISED_WORDING)
                 gaps.append(UNRECOGNISED_WORDING)
@@ -326,7 +387,7 @@ class _SlotResolver:
             for r in out.rules:
                 add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
             for s in out.chain:
-                chain.append(ChainStep(s.event.ref, s.op, VerificationState.VERIFIED_RULE, (S.items[s.event.ref].scope,), "",
+                chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), (S.items[s.event.ref].scope,), "",
                                        ConditionState.UNKNOWN if s.condition == "unknown" else ConditionState.NOT_APPLICABLE,
                                        s.precedence))
             for a in out.alternatives:
@@ -341,7 +402,7 @@ class _SlotResolver:
                 basis.append(ResolutionBasis(BasisKind.NO_STATEMENT))
         return ResolvedFact(slot, self.as_of, st, tuple(ev.values()), self._completeness(sid), S.snapshot_id, self.reader,
                             value, tuple(chain), tuple(basis), tuple(alternatives), tuple(sorted(set(uncertainty), key=lambda u: u.value)),
-                            tuple(gaps))
+                            tuple(gaps), _analysis(S, sid, self.as_of))
 
     def _scheduled(self, out: Outcome, add: Callable[[EvidenceItem], None]) -> None:
         for e in out.scheduled:
@@ -351,6 +412,8 @@ class _SlotResolver:
 
     def _gap(self, d: Doubt) -> str:
         it = self.S.items[d.ref]
+        if it.note:
+            return f"a change in {it.path} may apply to this; {it.note}"[:480]
         why = {"ambiguous_target": "which provision it changes cannot be told",
                "membership_not_established": "whether that document belongs to this contract cannot be told",
                "proposed_only": "it was proposed by a model and is not verified"}.get(d.reason, "it could not be read")
@@ -391,8 +454,10 @@ class ReaderScopeResolver:
         with self._lock:
             reader = self._reader()
             cur = self._state(reader)
+            store = self._opts.get("confirmations")
             if self._snap is None or self._snap.reader_scope.digest != reader.digest or \
-                    {k: v for k, v in self._snap.members.items() if k in cur} != cur:
+                    {k: v for k, v in self._snap.members.items() if k in cur} != cur or \
+                    (store is not None and store.version != self._snap.confirmations_version):
                 regs = [r for r in self._sources() if reader.contains(r.scope)]
                 self._snap = link_scope(reader, regs, **self._opts)
                 self.relinks += 1

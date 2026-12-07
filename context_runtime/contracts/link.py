@@ -30,6 +30,8 @@ from . import text as T
 from .model import Change, DocumentFacts, Instrument, Span
 
 MAX_CHAIN = 8
+#: The version of the linking rules (family membership, slots, targets). Cached P5 outcomes are keyed by it.
+LINKER_VERSION = "1"
 
 
 @dataclass(frozen=True)

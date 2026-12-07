@@ -58,8 +58,10 @@ from runtime_contracts.graph import (
     ScopeRef,
 )
 from runtime_contracts.graph import x_contracts as X
+from runtime_contracts.graph.analysis import HumanConfirmation
 from runtime_contracts.graph.typed_value import TypedValue
 
+from ..activation import admits_event
 from . import text as T
 from .graph import RULE_EXTRACTOR, ContractGraph
 from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
@@ -67,7 +69,8 @@ from .model import Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
                         slot_options)
 from .resolve import Doubt, Event, Rule
-from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, verify_linked
+from .confirm import ConfirmationStore, Shown, accepted, shown_for, shown_for_negative
+from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VERIFIER_VERSION, verify_linked
 
 RESOLVER_VERSION = "2"
 MAX_REVOCATION_DEPTH = 16
@@ -123,6 +126,12 @@ class Item:
     extractor: Extractor = RULE_EXTRACTOR
     verified: bool = True
     value: Optional[TypedValue] = None
+    confirmation: Optional[HumanConfirmation] = None   # D-A7: a person accepted this model item under its current binding
+    note: str = ""                # what a reader must know about this item (a person's rejection, ...)
+
+    @property
+    def confirmed_by(self) -> str:
+        return f"{self.confirmation.person} on {self.confirmation.at}" if self.confirmation is not None else ""
 
     @property
     def locator(self) -> str:
@@ -131,6 +140,19 @@ class Item:
     @property
     def span(self) -> EvidenceSpan:
         return EvidenceSpan.of_quote(self.locator, self.quote)
+
+
+@dataclass(frozen=True)
+class AnalysisNote:
+    """Why one document was analysed in part for a slot (or, on a family, for every slot of it). A note tied to a doubt
+    counts only once the doubt is live."""
+
+    doc: Tuple[str, str, str]     # (registration, path, content hash)
+    reason: str                   # a runtime-contracts AnalysisReason value
+    count: int = 0                # sentences that could change the slot and are unresolved
+    pending: int = 0              # model-proposed changes waiting for a person
+    doubt: Optional[Doubt] = None
+    key: str = ""                 # what is counted (a sentence, a proposal): one document lists it once across slots
 
 
 @dataclass
@@ -146,6 +168,7 @@ class SlotData:
     doubts: List[Doubt] = field(default_factory=list)
     partial: List[str] = field(default_factory=list)                        # P5: reasons this slot alone is incomplete
     partial_records: Set[Tuple[str, str]] = field(default_factory=set)      # (registration, sha) read in part for this slot
+    notes: List[AnalysisNote] = field(default_factory=list)                 # why documents were analysed in part for it
 
 
 @dataclass
@@ -161,6 +184,10 @@ class FamilyData:
     spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
     amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
     p5: bool = False                                          # every member besides the base was read with model assistance
+    notes: List[AnalysisNote] = field(default_factory=list)   # family-wide: documents analysed in part for every slot
+    documents: List[Tuple[str, str, str]] = field(default_factory=list)   # (registration, path, sha) of every member
+    model_used: bool = False                                  # a proposer was configured for this snapshot
+    slot_keys: List[str] = field(default_factory=list)        # the family's slots
     p5_unavailable: List[str] = field(default_factory=list)   # members the proposer could not read
 
 
@@ -183,6 +210,8 @@ class ScopeSnapshot:
     scopes: Dict[str, ScopeRef] = field(default_factory=dict)  # registration id -> scope
     by_ref: Dict[str, Tuple[str, str]] = field(default_factory=dict)   # slot ref -> slot id
     sentence_outcomes: List[SentenceOutcome] = field(default_factory=list)   # P5: what each offered sentence did
+    confirmable: List[Tuple["Shown", bool]] = field(default_factory=list)     # D-A7: (what a person is shown, accepted now)
+    confirmations_version: int = -1                                         # the store's version this snapshot applied
 
     # ------------------------------------------------------------------ lookups (question time; no corpus scan)
     def slots_named(self, question: str) -> List[Tuple[str, str]]:
@@ -330,9 +359,10 @@ def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
 # ------------------------------------------------------------------------------------------------ the linker
 class _Builder:
     def __init__(self, reader: X.ReaderScope, regs: Sequence[RegistrationFacts], policy: Optional[LinkPolicy],
-                 proposer: Optional[RelationProposer], outcome_cache: Optional[OutcomeCache] = None) -> None:
+                 proposer: Optional[RelationProposer], outcome_cache: Optional[OutcomeCache] = None,
+                 confirmations: Optional[ConfirmationStore] = None) -> None:
         self.reader, self.regs, self.policy, self.proposer = reader, regs, policy, proposer
-        self.outcome_cache = outcome_cache
+        self.outcome_cache, self.confirmations = outcome_cache, confirmations
         self.p5: Optional[Tuple[Set[str], Set[str], List[SentenceOutcome], Dict[str, List[Candidate]]]] = None
         self.qual: Dict[str, Tuple[RegistrationFacts, Document]] = {}
         self.docs: Dict[str, Document] = {}
@@ -368,6 +398,12 @@ class _Builder:
         L = link(facts, self.policy)
         assertions, changes = verify_linked(self.docs, L)
         self.L, self.S = L, S
+        self.applied_confirmations: List[str] = []
+        self.rules_candidates: Dict[str, List[Candidate]] = {}
+        if self.proposer is None:
+            for cs in candidates_of(L, self.docs).values():
+                for c in cs:
+                    self.rules_candidates.setdefault(c.path, []).append(c)
         proposals = []
         if self.proposer is not None and callable(getattr(self.proposer, "read", None)):
             self.p5 = self._read_with_model(L)
@@ -384,6 +420,14 @@ class _Builder:
                 S.labels.setdefault(toks[0], []).append((toks, sid))
         for k in S.spans:
             S.spans[k].sort()
+        if self.confirmations is not None:
+            S.confirmations_version = self.confirmations.version
+        if self.proposer is not None or self.applied_confirmations:
+            # what the model read and which confirmations applied are part of what this snapshot answers from
+            S.snapshot_id = content_hash({"schema": SCOPE_SCHEMA, "base": S.snapshot_id, "verifier": VERIFIER_VERSION,
+                                          "proposer": [getattr(getattr(self.proposer, "extractor", None), "id", ""),
+                                                       getattr(getattr(self.proposer, "extractor", None), "version", "")],
+                                          "confirmations": sorted(self.applied_confirmations)})
         return S
 
     # refs ---------------------------------------------------------------------------------------------------------------
@@ -392,12 +436,12 @@ class _Builder:
         return X.instrument_ref(r.registration_id, d.path, d.sha256)
 
     def item(self, ref: str, span: Span, kind: str, *, value: Optional[TypedValue] = None, verified: bool = True,
-             extractor: Extractor = RULE_EXTRACTOR) -> str:
+             extractor: Extractor = RULE_EXTRACTOR, confirmation: Optional[HumanConfirmation] = None, note: str = "") -> str:
         if ref in self.S.items:
             return ref
         r, d = self.qual[span.path]
         self.S.items[ref] = Item(ref, r.scope, r.registration_id, d.path, d.sha256, self.chash[span.path], span.start, span.end,
-                                 span.quote, kind, extractor, verified, value)
+                                 span.quote, kind, extractor, verified, value, confirmation, note)
         return ref
 
     def index(self, span: Span, sid: Tuple[str, str], ref: str) -> None:
@@ -419,17 +463,24 @@ class _Builder:
             members = L.members(fam)
             F = FamilyData(fam, fref, fam, members, amended=any(q != fam for q in members))
             S.families[fam] = F
+            F.model_used = self.proposer is not None
             for q in members:
                 r, d = self.qual[q]
+                doc = (r.registration_id, d.path, d.sha256)
+                F.documents.append(doc)
                 F.spans.add(r.scope)
                 f = L.facts[q]
                 if self.p5 is not None and q in self.p5[0]:
-                    why = self._family_wide_reasons(q)                 # P5 decides the value sentences per slot
+                    reasons = self._family_wide_reasons(q)             # P5 decides the value sentences per slot
                 else:
-                    unread = [s for (p, _i, _k) in L.unread_statements if p == q for s in [_k]]
-                    why = list(f.partial_reasons) + ([f"{len(unread)} value statement(s) without change wording"] if unread else [])
-                    if self.p5 is not None and q != fam and q in self.p5[1]:
+                    reasons = self._rules_reasons(q)
+                    if q != fam and self.p5 is not None and q in self.p5[1]:
                         F.p5_unavailable.append(d.path)
+                        F.notes.append(AnalysisNote(doc, "model_unavailable", len(self.p5[3].get(q, []))))
+                    elif q != fam and self.proposer is None and self.rules_candidates.get(q):
+                        F.notes.append(AnalysisNote(doc, "model_not_used", len(self.rules_candidates[q])))
+                why = [t for t, _r, _n in reasons]
+                F.notes.extend(AnalysisNote(doc, rsn, n) for _t, rsn, n in reasons)
                 partial = bool(why)
                 F.coverage.append(CoverageRecord(r.registration_id, d.sha256, COVERAGE_RELATION,
                                                  CoverageStatus.PARTIAL if partial else CoverageStatus.COMPLETE))
@@ -453,6 +504,7 @@ class _Builder:
             for key, _info in sorted(L.slots.get(fam, {}).items()):
                 label = key
                 S.slots[(fam, key)] = SlotData(fam, fref, key, label)
+                F.slot_keys.append(key)
         # statements
         counts: Dict[str, int] = {}
         for a in assertions:
@@ -520,6 +572,8 @@ class _Builder:
             sd.events.append(Event(ref, op, q, "change", c.value, t.effective, t.earliest, t.expires, inst.executed or "", idx,
                                    target=target, ref_slot=v.ref_key, condition=t.condition))
             self.index(c.span, (fam, sd.key), ref)
+        if self.p5 is not None:
+            self._model_readings(timing)                 # before revocations and restatements reach the slots' events
         # a restatement that restates and supersedes ends every slot of the family from its effective date; what it states again
         # (its own statements, after the marker) applies from then on
         for fam, q, idx, ref, t in restates:
@@ -584,8 +638,6 @@ class _Builder:
             cands = self._unknown_candidates(u.path)
             if cands:
                 self._unestablished(u.path, cands, timing[u.path], change_ref)
-        if self.p5 is not None:
-            self._model_readings(timing)
         for o in proposals:
             if o.state not in (PROPOSED, VERIFIED_MODEL):
                 continue
@@ -620,17 +672,44 @@ class _Builder:
             by_path.setdefault(c.path, []).append(c)
         return covered, unavailable, outcomes, by_path
 
-    def _family_wide_reasons(self, q: str) -> List[str]:
+    def _bounds(self, q: str) -> List[Tuple[str, str, int]]:
+        """The extractor's own bounds that cut the reading of ``q``: (text, analysis reason, count)."""
+        out = []
+        for r in self.L.facts[q].partial_reasons:
+            if re.match(r"^\d+ sentence\(s\) with change wording were not read", r):
+                continue
+            out.append((r, "timeout" if "watchdog" in r else "truncated", 0))
+        return out
+
+    def _rules_reasons(self, q: str) -> List[Tuple[str, str, int]]:
+        """Why ``q`` is read in part for every slot of its family when only the rules read it."""
+        L = self.L
+        f = L.facts[q]
+        out = self._bounds(q)
+        if f.unresolved:
+            out.append((f"{len(f.unresolved)} sentence(s) with change wording were not read "
+                        f"({', '.join(sorted({x.reason for x in f.unresolved}))})", "unread_candidates", len(f.unresolved)))
+        unread = [k for (p, _i, k) in L.unread_statements if p == q]
+        if unread:
+            out.append((f"{len(unread)} value statement(s) without change wording", "unread_candidates", len(unread)))
+        return out
+
+    def _family_wide_reasons(self, q: str) -> List[Tuple[str, str, int]]:
         """Why a member read with model assistance is still read in part for every slot of its family: the extractor's bounds,
-        and sentences with change wording or structure no rule reads. Value sentences offered to the proposer are not among
-        them; they are decided per slot."""
+        sentences with change wording or structure no rule reads, and value sentences that were never offered to the proposer
+        (too many). Value sentences that were offered are decided per slot."""
         f = self.L.facts[q]
         offered = {(c.start, c.end) for c in self.p5[3].get(q, [])}
         rest = [u for u in f.unresolved if not (u.reason == "unread_value" and (u.span.start, u.span.end) in offered)]
-        why = [r for r in f.partial_reasons if not re.match(r"^\d+ sentence\(s\) with change wording were not read", r)]
+        out = self._bounds(q)
         if rest:
-            why.append(f"{len(rest)} sentence(s) with change wording were not read ({', '.join(sorted({x.reason for x in rest}))})")
-        return why
+            out.append((f"{len(rest)} sentence(s) with change wording were not read ({', '.join(sorted({x.reason for x in rest}))})",
+                        "unread_candidates", len(rest)))
+        never = [x for x in f.statements if (x.span.start, x.span.end) not in offered]
+        if never:                                        # a value sentence never offered to the proposer (too many of them)
+            out.append((f"{len(never)} value statement(s) without change wording were not offered for reading", "truncated",
+                        len(never)))
+        return out
 
     def _model_readings(self, timing: Dict[str, "Timing"]) -> None:
         """Per-slot effects of the offered sentences of covered members: admitted proposals make their slot unresolved, and
@@ -642,6 +721,19 @@ class _Builder:
             if c.path not in covered or c.family not in S.families:
                 continue
             r, d = self.qual[c.path]
+            doc = (r.registration_id, d.path, d.sha256)
+            if so.verdict == "model_negative" and not c.hostile:
+                shown = shown_for_negative(c, self.L, lambda q: (self.qual[q][0].registration_id, self.qual[q][1].path,
+                                                                 self.qual[q][1].sha256), self.proposer.extractor)
+                applied, _decision = accepted(self.confirmations, shown)
+                S.confirmable.append((shown, applied is not None))
+                if applied is not None:
+                    self.applied_confirmations.append(applied.binding)
+                    continue                                 # a person confirmed that it changes none of the terms
+                for key in so.blocked:
+                    sd = S.slots.get((c.family, key))
+                    if sd is not None:
+                        sd.notes.append(AnalysisNote(doc, "unconfirmed", 0, 1, key=c.id))
             for key in so.blocked:
                 sd = S.slots.get((c.family, key))
                 if sd is None:
@@ -649,21 +741,53 @@ class _Builder:
                 sd.partial.append(f"{d.path} has a sentence that may change this term and could not be read ({so.verdict}): "
                                   f"{c.quote[:160]}"[:480])
                 sd.partial_records.add((r.registration_id, d.sha256))
+                sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256),
+                                             "model_negative" if so.verdict == "model_negative" else "unread_candidates", 1,
+                                             key=c.id))
             for o in so.verified:
                 ch = o.change
                 if ch is None or (c.family, ch.target_key) not in S.slots:
                     continue
-                span = ch.change.span
-                clause = ch.change.clause
-                ref = self.item(f"{X.provision_ref(self.inst_ref(c.path), clause)}#pc{span.start}", span, "change", verified=False,
-                                extractor=o.proposal.proposer, value=ch.change.value)
-                t = timing[c.path]
-                eff, earliest = t.effective, t.earliest
-                if o.effective_date:                             # a date the sentence states: never later than it says
-                    eff = min(x for x in (eff, o.effective_date) if x) if eff else None
-                    earliest = min(x for x in (earliest, o.effective_date) if x)
-                self._doubt(c.family, [ch.target_key], Doubt(ref, c.path, "proposed_only", eff, earliest,
-                                                             ch.change.value if ch.change.op == "set" else None), span)
+                self._model_change(c, so, o, timing)
+
+    def _model_change(self, c: Candidate, so: SentenceOutcome, o, timing: Dict[str, "Timing"]) -> None:
+        """An admitted model proposal: a doubt of its slot (withheld, with the proposed value as a candidate), or, for a
+        ``verified_model`` set or delete a named person accepted under its current binding (D-A7), an event of its slot."""
+        S, L = self.S, self.L
+        ch = o.change
+        sd = S.slots[(c.family, ch.target_key)]
+        span = ch.change.span
+        r, d = self.qual[c.path]
+        t = timing[c.path]
+        eff, earliest = t.effective, t.earliest
+        if o.effective_date:                             # a date the sentence states: never later than it says
+            eff = min(x for x in (eff, o.effective_date) if x) if eff else None
+            earliest = min(x for x in (earliest, o.effective_date) if x)
+        decision, applied = "", None
+        shown = shown_for(o, L, lambda q: (self.qual[q][0].registration_id, self.qual[q][1].path, self.qual[q][1].sha256),
+                          sd.label)
+        if shown is not None:
+            applied, decision = accepted(self.confirmations, shown)
+            S.confirmable.append((shown, applied is not None))
+        base_ref = f"{X.provision_ref(self.inst_ref(c.path), ch.change.clause)}#pc{span.start}"
+        if applied is not None and admits_event(o.proposal.proposer.kind, verified=True, confirmed=True):
+            record = HumanConfirmation(applied.person, applied.at, applied.binding, applied.shown.verifier_version,
+                                       tuple(x[2] for x in applied.shown.family_documents))
+            ref = self.item(base_ref + "h", span, "change", value=ch.change.value, verified=True, extractor=o.proposal.proposer,
+                            confirmation=record)
+            when = o.effective_date or t.effective           # the sentence's own date, when it states one
+            sd.events.append(Event(ref, ch.change.op, c.path, "change", ch.change.value if ch.change.op == "set" else None,
+                                   when, o.effective_date or t.earliest, t.expires, L.facts[c.path].instrument.executed or "",
+                                   100_000 + span.start, condition=t.condition))
+            self.index(span, (c.family, sd.key), ref)
+            self.applied_confirmations.append(applied.binding)
+            return
+        note = "a person rejected this model reading; the sentence may still change this term" if decision == "reject" else ""
+        ref = self.item(base_ref, span, "change", verified=False, extractor=o.proposal.proposer, value=ch.change.value, note=note)
+        doubt = Doubt(ref, c.path, "proposed_only", eff, earliest, ch.change.value if ch.change.op == "set" else None)
+        self._doubt(c.family, [ch.target_key], doubt, span)
+        sd.notes.append(AnalysisNote((r.registration_id, d.path, d.sha256), "unconfirmed", 1,
+                                     1 if shown is not None and decision != "reject" else 0, doubt, key=f"{c.id}:{sd.key}"))
 
     def _candidate_slots(self, fam: str, candidates: Sequence[str], slot_of_change) -> Optional[List[str]]:
         """The slots an unresolved change may name; None when they cannot be told (then: every slot of the family)."""
@@ -772,7 +896,8 @@ class _Builder:
 
 def link_scope(reader_scope: X.ReaderScope, registrations: Iterable[RegistrationFacts], *,
                policy: Optional[LinkPolicy] = None, proposer: Optional[RelationProposer] = None,
-               outcome_cache: Optional[OutcomeCache] = None) -> ScopeSnapshot:
+               outcome_cache: Optional[OutcomeCache] = None,
+               confirmations: Optional[ConfirmationStore] = None) -> ScopeSnapshot:
     """Link one reader's registrations and index every slot. Every registration must be a scope of ``reader_scope``; a scope
     of the reader scope with no registration given is reported unavailable (its facts are unknown, so every fact is
     incomplete)."""
@@ -788,7 +913,7 @@ def link_scope(reader_scope: X.ReaderScope, registrations: Iterable[Registration
     for s in reader_scope.scopes:
         if s.key() not in keys:
             regs.append(RegistrationFacts.unavailable(s, content_hash({"unindexed": s.canonical_form()}), "not indexed"))
-    return _Builder(reader_scope, regs, policy, proposer, outcome_cache).run()
+    return _Builder(reader_scope, regs, policy, proposer, outcome_cache, confirmations).run()
 
 
 def registration_of(graph: ContractGraph, scope: ScopeRef, snapshot_id: str) -> RegistrationFacts:

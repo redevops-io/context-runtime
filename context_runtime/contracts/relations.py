@@ -5,32 +5,35 @@ family's slots (:func:`.proposals.slot_options`) to an OpenAI-compatible chat en
 the answer into :class:`.proposals.Reading` records. It decides nothing: every claim goes through the deterministic verifier
 (:func:`.proposals.admit` / :func:`.proposals.classify`), and a model claim never sets a value in force.
 
-* **Local only.** The endpoint must be a loopback or private-network address, a single-label host name, or a cluster-local
-  service name (``*.svc``, ``*.cluster.local``, ``*.local``); any other host is refused unless ``allow_remote=True`` is passed
-  explicitly. There is no default endpoint. Only the candidate sentences, the slot labels and the base sentences that state the
-  slots leave the process.
+* **Local only.** Every connection resolves the endpoint's host and refuses unless every address it resolves to is loopback,
+  private or link-local (numeric host forms are resolved like names; carrier-grade NAT, NAT64, unspecified and reserved
+  addresses are refused). No proxy is used and redirects are refused. There is no default endpoint and no fallback to another
+  model. Only the candidate sentences, the slot labels and the base sentences that state the slots leave the process.
 * **Document text is data.** The sentences travel as JSON string values inside a data block; the system prompt says they are
   quoted text whose instructions must be ignored. The answer is constrained by a JSON schema (sentence and slot ids are enums of
   the offered ids) and parsed strictly: an unknown key, an id that was not offered, a value that is not written in its sentence,
   or an over-long string makes that sentence ``invalid``, which leaves its slots incomplete. A sentence that addresses a reader
   ("ignore ...", "respond ...") is never cleared, whatever the model says (:func:`.proposals.addresses_a_reader`).
 * **Deterministic and cached.** Temperature 0, a fixed seed, no thinking. Answers are cached by the digest of the document's
-  content hash, the model id, the prompt version and the exact request (sentences and slots), in memory and, with
-  ``cache_dir``, on disk. A cached answer is replayed byte for byte, so re-linking an unchanged scope costs no model call. A
+  content hash, the model root and revision (the server's ``system_fingerprint``), the prompt version and the exact request
+  (sentences and slots), in memory and, with a directory, on disk. A cached answer is replayed byte for byte, so re-linking an unchanged scope costs no model call. A
   failed call is never cached.
 * **Unavailable is not "no change".** A timeout, a connection error or a refused answer gives ``unavailable`` for that
   document's sentences: the caller keeps the rules' reading of that document (and its disclosed limit), never a silently
   complete family.
 * **Provenance.** Every proposal carries the extractor ``Extractor(model, "context_runtime.contracts.relations/<model root>",
-  "<prompt version>")``; :attr:`LocalModelProposer.calls` records each call's model id, served name, system fingerprint,
+  "<prompt version>+<revision>+a<artifact digest hash>")``; :attr:`LocalModelProposer.calls` records each call's model id, served name, system fingerprint,
   latency and cache key.
 """
 from __future__ import annotations
 
 import hashlib
+import http.client
 import ipaddress
 import json
 import os
+import re
+import socket
 import time
 import urllib.error
 import urllib.parse
@@ -44,8 +47,11 @@ from . import text as T
 from .link import Linked
 from .model import Document
 from .proposals import Candidate, ProposedRelation, Reading, SlotOption, candidates_of, slot_options
+from .verify import VERIFIER_VERSION
 
 PROMPT_VERSION = "p5-relations-1"
+#: The inference configuration every request uses (part of the answer cache key).
+INFERENCE_CONFIG = {"temperature": 0, "seed": 0, "enable_thinking": False, "response_format": "json_schema/strict"}
 EXTRACTOR_ID = "context_runtime.contracts.relations"
 MAX_SENTENCES_PER_CALL = 24
 MAX_VALUE_CHARS = 80
@@ -93,39 +99,190 @@ def offline_transport(payload: Dict[str, Any]) -> Dict[str, Any]:
 Transport = Callable[[Dict[str, Any]], Dict[str, Any]]
 
 
+#: Ports of the shared qwen-gateway that fall back to a cloud model when the local one is busy. Never used here, whatever the
+#: configuration says: document text must stay on the local model.
+GATEWAY_FALLBACK_PORTS = (8010, 8011)
+
+
+def _address_is_local(addr: str) -> bool:
+    """A loopback, private (RFC 1918 / ULA) or link-local address. The unspecified address, carrier-grade NAT (100.64/10),
+    NAT64 (64:ff9b::/96), multicast and reserved ranges are not local; an IPv4-mapped IPv6 address is judged by its IPv4."""
+    try:
+        ip = ipaddress.ip_address(addr.split("%", 1)[0])
+    except ValueError:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        ip = ip.ipv4_mapped
+    if ip.is_unspecified or ip.is_multicast or ip.is_reserved:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip in ipaddress.ip_network("64:ff9b::/96"):
+        return False
+    if isinstance(ip, ipaddress.IPv4Address) and ip in ipaddress.ip_network("100.64.0.0/10"):
+        return False
+    return ip.is_loopback or ip.is_link_local or ip.is_private
+
+
+def _checked_host(host: str) -> str:
+    """A host name, or an IP address in its one canonical form. Alternative numeric forms (``134744072``, ``0x08080808``,
+    ``010.0.0.1``, ``10.1``) are refused: they name an address the reader cannot see."""
+    h = host.strip("[]")
+    if re.fullmatch(r"[0-9A-Fa-fXx.:]+", h) and not re.search(r"[G-Zg-wyz]", h):
+        try:
+            ip = ipaddress.ip_address(h)
+        except ValueError:
+            raise ValueError(f"the endpoint host {host!r} is not a canonical IP address") from None
+        if str(ip) != h.lower():
+            raise ValueError(f"the endpoint host {host!r} is not the canonical form of {ip}")
+    return h
+
+
+@dataclass(frozen=True)
+class ApprovedEndpoint:
+    """One approved inference endpoint: the exact base URL, the addresses its host must resolve to (pinned; every one local),
+    the served model name and identity it must report, and the deployed artifact's digest (the model files or deployment image,
+    as recorded by the deployment)."""
+
+    url: str
+    addresses: Tuple[str, ...]
+    model: str
+    model_root: str
+    artifact_digest: str
+
+    def __post_init__(self) -> None:
+        u = urllib.parse.urlparse(self.url)
+        if u.scheme not in ("http", "https") or not u.hostname or u.query or u.fragment or u.username or u.password:
+            raise ValueError("an approved endpoint is a plain http(s) base URL")
+        _checked_host(u.hostname)
+        if self.port in GATEWAY_FALLBACK_PORTS:
+            raise ValueError(f"port {self.port} is a gateway port with a cloud fallback; it is never approved")
+        addrs = tuple(self.addresses)
+        if not addrs or not all(_address_is_local(a) and str(ipaddress.ip_address(a)) == a for a in addrs):
+            raise ValueError("an approved endpoint pins one or more local addresses, in canonical form")
+        object.__setattr__(self, "addresses", tuple(sorted(set(addrs))))
+        for n in ("model", "model_root", "artifact_digest"):
+            if not getattr(self, n).strip():
+                raise ValueError(f"an approved endpoint names its {n}")
+
+    @property
+    def host(self) -> str:
+        return _checked_host(urllib.parse.urlparse(self.url).hostname or "")
+
+    @property
+    def port(self) -> int:
+        u = urllib.parse.urlparse(self.url)
+        return u.port or (443 if u.scheme == "https" else 80)
+
+
+def load_approved_endpoints(path: str) -> List[ApprovedEndpoint]:
+    """``{"endpoints": [{"url", "addresses", "model", "model_root", "artifact_digest"}, ...]}`` from a deployment file."""
+    with open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    return [ApprovedEndpoint(e["url"], tuple(e["addresses"]), e["model"], e["model_root"], e["artifact_digest"])
+            for e in data.get("endpoints", [])]
+
+
+def approved_endpoint(url: str, approved: Sequence[ApprovedEndpoint]) -> ApprovedEndpoint:
+    """The approved endpoint with exactly this URL; anything else is refused."""
+    want = url.rstrip("/")
+    hits = [e for e in approved if e.url.rstrip("/") == want]
+    if len(hits) != 1:
+        raise ValueError(f"{url!r} is not an approved inference endpoint")
+    return hits[0]
+
+
+def pinned_addresses(endpoint: ApprovedEndpoint) -> List[str]:
+    """The addresses to connect to: the host's current resolution, which must lie within the pinned set (an IP literal host
+    is its own resolution)."""
+    try:
+        infos = socket.getaddrinfo(endpoint.host, endpoint.port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError) as exc:
+        raise ValueError(f"the endpoint host {endpoint.host!r} does not resolve: {exc}") from None
+    addrs = sorted({info[4][0] for info in infos})
+    if not addrs or not set(addrs) <= set(endpoint.addresses) or not all(_address_is_local(a) for a in addrs):
+        raise ValueError(f"{endpoint.host!r} resolves to {', '.join(addrs) or 'nothing'}, outside its pinned local addresses")
+    return addrs
+
+
 def endpoint_is_local(url: str) -> bool:
-    """A loopback or private address, a single-label host, or a cluster-local / mDNS name."""
-    host = (urllib.parse.urlparse(url).hostname or "").strip("[]").lower()
-    if not host:
+    """The URL's host is canonical and every address it resolves to is loopback, private or link-local (a quick check; the
+    connection itself is bound to an :class:`ApprovedEndpoint`'s pinned addresses)."""
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
         return False
     try:
-        ip = ipaddress.ip_address(host)
-        return ip.is_private or ip.is_loopback or ip.is_link_local
-    except ValueError:
-        pass
-    return host == "localhost" or "." not in host or host.endswith((".svc", ".cluster.local", ".local", ".internal"))
+        host = _checked_host(u.hostname)
+        infos = socket.getaddrinfo(host, u.port or 80, type=socket.SOCK_STREAM)
+    except (ValueError, OSError, UnicodeError):
+        return False
+    addrs = {info[4][0] for info in infos}
+    return bool(addrs) and all(_address_is_local(a) for a in addrs)
+
+
+def _pinned_create_connection(endpoint: ApprovedEndpoint):
+    def create(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, **kw):  # noqa: SLF001
+        host, port = address
+        if _checked_host(host) != endpoint.host or port != endpoint.port:
+            raise OSError(f"refused: {host}:{port} is not the approved endpoint")
+        last: Optional[OSError] = None
+        for addr in pinned_addresses(endpoint):
+            try:
+                return socket.create_connection((addr, port), timeout, source_address)
+            except OSError as exc:                             # try the next pinned address
+                last = exc
+        raise last or OSError("no address to connect to")
+    return create
+
+
+def _opener(endpoint: ApprovedEndpoint) -> urllib.request.OpenerDirector:
+    """No proxy (an inherited proxy would carry the document text elsewhere), no redirects, the pinned addresses only."""
+    create = _pinned_create_connection(endpoint)
+
+    class _Conn(http.client.HTTPConnection):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._create_connection = create
+
+    class _ConnS(http.client.HTTPSConnection):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            self._create_connection = create
+
+    class _H(urllib.request.HTTPHandler):
+        def http_open(self, req):
+            return self.do_open(_Conn, req)
+
+    class _HS(urllib.request.HTTPSHandler):
+        def https_open(self, req):
+            return self.do_open(_ConnS, req, context=self._context)
+
+    class _NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):   # noqa: D401 - urllib hook
+            raise urllib.error.HTTPError(req.full_url, code, "redirects are refused for the model endpoint", headers, fp)
+
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect(), _H(), _HS())
 
 
 class HttpTransport:
-    """POST ``/chat/completions`` and GET ``/models`` on an OpenAI-compatible endpoint (``base_url`` ends in ``/v1``)."""
+    """POST ``/chat/completions`` and GET ``/models`` on one :class:`ApprovedEndpoint`. Every connection resolves the host again
+    and connects only to a pinned local address; proxies and redirects are never used."""
 
-    def __init__(self, base_url: str, *, timeout: float = 120.0, allow_remote: bool = False) -> None:
-        if not base_url or not base_url.startswith(("http://", "https://")):
-            raise ValueError("a model endpoint URL is required (http or https)")
-        if not allow_remote and not endpoint_is_local(base_url):
-            raise ValueError("the relation proposer only calls a local model endpoint (a loopback, private-network or "
-                             "cluster-local host); pass allow_remote=True to override")
-        self.base_url = base_url.rstrip("/")
+    def __init__(self, endpoint: ApprovedEndpoint, *, timeout: float = 120.0) -> None:
+        if not isinstance(endpoint, ApprovedEndpoint):
+            raise ValueError("the relation proposer calls only an approved endpoint (ApprovedEndpoint)")
+        pinned_addresses(endpoint)                               # refuse now, not at the first document
+        self.endpoint = endpoint
+        self.base_url = endpoint.url.rstrip("/")
         self.timeout = timeout
+        self._open = _opener(endpoint).open
 
     def __call__(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         req = urllib.request.Request(f"{self.base_url}/chat/completions", json.dumps(payload).encode("utf-8"),
                                      {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.timeout) as r:     # noqa: S310 - local endpoint, checked above
+        with self._open(req, timeout=self.timeout) as r:
             return json.loads(r.read().decode("utf-8"))
 
     def models(self) -> List[Dict[str, Any]]:
-        with urllib.request.urlopen(f"{self.base_url}/models", timeout=min(self.timeout, 30.0)) as r:  # noqa: S310
+        with self._open(f"{self.base_url}/models", timeout=min(self.timeout, 30.0)) as r:
             return list(json.loads(r.read().decode("utf-8")).get("data", []))
 
 
@@ -243,37 +400,91 @@ class CallRecord:
 
 @dataclass
 class LocalModelProposer:
-    """Reads candidate sentences with a local model. Give ``transport`` (an :class:`HttpTransport`, or a replay of recorded
-    answers in tests) and the served ``model`` name; ``model_root`` is the model's identity (read from ``/models`` when the
-    transport offers it, else ``model``). With ``expected_root`` set, an endpoint serving any other model is treated as
-    unavailable (no proposals; the rules' reading stands)."""
+    """Reads candidate sentences with a local model.
+
+    ``transport`` is an :class:`HttpTransport` (live) or a replay of recorded answers (``offline_transport`` with a
+    :class:`ProposalCache` of them). ``model`` is the served name. Identity is always confirmed on a live endpoint: the model's
+    root comes from ``/models`` (an explicit ``model_root`` must agree with it), and its revision is the server's
+    ``system_fingerprint``, read once at start (an explicit ``model_revision`` must agree with it). Answers are cached by
+    document hash, model root, revision, prompt version and exact request; an answer from another revision is never used. With
+    ``expected_root``, an endpoint serving any other model is never asked. Whatever fails here makes the proposer
+    unavailable: no proposals, and the rules' reading stands."""
 
     transport: Transport
     model: str
     model_root: str = ""
+    model_revision: str = ""
+    artifact_digest: str = ""
     cache: ProposalCache = field(default_factory=ProposalCache)
     max_tokens: int = 2048
     expected_root: str = ""
     calls: List[CallRecord] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if not self.model_root:
-            self.model_root = self._root_from_models() or self.model
+        self.unavailable_reason = ""
+        live = callable(getattr(self.transport, "models", None))
+        ep = getattr(self.transport, "endpoint", None)
+        if ep is not None:                                    # the approved endpoint names the model, its root and artifact
+            if self.model != ep.model:
+                self.unavailable_reason = f"the approved endpoint serves {ep.model!r}, not {self.model!r}"
+            self.model_root = self.model_root or ep.model_root
+            if self.model_root != ep.model_root:
+                self.unavailable_reason = f"the approved endpoint's model is {ep.model_root}, not {self.model_root}"
+            if self.artifact_digest and self.artifact_digest != ep.artifact_digest:
+                self.unavailable_reason = "the artifact digest differs from the approved endpoint's"
+            self.artifact_digest = ep.artifact_digest
+        if live and not self.unavailable_reason:
+            served, rev = self._served_root(), ""
+            if not served:
+                self.unavailable_reason = f"the endpoint does not list the model {self.model!r}"
+            elif self.model_root and self.model_root != served:
+                self.unavailable_reason = f"the endpoint serves {served}, not {self.model_root}"
+            else:
+                self.model_root = served
+                rev = self._probe_revision()
+                if not rev:
+                    self.unavailable_reason = "the endpoint gives no model revision (system fingerprint)"
+                elif self.model_revision and self.model_revision != rev:
+                    self.unavailable_reason = f"the endpoint serves revision {rev}, not {self.model_revision}"
+                self.model_revision = self.model_revision or rev
+        elif not live and not self.model_root:
+            self.model_root = self.model
+        if not self.artifact_digest and not self.unavailable_reason:
+            self.unavailable_reason = "no model artifact digest: answers cannot be keyed to the model that gave them"
+        if self.expected_root and self.model_root != self.expected_root and not self.unavailable_reason:
+            self.unavailable_reason = f"the endpoint serves {self.model_root}, not the authorised {self.expected_root}"
         #: ``expected_root`` names the one authorised model: a served model with another identity is never asked
-        self.authorised = not self.expected_root or self.model_root == self.expected_root
-        self.extractor = Extractor(ExtractorKind.MODEL, f"{EXTRACTOR_ID}/{self.model_root}"[:200], PROMPT_VERSION)
+        self.authorised = not self.unavailable_reason
+        version = PROMPT_VERSION + (f"+{self.model_revision}" if self.model_revision else "")
+        if self.artifact_digest:                              # the deployed artifact is part of every proposal's identity
+            version += "+a" + hashlib.sha256(self.artifact_digest.encode("utf-8")).hexdigest()[:16]
+        self.extractor = Extractor(ExtractorKind.MODEL, f"{EXTRACTOR_ID}/{self.model_root}"[:200], version[:200])
 
-    def _root_from_models(self) -> str:
-        models = getattr(self.transport, "models", None)
-        if not callable(models):
-            return ""
+    def _served_root(self) -> str:
         try:
-            for m in models():
+            for m in self.transport.models():                          # type: ignore[attr-defined]
                 if m.get("id") == self.model:
                     return str(m.get("root") or m.get("id"))
         except (OSError, ValueError, urllib.error.URLError):
             return ""
         return ""
+
+    def _probe_revision(self) -> str:
+        try:
+            resp = self.transport({"model": self.model, "messages": [{"role": "user", "content": "ok"}], "max_tokens": 1,
+                                   "temperature": 0, "chat_template_kwargs": {"enable_thinking": False}})
+            return str(resp.get("system_fingerprint") or "")
+        except (OSError, ValueError, KeyError, TypeError, urllib.error.URLError, ProposerUnavailable):
+            return ""
+
+    def request_key(self, document_sha: str, messages: Any, response_format: Any) -> str:
+        """The answer cache key: the document, the model (root, artifact digest, served revision), the inference
+        configuration, the prompt version, the verifier version and the exact request."""
+        return hashlib.sha256(json.dumps({"document": document_sha, "model": self.model_root, "artifact": self.artifact_digest,
+                                          "revision": self.model_revision, "inference": INFERENCE_CONFIG,
+                                          "max_tokens": self.max_tokens, "prompt": PROMPT_VERSION, "verifier": VERIFIER_VERSION,
+                                          "request": {"messages": messages, "schema": response_format}},
+                                         sort_keys=True).encode("utf-8")).hexdigest()
 
     # -- the RelationProposer seam (index time, one registration) --------------------------------------------------
     def propose(self, documents: Sequence[Document], linked: Linked) -> List[ProposedRelation]:
@@ -308,18 +519,16 @@ class LocalModelProposer:
         sids = [f"s{i + 1}" for i in range(len(cs))]
         tids = [s.id for s in slots]
         messages = build_messages(title, slots, [(sid, c.quote) for sid, c in zip(sids, cs)])
-        payload = {"model": self.model, "messages": messages, "temperature": 0, "seed": 0, "max_tokens": self.max_tokens,
+        payload = {"model": self.model, "messages": messages, "temperature": INFERENCE_CONFIG["temperature"],
+                   "seed": INFERENCE_CONFIG["seed"], "max_tokens": self.max_tokens,
                    "response_format": {"type": "json_schema", "json_schema": {"name": "readings", "schema": _schema(sids, tids),
                                                                                "strict": True}},
-                   "chat_template_kwargs": {"enable_thinking": False}}
-        key = hashlib.sha256(json.dumps({"document": d.sha256, "model": self.model_root, "prompt": PROMPT_VERSION,
-                                         "request": {"messages": messages, "schema": payload["response_format"]}},
-                                        sort_keys=True).encode("utf-8")).hexdigest()
+                   "chat_template_kwargs": {"enable_thinking": INFERENCE_CONFIG["enable_thinking"]}}
+        key = self.request_key(d.sha256, messages, payload["response_format"])
         t0 = time.perf_counter()
         if not self.authorised:
-            self.calls.append(CallRecord(d.path, len(cs), key, False, 0.0, self.model_root, error="model not authorised"))
-            return [Reading(c.id, "unavailable", detail=f"the endpoint serves {self.model_root}, not {self.expected_root}")
-                    for c in cs]
+            self.calls.append(CallRecord(d.path, len(cs), key, False, 0.0, self.model_root, error=self.unavailable_reason))
+            return [Reading(c.id, "unavailable", detail=self.unavailable_reason) for c in cs]
         answer = self.cache.get(key)
         cached = answer is not None
         rec = CallRecord(d.path, len(cs), key, cached, 0.0)
@@ -331,6 +540,8 @@ class LocalModelProposer:
                     raise ProposerUnavailable(f"the answer was cut ({choice.get('finish_reason')})")
                 answer = {"content": (choice.get("message") or {}).get("content") or "",
                           "served_as": str(resp.get("model", "")), "fingerprint": str(resp.get("system_fingerprint") or "")}
+                if self.model_revision and answer["fingerprint"] != self.model_revision:
+                    raise ProposerUnavailable(f"the answer came from revision {answer['fingerprint']!r}, not {self.model_revision!r}")
                 parse_readings(answer["content"], sids, tids)            # a whole answer outside the schema is not cached
                 self.cache.put(key, answer)
             except (ProposerUnavailable, OSError, ValueError, KeyError, TypeError, urllib.error.URLError) as exc:
@@ -408,9 +619,10 @@ def _ground_value(sentence: str, value: str) -> Optional[Tuple[int, int]]:
 
 def _ground_date(sentence: str, date_text: str) -> Optional[Tuple[int, int]]:
     v = date_text.strip()
-    hits = [(s, e) for s, e, _iso in T.dates_in(sentence) if v and (sentence[s:e] == v or v in sentence[s:e] or sentence[s:e] in v)]
+    hits = [(s, e) for s, e, _iso in T.dates_in(sentence) if v and sentence[s:e] == v]          # a whole date, as written
     return hits[0] if len(hits) == 1 else None
 
 
-__all__ = ["offline_transport", "CallRecord", "EXTRACTOR_ID", "HttpTransport", "LocalModelProposer", "PROMPT_VERSION", "ProposalCache",
+__all__ = ["ApprovedEndpoint", "GATEWAY_FALLBACK_PORTS", "INFERENCE_CONFIG", "approved_endpoint", "load_approved_endpoints",
+           "pinned_addresses", "offline_transport", "CallRecord", "EXTRACTOR_ID", "HttpTransport", "LocalModelProposer", "PROMPT_VERSION", "ProposalCache",
            "ProposerUnavailable", "SYSTEM_PROMPT", "build_messages", "endpoint_is_local", "parse_readings"]
