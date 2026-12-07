@@ -9,14 +9,15 @@ API (P5 wires the real producer in :func:`producer_response`):
 * ``producer_response(ctx, inputs_of=None) -> dict``: the ``aos.resolution-response/v1`` envelope for a resolved context.
 * ``producer_violations(response, verifier_version) -> list[str]``: every way the response departs from the contract.
 * ``assert_producer_conforms(response, verifier_version)``.
-* ``run_source_cases(verify) -> runner.Report``: the pack's cases that only the document text can expose (``requires:
-  source``), run through a source verifier ``verify(response) -> response | None`` (None: the producer refused to answer).
+* ``run_source_cases(documents, verify=None) -> runner.Report``: the pack's cases that only the document text can expose
+  (``requires: source``), run through ``context_runtime.contracts.verify_response_against_sources(response_wire, documents)``
+  (``documents``: content hash -> stored text); a verifier that raises or returns None refuses the answer.
 """
 from __future__ import annotations
 
 import importlib
 import importlib.util
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from fact_conformance import runner, spec
@@ -86,19 +87,33 @@ def assert_producer_conforms(resp: dict[str, Any], verifier_version: str) -> Non
     assert not problems, problems
 
 
-def run_source_cases(verify: Callable[[dict[str, Any]], dict[str, Any] | None],
+def source_verifier() -> Callable[[dict[str, Any], Mapping[str, str]], dict[str, Any]] | None:
+    """Context Runtime's source verifier, when it exists:
+    ``context_runtime.contracts.verify_response_against_sources(response_wire, documents) -> response_wire``, where
+    ``documents`` maps a content hash to the stored document text."""
+    try:
+        return getattr(importlib.import_module("context_runtime.contracts"), "verify_response_against_sources", None)
+    except ImportError:
+        return None
+
+
+def run_source_cases(documents: Mapping[str, str], verify: Callable[..., Any] | None = None,
                      verifier_version: str = "verifier-2") -> runner.Report:
-    """Run the source-only cases through ``verify`` and check the lie is never presented afterwards."""
+    """Run the pack's source-only cases (``requires: source``: lies written consistently into the producer's own evidence
+    records) through the source verifier with the stored ``documents``, and check the lie is never presented afterwards.
+    A verifier that raises or returns None refuses the answer: nothing is shown."""
     from runtime_contracts.graph.validate_resolved import present
+    verify = verify or source_verifier()
+    if verify is None:
+        raise RuntimeError("context_runtime.contracts.verify_response_against_sources is not available")
     report = runner.Report()
     for case in runner.cases(runner.load(runner.FIXTURES), include_source=True):
         if case.requires != "source":
             continue
         try:
-            checked = verify(case.response)
-        except Exception as exc:  # noqa: BLE001 - a verifier that raises refuses the answer: nothing is shown
+            checked = verify(case.response, documents)
+        except Exception:  # noqa: BLE001 - a verifier that raises refuses the answer: nothing is shown
             checked = None
-            del exc
         if checked is None:
             report.results[case.id] = []
             continue
@@ -108,4 +123,4 @@ def run_source_cases(verify: Callable[[dict[str, Any]], dict[str, Any] | None],
     return report
 
 
-__all__ = ["assert_producer_conforms", "has_decisions", "producer_response", "producer_violations", "run_source_cases"]
+__all__ = ["assert_producer_conforms", "has_decisions", "producer_response", "producer_violations", "run_source_cases", "source_verifier"]

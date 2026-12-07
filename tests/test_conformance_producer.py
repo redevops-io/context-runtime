@@ -53,9 +53,31 @@ def test_a_resolved_answer_passes_the_shared_validator():
     assert any(v.presentable for v in shown.facts.values()), "a valid answer presents its figures (positive floor)"
 
 
+def _text_at_offsets(resp, documents):
+    """A minimal reference source verifier: every evidence item's controlling text is exactly the stored document's
+    characters at its offsets (None: refuse the answer). P5's verify_response_against_sources does at least this."""
+    for f in resp["context"]["facts"]:
+        for e in f.get("evidence", []):
+            t, doc = e.get("text"), documents.get(e["source_version"])
+            if t is None or doc is None or doc[t["start"]:t["end"]] != t["text"]:
+                return None
+    return resp
+
+
 @needs_decisions
-def test_the_source_cases_are_listed_for_the_source_verifier():
-    """Until the source verifier exists, a verifier that passes everything through must fail every source case: the pack
-    really does hold lies only the document text can expose."""
-    report = cp.run_source_cases(lambda resp: resp)
-    assert report.results and len(report.failures) == len(report.results)
+def test_the_source_cases_need_the_document_text():
+    """Passing answers through unchecked presents some of the source-only lies; checking each controlling text against the
+    stored documents (the pack's ``documents``) presents none of them, and the valid answers still pass."""
+    docs = runner.load(runner.FIXTURES)["documents"]
+    assert cp.run_source_cases(docs, verify=lambda resp, d: resp).failures
+    report = cp.run_source_cases(docs, verify=_text_at_offsets)
+    assert report.results and not report.failures, report.summary()
+    for case in runner.cases(runner.load(runner.FIXTURES), categories=("positive",)):
+        assert _text_at_offsets(case.response, docs) is not None, case.id
+
+
+@needs_decisions
+@pytest.mark.skipif(cp.source_verifier() is None, reason="context_runtime.contracts.verify_response_against_sources not added yet (P5)")
+def test_the_source_verifier_catches_every_source_only_lie():
+    report = cp.run_source_cases(runner.load(runner.FIXTURES)["documents"])
+    assert report.results and not report.failures, report.summary()
