@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import threading
 from collections import Counter
+import dataclasses
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
@@ -37,8 +38,11 @@ from runtime_contracts.graph.resolved import (
     BasisKind,
     ChainStep,
     ConditionState,
+    Admitted,
+    Derivation,
     EvidenceItem,
     EvidenceKind,
+    EvidenceText,
     EvidenceRole,
     FactStatus,
     LineAnnotation,
@@ -50,6 +54,7 @@ from runtime_contracts.graph.resolved import (
     SlotRef,
     Uncertainty,
     VerificationState,
+    derive,
 )
 
 from .resolve import (
@@ -63,6 +68,7 @@ from .resolve import (
     Doubt,
     Event,
     Outcome,
+    Step,
     resolve_events,
 )
 from runtime_contracts.graph.analysis import AnalysisReason, DocumentAnalysis, FactAnalysis
@@ -73,7 +79,8 @@ from runtime_contracts.graph.validate_resolved import response
 from ..activation import verification_state
 from .link import LINKER_VERSION
 from .verify import VERIFIER_VERSION
-from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
+from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope, wire_slot
+from .wire import safe_text, wire_extractor, wire_locator, wire_value
 
 #: The disclosed limit (owner decision 2026-12-06, "disclose now, P5 must close") carried by every in-force fact of a family with
 #: at least one instrument besides its base that was not read with model assistance (P5): a document that words the term
@@ -90,6 +97,8 @@ PROPOSALS_UNAVAILABLE = ("model-assisted reading was unavailable for a document 
 
 #: Resolutions the contract refused and that were withheld instead (should stay zero; tests assert it).
 DIAGNOSTICS: Counter = Counter()
+
+
 
 
 class SnapshotChanged(RuntimeError):
@@ -143,7 +152,7 @@ def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope
         if not 0 <= p.start < p.end <= len(text):
             raise ScopeError(f"passage {p.id!r} lies outside its document")
         rc_passages.append(Passage(p.id, scope, p.registration_id, sha,
-                                   EvidenceSpan.of_quote(f"{p.path}#c{p.start}-{p.end}", text[p.start:p.end])))
+                                   EvidenceSpan.of_quote(wire_locator(p.path, p.start, p.end), text[p.start:p.end])))
         texts[p.id] = (p.registration_id, p.path, text, p.start, p.end)
         wanted += snapshot.slots_in(p.registration_id, p.path, p.start, p.end)
     resolver = _SlotResolver(snapshot, reader_scope, as_of, known_on)
@@ -152,7 +161,7 @@ def resolve_context(question_or_slots: SlotSelector, reader_scope: X.ReaderScope
         f = resolver.fact(sid)
         facts[f.slot.ref] = f
     annotations = _annotations(snapshot, facts, texts)
-    gaps = tuple(snapshot.unavailable[:20])
+    gaps = tuple(safe_text(g) for g in snapshot.unavailable[:20])
     return ResolvedContext(snapshot.snapshot_id, as_of, reader_scope, tuple(rc_passages), tuple(annotations),
                            tuple(facts.values()), gaps,
                            context_analysis(snapshot, {sid[0] for sid in dict.fromkeys(wanted)},
@@ -177,12 +186,45 @@ def decisions_of(snapshot: ScopeSnapshot, ctx: ResolvedContext) -> List[FactDeci
     return out
 
 
+def _decisions_from_context(ctx: ResolvedContext) -> List[FactDecision]:
+    """Decisions of a context without its snapshot: the inputs are every document the fact, its analysis and its records name."""
+    from .model import RULE_EXTRACTOR_VERSION
+    out = []
+    for f in ctx.facts:
+        docs = {e.source_version for e in f.evidence}
+        if f.analysis is not None:
+            docs |= {x.source_version for x in f.analysis.documents}
+        docs |= {d for e in f.evidence if e.confirmation is not None for d in e.confirmation.documents}
+        inputs = ResolutionInputs(tuple(sorted(docs)), f"rules:{RULE_EXTRACTOR_VERSION}", LINKER_VERSION, VERIFIER_VERSION,
+                                  tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
+        d = decide(f, inputs)
+        check_decision(d, f, context_documents={x.source_version for x in (ctx.analysis or ())})
+        out.append(d)
+    return out
+
+
+def resolution_response(ctx: ResolvedContext, snapshot: Optional[ScopeSnapshot] = None, *,
+                        documents: Optional[Dict[str, str]] = None) -> Optional[Dict[str, Any]]:
+    """The ``aos.resolution-response/v1`` envelope of a resolved context: the v2 context and one decision per fact. With the
+    ``snapshot`` it was resolved on, the decisions name every family document, and every fact is checked against the stored
+    documents (:func:`.source_verify.verify_response_against_sources`; ``documents``, content sha256 -> text, may be given
+    instead) before it is returned: a fact whose evidence does not hold is dropped, never presented."""
+    wire = response(ctx, decisions_of(snapshot, ctx) if snapshot is not None else _decisions_from_context(ctx))
+    if documents is None and snapshot is not None:
+        documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items()}
+    if documents is None:
+        return wire
+    from .source_verify import verify_response_against_sources
+    return verify_response_against_sources(wire, documents)
+
+
 def resolve_response(question_or_slots: SlotSelector, reader_scope: X.ReaderScope, as_of: str, snapshot: ScopeSnapshot,
                      passages: Iterable[PassageRef] = (), *, known_on: Optional[str] = None) -> Dict[str, Any]:
     """The answer a consumer receives: ``{"schema": "aos.resolution-response/v1", "contract_version", "context",
-    "decisions"}``. Consumers read it through ``runtime_contracts.graph.validate_resolved.present``."""
+    "decisions"}``, every fact checked against the stored documents. Consumers read it through
+    ``runtime_contracts.graph.validate_resolved.present``."""
     ctx = resolve_context(question_or_slots, reader_scope, as_of, snapshot, passages, known_on=known_on)
-    return response(ctx, decisions_of(snapshot, ctx))
+    return resolution_response(ctx, snapshot)
 
 
 def _annotations(S: ScopeSnapshot, facts: Dict[str, ResolvedFact], texts) -> List[LineAnnotation]:
@@ -251,7 +293,7 @@ def _analysis(S: ScopeSnapshot, sid: Tuple[str, str], as_of: str, evidence: Iter
             reasons.add("unread_candidates")
         if x["pending"]:
             reasons.add("unconfirmed")
-        docs.append(DocumentAnalysis(k[0], k[1], paths.get(k, ""), tuple(sorted(reasons)), x["count"], x["pending"]))
+        docs.append(DocumentAnalysis(k[0], k[1], safe_text(paths.get(k, ""), 500), tuple(sorted(reasons)), x["count"], x["pending"]))
     fact_reasons = []
     if S.unavailable or S.unavailable_registrations:
         fact_reasons.append(AnalysisReason.NOT_PROCESSED)
@@ -272,7 +314,7 @@ def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None,
             per.setdefault((n.doc[0], n.doc[2]), {"path": n.doc[1], "reasons": set()})["reasons"].add(n.reason)
     for reg, sha in passages:
         per.setdefault((reg, sha), {"path": "", "reasons": set()})
-    out = [DocumentAnalysis(reg, sha, x["path"], tuple(sorted(x["reasons"]))) for (reg, sha), x in sorted(per.items())]
+    out = [DocumentAnalysis(reg, sha, safe_text(x["path"], 500), tuple(sorted(x["reasons"]))) for (reg, sha), x in sorted(per.items())]
     for reg in S.unavailable_registrations:
         if (reg, "unindexed") not in per:
             out.append(DocumentAnalysis(reg, "unindexed", "", (AnalysisReason.NOT_PROCESSED,)))
@@ -281,7 +323,8 @@ def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None,
 
 _KIND = {"clause": EvidenceKind.CLAUSE, "definition": EvidenceKind.DEFINITION, "restatement": EvidenceKind.RESTATEMENT,
          "change": EvidenceKind.CHANGE, "precedence_clause": EvidenceKind.PRECEDENCE_CLAUSE, "heading": EvidenceKind.HEADING,
-         "recital": EvidenceKind.RECITAL, "contract_id": EvidenceKind.CONTRACT_ID, "passage": EvidenceKind.PASSAGE}
+         "recital": EvidenceKind.RECITAL, "contract_id": EvidenceKind.CONTRACT_ID, "passage": EvidenceKind.PASSAGE,
+         "satisfaction": EvidenceKind.SATISFACTION}
 _STATUS = {IN_FORCE: FactStatus.IN_FORCE, DELETED: FactStatus.DELETED, CONFLICTED: FactStatus.CONFLICTED,
            CONDITIONAL: FactStatus.CONDITIONAL, UNRESOLVED: FactStatus.UNRESOLVED, NOT_STATED: FactStatus.NOT_STATED,
            INCOMPLETE: FactStatus.INCOMPLETE}
@@ -291,6 +334,8 @@ class _SlotResolver:
     def __init__(self, S: ScopeSnapshot, reader: X.ReaderScope, as_of: str, known_on: Optional[str] = None) -> None:
         self.S, self.reader, self.as_of, self.known_on = S, reader, as_of, known_on
         self.outcomes: Dict[Tuple[str, str], Outcome] = {}
+        self.bare = False
+        self.applied_refs: Optional[set] = None
 
     # outcomes ---------------------------------------------------------------------------------------------------------
     def outcome(self, sid: Tuple[str, str], depth: int = 0) -> Outcome:
@@ -318,11 +363,15 @@ class _SlotResolver:
         try:
             return self._fact(sid, out)
         except ResolvedFactError as exc:
-            DIAGNOSTICS[f"refused:{out.status}:{exc}"[:200]] += 1
+            DIAGNOSTICS[f"refused:{out.status}:{exc}"[:700]] += 1
             safe = Outcome(UNRESOLVED, context=[], candidates=[], reason="not_expressible", uncertainty=["unparsed_value"],
                            basis=[("ambiguous_target", "")])
             safe.context = [e for e in self.S.slots[sid].events]
-            return self._fact(sid, safe)
+            self.bare = True
+            try:
+                return self._fact(sid, safe)
+            finally:
+                self.bare = False
 
     def _completeness(self, sid: Tuple[str, str]) -> Completeness:
         """The coverage of every instrument of the family, plus an ``unknown`` record for each registration of the reader
@@ -341,17 +390,27 @@ class _SlotResolver:
     def _ev(self, ref: str, role: EvidenceRole, status: FactStatus, *, value_from: Optional[Event] = None,
             effective_from: str = "", superseded_by: str = "") -> EvidenceItem:
         it: Item = self.S.items[ref]
+        if it.confirmation is not None and (self.bare or (self.applied_refs is not None and ref not in self.applied_refs
+                                                           and not (it.confirmed_effective > self.as_of))):
+            # a confirmed reading the fact does not apply (a withheld fact, or the fallback): shown without its record, which
+            # binds the relationship it confirmed (binding v3)
+            # the fallback fact of a slot whose resolution could not be expressed: a confirmed reading is shown unconfirmed
+            it = dataclasses.replace(it, confirmation=None)
+        elif it.confirmation is not None:
+            effective_from = it.confirmed_effective              # the date the person's record bound (binding v3)
         value = it.value if value_from is None else value_from.value
         ver = _verification(it)
+        # every item is bound to its controlling text: the verbatim characters [start, end) of its stored document
         return EvidenceItem(ref, role, status, _KIND[it.kind], it.scope, it.registration_id, it.sha256, it.content_hash,
-                            it.span, it.extractor, ver, value, effective_from, superseded_by, it.confirmation)
+                            it.span, wire_extractor(it.extractor), ver, wire_value(value, it.quote), effective_from, superseded_by,
+                            it.confirmation, EvidenceText(it.start, it.end, it.quote))
 
     def _fact(self, sid: Tuple[str, str], out: Outcome) -> ResolvedFact:
         S = self.S
         sd = S.slots[sid]
         F = S.families[sid[0]]
         st = _STATUS[out.status]
-        slot = SlotRef(sd.family_ref, sd.key, sd.label[:500] or sd.key, sd.term)
+        slot = wire_slot(sd)
         ev: Dict[Tuple[str, EvidenceRole], EvidenceItem] = {}
         labels: Dict[str, FactStatus] = {}
 
@@ -368,30 +427,60 @@ class _SlotResolver:
         uncertainty = [Uncertainty(u) for u in out.uncertainty]
         gaps: List[str] = []
         value = out.value
+        self.applied_refs = None if out.status in (IN_FORCE, DELETED) else {s.event.ref for s in out.chain}
         if out.status in (IN_FORCE, DELETED):
             ctrl = out.controlling[-1]
+            # a restatement's marker ends the slot before the restatement states it again: it is a change of the chain
+            steps = list(out.chain)
+            for m in sorted((e for e in out.superseded if e.op == "restate" and (e.effective or "") <= self.as_of),
+                            key=lambda e: e.effective or ""):
+                at = next((i for i, x in enumerate(steps) if (x.event.effective or "") > (m.effective or "") or
+                           ((x.event.effective or "") == (m.effective or "") and x.event.instrument == m.instrument)), len(steps))
+                steps.insert(at, Step(m, "restate", "", m.condition))
+            out = dataclasses.replace(out, chain=steps, superseded=[e for e in out.superseded if e.op != "restate"
+                                                                    or not (e.effective or "") <= self.as_of])
             for c in out.controlling:
                 add(self._ev(c.ref, EvidenceRole.CONTROLLING, st, effective_from=eff(c)))
             for s in out.chain:
                 if s.event.ref not in labels:
                     add(self._ev(s.event.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(s.event),
                                  superseded_by=ctrl.ref))
+            applied = [s.event for s in out.chain] or [ctrl]
+
+            def replaced_by(e: Event) -> str:
+                # supersession runs forward: the first applied change dated on or after it (the controlling one otherwise)
+                later = [x for x in applied if x.ref != e.ref and (x.effective or "") >= (e.effective or "")]
+                return later[0].ref if later else ctrl.ref
             for e in out.superseded:
                 it = S.items[e.ref]
-                if it.value is None or e.op in ("revoke",):
+                later = replaced_by(e)
+                if (it.value is None or e.op in ("revoke",)) and later != ctrl.ref or \
+                        (it.value is None and later == ctrl.ref and ctrl.ref in {x.ref for x in applied} and
+                         (ctrl.effective or "") >= (e.effective or "")):
+                    # a value-less change (a deletion, a void) that a later applied change replaced
+                    add(self._ev(e.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(e),
+                                 superseded_by=later))
+                elif it.value is None or e.op in ("revoke",):
                     add(self._ev(e.ref, EvidenceRole.CONTEXT, FactStatus.NOT_STATED, effective_from=eff(e)))
                 else:
                     add(self._ev(e.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(e),
-                                 superseded_by=ctrl.ref))
+                                 superseded_by=replaced_by(e)))
             self._scheduled(out, add)
             base_scope = self._scope_of(F.base)
             for s in out.chain:
                 spans = tuple(sorted({S.items[s.event.ref].scope, base_scope}, key=lambda x: x.key()))
-                chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), spans, eff(s.event),
-                                       ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence, S.items[s.event.ref].confirmation))
+                it = S.items[s.event.ref]
+                rec = None if self.bare else it.confirmation
+                chain.append(ChainStep(s.event.ref, s.op, _verification(dataclasses.replace(it, confirmation=rec)), spans,
+                                       eff(s.event), ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
+                                       s.precedence, rec))
             for r in out.rules:
                 add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
+            for s in out.chain:
+                if s.condition == "met":
+                    # a change applied because its condition was met cites the statement that it was
+                    for sat in s.event.satisfactions:
+                        add(self._ev(sat, EvidenceRole.CONDITION, FactStatus.NOT_STATED))
             contributors = {c.instrument for c in out.controlling} | {s.event.instrument for s in out.chain}
             for q in sorted(contributors):
                 mref = F.membership.get(q)
@@ -407,7 +496,7 @@ class _SlotResolver:
                 it = S.items[ref]
                 if it.confirmed_by:
                     notes.append(f"a model reading of {it.path} confirmed by {it.confirmed_by}")
-            note = "; ".join(notes)[:480]
+            note = safe_text("; ".join(notes))
             for i, (kind, ref) in enumerate(out.basis):
                 basis.append(ResolutionBasis(BasisKind(kind), ref, note if i == 0 else ""))
         elif out.status == INCOMPLETE:
@@ -417,7 +506,7 @@ class _SlotResolver:
                 add(self._ev(d.ref, EvidenceRole.CONTEXT, FactStatus.INCOMPLETE))
             basis.append(ResolutionBasis(BasisKind.PARTIAL_COVERAGE))
             uncertainty.append(Uncertainty.PARTIAL_COVERAGE)
-            gaps += F.partial[:10] + sd.partial[:10] + S.unavailable[:10]
+            gaps += [safe_text(g) for g in F.partial[:10] + sd.partial[:10] + S.unavailable[:10]]
         else:
             for c in out.candidates:
                 add(self._ev(c.ref, EvidenceRole.CANDIDATE, st))
@@ -428,23 +517,50 @@ class _SlotResolver:
                 add(self._ev(e.ref, EvidenceRole.CONTEXT, st))
             for r in out.rules:
                 add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
+            base_scope = self._scope_of(F.base)
             for s in out.chain:
-                chain.append(ChainStep(s.event.ref, s.op, _verification(S.items[s.event.ref]), (S.items[s.event.ref].scope,), "",
+                it = S.items[s.event.ref]
+                rec = None if self.bare else it.confirmation
+                spans = tuple(sorted({it.scope, base_scope}, key=lambda x: x.key())) if rec is not None else (it.scope,)
+                chain.append(ChainStep(s.event.ref, s.op, _verification(dataclasses.replace(it, confirmation=rec)), spans,
+                                       it.confirmed_effective if rec is not None else "",
                                        ConditionState.UNKNOWN if s.condition == "unknown" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence, S.items[s.event.ref].confirmation))
+                                       s.precedence, rec))
             for a in out.alternatives:
-                alternatives.append(Alternative(a.refs, BasisKind(a.basis), a.value, a.applies_from))
+                # an alternative carries exactly a cited item's wire value and date (runtime-contracts CE3); a value no single
+                # cited item states (a computed one, or items that disagree) is not shown: the candidate is listed without it
+                stated = [e for e in ev.values() if e.ref in a.refs and e.value is not None]
+                same = [e for e in stated if a.value is not None and e.value.value_key() == a.value.value_key()]
+                if same and len(same) == len(stated):
+                    alternatives.append(Alternative(a.refs, BasisKind(a.basis), same[0].value, same[0].effective_from))
+                else:
+                    dated = [e.effective_from for e in ev.values() if e.ref in a.refs and e.effective_from == a.applies_from]
+                    alternatives.append(Alternative(a.refs, BasisKind(a.basis), None, a.applies_from if dated else ""))
             for kind, ref in out.basis:
                 basis.append(ResolutionBasis(BasisKind(kind), ref))
             if out.status == UNRESOLVED and not uncertainty:
                 uncertainty.append(Uncertainty.UNPARSED_VALUE)
             if out.status == UNRESOLVED:
-                gaps += sorted({self._gap(d) for d in out.doubts})[:10]
+                gaps += sorted({safe_text(self._gap(d)) for d in out.doubts})[:10]
             if out.status == NOT_STATED and not basis:
                 basis.append(ResolutionBasis(BasisKind.NO_STATEMENT))
-        return ResolvedFact(slot, self.as_of, st, tuple(ev.values()), self._completeness(sid), S.snapshot_id, self.reader,
+        items = tuple(ev.values())
+        derivation = None
+        if out.status == IN_FORCE and value is not None:
+            computed = bool(chain) and chain[-1].op in ("relative", "setref")
+            if computed:
+                # the derivation is recomputed by the contract from the admissible items: inputs, transformation, result
+                result, used, transformation = derive(tuple(chain), len(chain) - 1, Admitted.of(items, bound=True),
+                                                      signed=slot.signed)
+                if result is not None and transformation:
+                    derivation = Derivation(transformation, used, value)
+            else:
+                ctl = next((e for e in items if e.role is EvidenceRole.CONTROLLING and e.value is not None
+                            and e.value.value_key() == value.value_key()), None)
+                value = ctl.value if ctl is not None else value     # the controlling item's wire form, raw included
+        return ResolvedFact(slot, self.as_of, st, items, self._completeness(sid), S.snapshot_id, self.reader,
                             value, tuple(chain), tuple(basis), tuple(alternatives), tuple(sorted(set(uncertainty), key=lambda u: u.value)),
-                            tuple(gaps), _analysis(S, sid, self.as_of, ev.values()))
+                            tuple(gaps), _analysis(S, sid, self.as_of, items), derivation)
 
     def _scheduled(self, out: Outcome, add: Callable[[EvidenceItem], None]) -> None:
         for e in out.scheduled:

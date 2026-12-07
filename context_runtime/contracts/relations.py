@@ -480,11 +480,9 @@ class LocalModelProposer:
     def request_key(self, document_sha: str, messages: Any, response_format: Any) -> str:
         """The answer cache key: the document, the model (root, artifact digest, served revision), the inference
         configuration, the prompt version, the verifier version and the exact request."""
-        return hashlib.sha256(json.dumps({"document": document_sha, "model": self.model_root, "artifact": self.artifact_digest,
-                                          "revision": self.model_revision, "inference": INFERENCE_CONFIG,
-                                          "max_tokens": self.max_tokens, "prompt": PROMPT_VERSION, "verifier": VERIFIER_VERSION,
-                                          "request": {"messages": messages, "schema": response_format}},
-                                         sort_keys=True).encode("utf-8")).hexdigest()
+        return request_key(document_sha=document_sha, model_root=self.model_root, artifact_digest=self.artifact_digest,
+                           model_revision=self.model_revision, max_tokens=self.max_tokens, messages=messages,
+                           response_format=response_format)
 
     # -- the RelationProposer seam (index time, one registration) --------------------------------------------------
     def propose(self, documents: Sequence[Document], linked: Linked) -> List[ProposedRelation]:
@@ -623,6 +621,18 @@ def _ground_date(sentence: str, date_text: str) -> Optional[Tuple[int, int]]:
     return hits[0] if len(hits) == 1 else None
 
 
-__all__ = ["ApprovedEndpoint", "GATEWAY_FALLBACK_PORTS", "INFERENCE_CONFIG", "approved_endpoint", "load_approved_endpoints",
+def request_key(*, document_sha: str, model_root: str, artifact_digest: str, model_revision: str, max_tokens: int,
+                messages: Any, response_format: Any, prompt_version: str = "", verifier_version: str = "") -> str:
+    """The cache key of one model answer (a replay harness keys its recordings with it): sha256 of the canonical JSON of the
+    document hash, the model (root, artifact or deployment digest, served revision / fingerprint), the inference configuration,
+    ``max_tokens``, the prompt version, the verifier version and the exact request (messages and response schema)."""
+    return hashlib.sha256(json.dumps({"document": document_sha, "model": model_root, "artifact": artifact_digest,
+                                      "revision": model_revision, "inference": INFERENCE_CONFIG, "max_tokens": max_tokens,
+                                      "prompt": prompt_version or PROMPT_VERSION, "verifier": verifier_version or VERIFIER_VERSION,
+                                      "request": {"messages": messages, "schema": response_format}},
+                                     sort_keys=True).encode("utf-8")).hexdigest()
+
+
+__all__ = ["ApprovedEndpoint", "GATEWAY_FALLBACK_PORTS", "INFERENCE_CONFIG", "request_key", "approved_endpoint", "load_approved_endpoints",
            "pinned_addresses", "offline_transport", "CallRecord", "EXTRACTOR_ID", "HttpTransport", "LocalModelProposer", "PROMPT_VERSION", "ProposalCache",
            "ProposerUnavailable", "SYSTEM_PROMPT", "build_messages", "endpoint_is_local", "parse_readings"]

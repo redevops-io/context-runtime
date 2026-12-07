@@ -108,6 +108,10 @@ def test_only_a_named_person_and_a_verified_model_set_or_delete_can_be_accepted(
     with pytest.raises(ValueError):
         decide(store, dataclasses.replace(shown, value_key='{"x": 1}'), "Dana", "accept")   # altered after it was shown
     with pytest.raises(ValueError):
+        decide(store, dataclasses.replace(shown, value="USD 99,999"), "Dana", "accept")      # the display altered
+    with pytest.raises(ValueError):                                                         # the bound value altered
+        decide(store, dataclasses.replace(shown, value_wire=shown.value_wire.replace("15000", "16000")), "Dana", "accept")
+    with pytest.raises(ValueError):
         decide(store, dataclasses.replace(shown, op="relative", binding=""), "Dana", "accept")
     _got, snap = facts(_docs("The recurring monthly charge is USD 15,000."), proposer_of(Scripted(fee_for("USD 15,000"))))
     assert not pending(snap)                                             # the model's word alone is never confirmable
@@ -199,17 +203,17 @@ def test_service_refuses_unauthorised_and_stale_submissions():
     svc, rs = _service(docs, ConfirmationStore())
     (card,) = svc.pending()
     with pytest.raises(NotAuthorised):
-        svc.submit(card.binding, "accept", person="Mallory", approval_ref="approvals:1")
+        svc.submit(card.binding, "accept", person="Mallory", approval_ref="approvals:rec-alpha")
     with pytest.raises(NotAuthorised):
         svc.submit(card.binding, "accept", person="Dana", approval_ref="")
     with pytest.raises(NotAuthorised):
         ConfirmationService(rs, ConfirmationStore()).submit(card.binding, "accept", person="Dana", approval_ref="a")
     docs[0] = _docs(base=MSA.replace("USD 250,000", "USD 260,000"))       # a family document changes after the card
     with pytest.raises(StaleConfirmation):
-        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     (fresh,) = svc.pending()
     assert fresh.binding != card.binding
-    svc.submit(fresh.binding, "accept", person="Dana", approval_ref="approvals:1")
+    svc.submit(fresh.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     assert state(rs.context("Monthly Fee", "2022-07-01").facts[0]) == ("in_force", "USD 15,000")
 
 
@@ -232,7 +236,7 @@ def test_concurrent_decisions_on_one_reading_resolve_to_the_first_commit(seed, t
     def go(decision, svc):
         barrier.wait()
         try:
-            svc.submit(card.binding, decision, person=f"P-{decision}", approval_ref="approvals:1")
+            svc.submit(card.binding, decision, person=f"P-{decision}", approval_ref="approvals:rec-alpha")
             outcomes[decision] = "ok"
         except DecisionConflict:
             outcomes[decision] = "conflict"
@@ -251,11 +255,11 @@ def test_a_rejection_never_makes_the_earlier_figure_current():
     docs = [_docs()]
     svc, rs = _service(docs, ConfirmationStore())
     (card,) = svc.pending()
-    svc.submit(card.binding, "reject", person="Dana", approval_ref="approvals:1")
+    svc.submit(card.binding, "reject", person="Dana", approval_ref="approvals:rec-alpha")
     f = rs.context("Monthly Fee", "2022-07-01").facts[0]
     assert f.status.value == "unresolved" and state(f) != ("in_force", "USD 13,600")
     with pytest.raises(DecisionConflict):
-        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+        svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
 
 
 def test_confirmation_does_not_override_incomplete_analysis():
@@ -263,7 +267,7 @@ def test_confirmation_does_not_override_incomplete_analysis():
     docs = [{"msa.txt": MSA, "a1.txt": am(LABELLED, "A charge of USD 900 applies from the next invoice.")}]
     svc, rs = _service(docs, ConfirmationStore())
     card = next(c for c in svc.pending() if c.op == "set")
-    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     f = rs.context("Monthly Fee", "2022-07-01").facts[0]
     assert f.status.value == "incomplete" and not f.analysis.complete
 
@@ -274,7 +278,7 @@ def test_invalidation_reaches_every_consumer_path():
     docs = [_docs()]
     svc, rs = _service(docs, store)
     (card,) = svc.pending()
-    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     assert state(rs.context("Monthly Fee", "2022-07-01").facts[0]) == ("in_force", "USD 15,000")
     docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
     assert rs.context("Monthly Fee", "2022-07-01").facts[0].status.value == "unresolved"      # resolver cache
@@ -293,12 +297,12 @@ def test_the_resolved_context_passes_the_shared_validator_with_the_confirmation(
     docs = [_docs()]
     svc, rs = _service(docs, ConfirmationStore())
     (card,) = svc.pending()
-    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     ctx = rs.context("Monthly Fee", "2022-07-01")
     assert validate_context(ctx.to_dict(), verifier_version=VERIFIER_VERSION) == ctx
     f = ctx.facts[0]
     rec = next(e.confirmation for e in f.evidence if e.confirmation is not None)
-    assert rec.approval_ref == "approvals:1" and rec.binding == card.binding
+    assert rec.approval_ref == "approvals:rec-alpha" and rec.binding == card.binding
 
 
 def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
@@ -307,7 +311,7 @@ def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
     from context_runtime.contracts.verify import VERIFIER_VERSION
 
     def present(x):
-        return _present(x, verifier_version=VERIFIER_VERSION)
+        return _present(x, verifier_version=VERIFIER_VERSION, confirmation_verifier=lambda c, b: c.binding == b)
     docs = [_docs()]
     svc, rs = _service(docs, ConfirmationStore())
     w = rs.response("Monthly Fee Late Fee Payment Period", "2022-07-01")
@@ -317,7 +321,7 @@ def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
     assert not by_key["monthly fee"].presentable                       # a proposal waits for a person
     assert by_key["payment period"].presentable and by_key["payment period"].value.raw == "45 days"
     (card,) = svc.pending()
-    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:1")
+    svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     p2 = present(rs.response("Monthly Fee", "2022-07-01"))
     (v,) = p2.facts.values()
     assert v.presentable and v.value.raw == "USD 15,000"

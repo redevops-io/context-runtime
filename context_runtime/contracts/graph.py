@@ -28,7 +28,7 @@ from .extract import extract_document
 from .link import LinkPolicy, Linked, link, slot_of_assertion
 from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from ..activation import contract_item_status, is_active_status
-from .confirm import ConfirmationStore, accepted, shown_for
+from .confirm import ConfirmationStore, accepted_reading, shown_for
 from .proposals import ProposalOutcome, RelationProposer, SentenceOutcome, admit, candidates_of, classify, slot_options
 from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
@@ -83,7 +83,7 @@ class ContractGraph:
         """A person accepted this model proposal under its current binding (D-A7)."""
         shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256),
                           lambda q: content_hash({"text": self.documents[q].text}))
-        return shown is not None and accepted(self.confirmations, shown)[0] is not None
+        return shown is not None and accepted_reading(self.confirmations, shown)
 
     # -- views ----------------------------------------------------------------------------------------------------
     def verified_assertions(self) -> List[VerifiedAssertion]:

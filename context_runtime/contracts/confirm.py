@@ -38,6 +38,7 @@ from runtime_contracts.graph import EvidenceSpan
 from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.analysis import HumanConfirmation
 from runtime_contracts.graph.analysis import binding_of as rc_binding_of
+from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
 
@@ -60,6 +61,7 @@ except ImportError:                                       # Windows
         fh.seek(0)
         msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 from .verify import VERIFIED_MODEL, VERIFIER_VERSION
+from .wire import letters, wire_value
 
 DECISIONS = ("accept", "reject")
 CONFIRMABLE_OPS = ("set", "delete")
@@ -105,6 +107,10 @@ class Shown:
     family_documents: Tuple[Tuple[str, str, str], ...]   # (registration, path, content hash) of every family document
     content_hash: str                            # the evidence document's content hash (rcv1)
     target_evidence: str = ""                    # label | clause_reference | model_negative
+    value_wire: str = ""                         # the value's wire form (JSON, raw included) as the evidence item carries it
+    slot_wire: str = ""                          # binding v3: the slot's wire form (JSON)
+    item_wire: str = ""                          # binding v3: the evidence item's content (JSON, runtime-contracts item_content)
+    relation_wire: str = ""                      # binding v3: the chain step's content that applies it (JSON, step_content)
     binding: str = ""
 
     @property
@@ -120,13 +126,35 @@ class Shown:
         return asdict(self)
 
 
+def _shown_consistent(s: Shown) -> bool:
+    """What the card displays (``value``, ``value_key``) is what its bound wire value says."""
+    if not s.value_wire:
+        return not s.value and not s.value_key
+    try:
+        v = TypedValue.from_dict(json.loads(s.value_wire))
+    except (ValueError, TypeError, KeyError):
+        return False
+    return json.dumps(v.value_key(), sort_keys=True) == s.value_key and bool(s.value) and s.value in v.raw
+
+
 def binding_of(s: Shown) -> str:
-    """The runtime-contracts binding of a card (its normative recipe)."""
-    span = EvidenceSpan.of_quote(s.locator, s.quote)
-    return rc_binding_of(slot_ref=s.slot_ref, value_key=json.loads(s.value_key) if s.value_key else None, locator=s.locator,
-                         quote_hash=span.quote_hash, content_hash=s.content_hash,
-                         extractor={"kind": s.extractor[0], "id": s.extractor[1], "version": s.extractor[2]},
-                         verifier_version=s.verifier_version, documents=[d[2] for d in s.family_documents])
+    """The runtime-contracts binding (v3) of a card: the slot, the evidence item and the relationship the resolver will emit
+    for it. A card without an item (a no-change reading) binds the sentence itself."""
+    if s.item_wire:
+        return rc_binding_of(slot=json.loads(s.slot_wire), item=json.loads(s.item_wire),
+                             relation=json.loads(s.relation_wire) if s.relation_wire else None,
+                             verifier_version=s.verifier_version, documents=[d[2] for d in s.family_documents])
+    sentence = {"registration_id": s.registration_id, "path": s.path, "sha256": s.sha256, "start": s.start, "end": s.end,
+                "quote": s.quote, "op": s.op, "content_hash": s.content_hash,
+                "extractor": {"kind": s.extractor[0], "id": s.extractor[1], "version": s.extractor[2]}}
+    return rc_binding_of(slot={"ref": s.slot_ref}, item=sentence, relation=None, verifier_version=s.verifier_version,
+                         documents=[d[2] for d in s.family_documents])
+
+
+def same_reading(a: Shown, b: Shown) -> bool:
+    """Two cards show the same model reading (document, sentence, operation, value, model), whatever they bind it to."""
+    keys = ("registration_id", "path", "sha256", "start", "end", "quote", "op", "value_wire", "extractor", "verifier_version")
+    return all(getattr(a, k) == getattr(b, k) for k in keys)
 
 
 @dataclass(frozen=True)
@@ -138,15 +166,18 @@ class Confirmation:
     shown: Shown
     approval_ref: str = ""
     note: str = ""
+    signature_ref: str = ""                      # the approvals layer's signature over the binding
 
     def record(self) -> HumanConfirmation:
         """The runtime-contracts record carried by the evidence it activates."""
         return HumanConfirmation(self.person, self.at, self.binding, self.shown.verifier_version,
-                                 tuple(sorted({d[2] for d in self.shown.family_documents})), self.approval_ref)
+                                 tuple(sorted({d[2] for d in self.shown.family_documents})), self.approval_ref,
+                                 self.signature_ref, json.loads(self.shown.relation_wire) if self.shown.relation_wire else None)
 
     def to_dict(self) -> dict:
         d = {"binding": self.binding, "decision": self.decision, "person": self.person, "at": self.at,
-             "approval_ref": self.approval_ref, "note": self.note, "shown": asdict(self.shown)}
+             "approval_ref": self.approval_ref, "note": self.note, "signature_ref": self.signature_ref,
+             "shown": asdict(self.shown)}
         d["record_digest"] = _digest(d)
         return d
 
@@ -159,7 +190,7 @@ class Confirmation:
         sh["family_documents"] = tuple(tuple(x) for x in sh["family_documents"])
         sh["extractor"] = tuple(sh["extractor"])
         return Confirmation(d["binding"], d["decision"], d["person"], d["at"], Shown(**sh), d.get("approval_ref", ""),
-                            d.get("note", ""))
+                            d.get("note", ""), d.get("signature_ref", ""))
 
 
 class ConfirmationStore:
@@ -215,7 +246,7 @@ class JsonlConfirmationStore(ConfirmationStore):
                     c = Confirmation.from_dict(json.loads(line))
                 except (ConfirmationError, ValueError, KeyError, TypeError):
                     continue                                     # an altered or malformed record is ignored
-                if c.binding == binding_of(c.shown) and c.binding not in self._latest:
+                if c.binding == binding_of(c.shown) and _shown_consistent(c.shown) and c.binding not in self._latest:
                     self._latest[c.binding] = c
                     self._count += 1
 
@@ -256,7 +287,7 @@ def _now() -> str:
 
 
 def decide(store: ConfirmationStore, shown: Shown, person: str, decision: str, *, at: Optional[str] = None,
-           approval_ref: str = "", note: str = "") -> Confirmation:
+           approval_ref: str = "", note: str = "", signature_ref: str = "") -> Confirmation:
     """Record a decision on a card. Prefer :meth:`ConfirmationService.submit`, which also refuses stale cards and asks the
     approvals layer; this records what it is given after checking the card itself."""
     person = (person or "").strip()
@@ -264,14 +295,15 @@ def decide(store: ConfirmationStore, shown: Shown, person: str, decision: str, *
         raise ConfirmationError("a decision needs the name of the person who takes it")
     if decision not in DECISIONS:
         raise ConfirmationError(f"decision must be one of {DECISIONS}")
-    if shown.binding != binding_of(shown):
+    if shown.binding != binding_of(shown) or not _shown_consistent(shown):
         raise ConfirmationError("the record shown was altered: its binding does not match it")
     if decision == "accept" and shown.op not in (*CONFIRMABLE_OPS, NO_CHANGE):
         raise ConfirmationError(f"only {CONFIRMABLE_OPS} proposals and no-change readings can be accepted")
     if decision == "accept" and not shown.target_evidence:
         raise ConfirmationError("only a verified_model proposal or a no-change reading can be accepted")
-    c = Confirmation(shown.binding, decision, person, at or _now(), shown, approval_ref or f"local:{shown.binding[:16]}",
-                     note[:500])
+    # without the approvals layer the record is marked unsigned: a consumer that verifies signatures refuses it
+    c = Confirmation(shown.binding, decision, person, at or _now(), shown, approval_ref or f"local:{letters(shown.binding)}",
+                     note[:500], signature_ref or f"unsigned:{letters(shown.binding)}")
     store.record(c)
     return c
 
@@ -284,6 +316,14 @@ def accepted(store: Optional[ConfirmationStore], shown: Shown) -> Tuple[Optional
     if c is None:
         return None, ""
     return (c if c.decision == "accept" else None), c.decision
+
+
+def accepted_reading(store: Optional[ConfirmationStore], shown: Shown) -> bool:
+    """A person accepted this model reading (the same document, sentence, operation, value and model) under some binding.
+    For the graph's edge activation, which does not know the slot and the chain step the resolver binds a card to."""
+    if store is None:
+        return False
+    return any(c.decision == "accept" and same_reading(c.shown, shown) for c in store.all())
 
 
 def pending(snapshot) -> List[Shown]:
@@ -314,6 +354,7 @@ def shown_for(o, L, locate: Callable[[str], Tuple[str, str, str]], content_hash:
                       slot_label=slot_label or ch.change.target.label or ch.target_key, op=ch.change.op,
                       value=v.raw if v is not None else "",
                       value_key=json.dumps(v.value_key(), sort_keys=True) if v is not None else "",
+                      value_wire=json.dumps(wire_value(v, span.quote).to_dict(), sort_keys=True) if v is not None else "",
                       extractor=(ex.kind.value, ex.id, ex.version), verifier_version=VERIFIER_VERSION,
                       family_documents=tuple(sorted(locate(q) for q in L.members(ch.family))),
                       content_hash=content_hash(o.proposal.path), target_evidence=o.target_evidence)
@@ -345,8 +386,8 @@ class ConfirmationService:
     def pending(self) -> List[Shown]:
         return pending(self.resolver.snapshot())
 
-    def submit(self, binding: str, decision: str, *, person: str, approval_ref: str, at: Optional[str] = None,
-               note: str = "") -> Confirmation:
+    def submit(self, binding: str, decision: str, *, person: str, approval_ref: str, signature_ref: str = "",
+               at: Optional[str] = None, note: str = "") -> Confirmation:
         """Record a decision on the current card with ``binding``. Errors: :class:`NotAuthorised`,
         :class:`StaleConfirmation`, :class:`DecisionConflict`, :class:`ConfirmationError` (a malformed decision)."""
         card = next((s for s, _d in self.resolver.snapshot().confirmable if s.binding == binding), None)
@@ -357,9 +398,10 @@ class ConfirmationService:
             raise NotAuthorised("the approvals layer did not authorise this decision")
         if self.store.latest(binding) is not None:
             raise DecisionConflict("a decision on this reading is already recorded")
-        return decide(self.store, card, person, decision, at=at, approval_ref=approval_ref, note=note)
+        return decide(self.store, card, person, decision, at=at, approval_ref=approval_ref, note=note,
+                      signature_ref=signature_ref)
 
 
 __all__ = ["CONFIRMABLE_OPS", "Confirmation", "ConfirmationError", "ConfirmationService", "ConfirmationStore", "DECISIONS",
            "DecisionConflict", "JsonlConfirmationStore", "NO_CHANGE", "NotAuthorised", "Shown", "StaleConfirmation", "accepted",
-           "binding_of", "decide", "family_slot_ref", "pending", "shown_for", "shown_for_negative"]
+           "accepted_reading", "binding_of", "decide", "same_reading", "family_slot_ref", "pending", "shown_for", "shown_for_negative"]

@@ -13,7 +13,7 @@ permissions:
 env:
   # The revision of runtime-contracts that carries runtime_contracts.graph (aos.graph/v1), installed in every lane so the graph tests EXECUTE
   # (CR_REQUIRE_GRAPH_TESTS=1 turns a missing module into an error). The runtime-contracts release tag that carries runtime_contracts.graph (see docs/graph-strategy.md, "Release plan").
-  RUNTIME_CONTRACTS_REV: "ea86fd7a5e8a20119aae82dba771c5734b6ffa55"
+  RUNTIME_CONTRACTS_REV: "dc8529f80cfd797aab9108a4f58cbc92878cc225"
   CR_REQUIRE_GRAPH_TESTS: "1"
 jobs:
   pytest:

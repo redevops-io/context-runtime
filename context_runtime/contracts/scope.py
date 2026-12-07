@@ -61,6 +61,8 @@ from runtime_contracts.graph import (
 )
 from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.analysis import HumanConfirmation
+from runtime_contracts.graph.resolved import (ChainStep, ConditionState, EvidenceItem, EvidenceKind, EvidenceRole,
+                                              EvidenceText, FactStatus, SlotRef, VerificationState, item_content, step_content)
 from runtime_contracts.graph.typed_value import TypedValue
 
 from ..activation import admits_event
@@ -73,6 +75,7 @@ from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutco
                         slot_options)
 from .resolve import Doubt, Event, Rule
 from .confirm import ConfirmationStore, Shown, accepted, shown_for, shown_for_negative
+from .wire import safe_text, wire_extractor, wire_locator, wire_value
 from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VERIFIER_VERSION, verify_linked
 
 RESOLVER_VERSION = "2"
@@ -112,6 +115,11 @@ class RegistrationFacts:
         return cls(scope.subject, scope, snapshot_id, (), (), False, reason)
 
 
+def wire_slot(sd: "SlotData") -> SlotRef:
+    """The slot as the wire carries it (labels under the contract's free-text rule)."""
+    return SlotRef(sd.family_ref, sd.key, safe_text(sd.label, 500) or safe_text(sd.key, 500), safe_text(sd.term, 500))
+
+
 @dataclass(frozen=True)
 class Item:
     """Where an event, a doubt, a statement or a clause comes from: everything a ``ResolvedFact`` evidence item needs."""
@@ -131,6 +139,7 @@ class Item:
     value: Optional[TypedValue] = None
     confirmation: Optional[HumanConfirmation] = None   # D-A7: a person accepted this model item under its current binding
     note: str = ""                # what a reader must know about this item (a person's rejection, ...)
+    confirmed_effective: str = "" # a confirmed item: the effective date its confirmation bound (binding v3)
 
     @property
     def confirmed_by(self) -> str:
@@ -142,7 +151,8 @@ class Item:
 
     @property
     def span(self) -> EvidenceSpan:
-        return EvidenceSpan.of_quote(self.locator, self.quote)
+        """The span on the wire: a digit-free locator (the contract's free-text rule) over the verbatim quote."""
+        return EvidenceSpan.of_quote(wire_locator(self.path, self.start, self.end), self.quote)
 
 
 @dataclass(frozen=True)
@@ -297,6 +307,7 @@ class Timing:
     earliest: str
     expires: Optional[str]
     condition: str = "n/a"        # met | unknown | n/a
+    satisfied: Tuple[Span, ...] = ()   # met: the statements that the condition was satisfied
 
 
 def _timing(L: Linked, q: str) -> Timing:
@@ -307,6 +318,11 @@ def _timing(L: Linked, q: str) -> Timing:
     until = sorted(e.value.date for _, e in eff if e.kind == "until" and e.value is not None)
     expires = until[0] if until else None
     sat = {cl.index: L.facts[cl.notice].satisfactions[cl.satisfaction].date for cl in L.conditions if cl.path == q}
+    sat_span = {cl.index: L.facts[cl.notice].satisfactions[cl.satisfaction].span for cl in L.conditions if cl.path == q}
+    by_span: Dict[int, List[Span]] = {}
+    for ci, c in enumerate(f.conditions):
+        if ci in sat_span:
+            by_span.setdefault(c.effect, []).append(sat_span[ci])
     by_effect: Dict[int, List[Optional[str]]] = {}
     for ci, c in enumerate(f.conditions):
         by_effect.setdefault(c.effect, []).append(sat.get(ci))
@@ -317,9 +333,10 @@ def _timing(L: Linked, q: str) -> Timing:
         conds = by_effect.get(li, [])
         if not conds or any(d is None for d in conds):
             return Timing(None, max(parts) if parts else ex, expires, "unknown")
-        return Timing(max(parts + [d for d in conds if d]), ex, expires, "met")
+        return Timing(max(parts + [d for d in conds if d]), ex, expires, "met", tuple(by_span.get(li, [])))
     dates: List[str] = []
     unknown, cond = False, "n/a"
+    satisfied: List[Span] = []
     for i, e in eff:
         if e.kind == "on_signature" and ex:
             dates.append(ex)
@@ -337,6 +354,7 @@ def _timing(L: Linked, q: str) -> Timing:
                 else:
                     dates.append(T.add_days(ds[0], n))
                     cond = "met"
+                    satisfied += by_span.get(i, [])
         elif e.kind in ("on_date", "retroactive") and e.value is not None:
             dates.append(e.value.date)
     if unknown:
@@ -344,7 +362,7 @@ def _timing(L: Linked, q: str) -> Timing:
     if len(set(dates)) > 1:
         return Timing(None, min(dates), expires, "unknown")      # two different effective dates stated: which one is not told
     if dates:
-        return Timing(dates[0], dates[0] if not ex else min(ex, dates[0]), expires, cond)
+        return Timing(dates[0], dates[0] if not ex else min(ex, dates[0]), expires, cond, tuple(satisfied))
     return Timing(ex or None, ex, expires, "n/a" if ex else "unknown")
 
 
@@ -357,7 +375,7 @@ def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
     if own and inst.effective is not None:
         if len(own) > 1:
             return Timing(None, own[0], inst.expires, "unknown")
-        return Timing(own[0], own[0], inst.expires, inst.condition)
+        return Timing(own[0], own[0], inst.expires, inst.condition, inst.satisfied)
     return inst
 
 
@@ -439,13 +457,42 @@ class _Builder:
         return X.instrument_ref(r.registration_id, d.path, d.sha256)
 
     def item(self, ref: str, span: Span, kind: str, *, value: Optional[TypedValue] = None, verified: bool = True,
-             extractor: Extractor = RULE_EXTRACTOR, confirmation: Optional[HumanConfirmation] = None, note: str = "") -> str:
+             extractor: Extractor = RULE_EXTRACTOR, confirmation: Optional[HumanConfirmation] = None, note: str = "",
+             confirmed_effective: str = "") -> str:
         if ref in self.S.items:
             return ref
         r, d = self.qual[span.path]
         self.S.items[ref] = Item(ref, r.scope, r.registration_id, d.path, d.sha256, self.chash[span.path], span.start, span.end,
-                                 span.quote, kind, extractor, verified, value, confirmation, note)
+                                 span.quote, kind, extractor, verified, value, confirmation, note, confirmed_effective)
         return ref
+
+    def bound_card(self, shown: Shown, *, ref: str, span: Span, sd: "SlotData", family: str, op: str,
+                   value: Optional[TypedValue], when: Optional[str], condition: str, extractor: Extractor) -> Shown:
+        """``shown`` bound (v3) to what the resolver will emit for the accepted reading: the slot, the evidence item and the
+        chain step that applies it (runtime-contracts ``binding_of_item``)."""
+        r, d = self.qual[span.path]
+        item = EvidenceItem(ref, EvidenceRole.CANDIDATE, FactStatus.UNRESOLVED, EvidenceKind.CHANGE, r.scope, r.registration_id,
+                            d.sha256, self.chash[span.path], EvidenceSpan.of_quote(wire_locator(d.path, span.start, span.end),
+                                                                                    span.quote),
+                            wire_extractor(extractor), VerificationState.PROPOSED, wire_value(value, span.quote), when or "", "", None,
+                            EvidenceText(span.start, span.end, span.quote))
+        base = self.S.families[family].base
+        base_scope = self.S.scopes[self.S.instruments[base][0]]
+        spans = tuple(sorted({r.scope, base_scope}, key=lambda x: x.key()))
+        step = ChainStep(ref, op, VerificationState.VERIFIED_RULE, spans, when or "",
+                         {"met": ConditionState.MET, "unknown": ConditionState.UNKNOWN}.get(condition,
+                                                                                            ConditionState.NOT_APPLICABLE))
+        fields = {k: getattr(shown, k) for k in shown.__dataclass_fields__ if k != "binding"}
+        fields.update(slot_wire=json.dumps(wire_slot(sd).to_dict(), sort_keys=True),
+                      item_wire=json.dumps(item_content(item), sort_keys=True),
+                      relation_wire=json.dumps(step_content(step), sort_keys=True))
+        return Shown.bind(**fields)
+
+    def sat_refs(self, t: "Timing") -> Tuple[str, ...]:
+        """The items of the statements that a met condition was satisfied (evidence a fact with that change cites)."""
+        if t.condition != "met":
+            return ()
+        return tuple(self.item(f"{self.inst_ref(sp.path)}#sat{sp.start}", sp, "satisfaction") for sp in t.satisfied)
 
     def index(self, span: Span, sid: Tuple[str, str], ref: str) -> None:
         r, d = self.qual[span.path]
@@ -523,7 +570,7 @@ class _Builder:
                 sd.term = asr.label
             sd.label = asr.label if sd.label == sd.key else sd.label
             sd.events.append(Event(ref, "state" if base else "set", q, kind, asr.value, t.effective, t.earliest, t.expires,
-                                   inst.executed or "", len(sd.events), condition=t.condition))
+                                   inst.executed or "", len(sd.events), condition=t.condition, satisfactions=self.sat_refs(t)))
             self.index(asr.span, sid, ref)
         # changes
         root_slot: Dict[Tuple[str, int], Optional[str]] = {}
@@ -567,7 +614,7 @@ class _Builder:
             target = change_ref(v.target_path, v.target_index) if v.target_kind == "change" else ""
             op = "patch" if v.target_kind == "change" else c.op
             sd.events.append(Event(ref, op, q, "change", c.value, t.effective, t.earliest, t.expires, inst.executed or "", idx,
-                                   target=target, ref_slot=v.ref_key, condition=t.condition))
+                                   target=target, ref_slot=v.ref_key, condition=t.condition, satisfactions=self.sat_refs(t)))
             self.index(c.span, (fam, sd.key), ref)
         if self.p5 is not None:
             self._model_readings(timing)                 # before revocations and restatements reach the slots' events
@@ -577,7 +624,7 @@ class _Builder:
             for sid, sd in S.slots.items():
                 if sid[0] == fam:
                     sd.events.append(Event(ref, "restate", q, "change", None, t.effective, t.earliest, t.expires,
-                                           L.facts[q].instrument.executed or "", -1 - idx, condition=t.condition))
+                                           L.facts[q].instrument.executed or "", -1 - idx, condition=t.condition, satisfactions=self.sat_refs(t)))
         # a change whose new value is of another kind than every original statement of its slot cannot be a change of it (S4)
         for sd in S.slots.values():
             kinds = {_kind_group(e.value) for e in sd.events if e.op == "state" or (e.op == "set" and e.kind == "restatement")}
@@ -781,19 +828,22 @@ class _Builder:
             eff = min(x for x in (eff, o.effective_date) if x) if eff else None
             earliest = min(x for x in (earliest, o.effective_date) if x)
         decision, applied = "", None
+        base_ref = f"{X.provision_ref(self.inst_ref(c.path), ch.change.clause)}#pc{span.start}"
+        when = o.effective_date or t.effective           # the sentence's own date, when it states one
         shown = shown_for(o, L, self._locate, self._chash, sd.label)
         if shown is not None:
+            shown = self.bound_card(shown, ref=base_ref + "h", span=span, sd=sd, family=c.family, op=ch.change.op,
+                                    value=ch.change.value, when=when, condition=t.condition,
+                                    extractor=o.proposal.proposer)
             applied, decision = accepted(self.confirmations, shown)
             S.confirmable.append((shown, decision != ""))
-        base_ref = f"{X.provision_ref(self.inst_ref(c.path), ch.change.clause)}#pc{span.start}"
         if applied is not None and admits_event(o.proposal.proposer.kind, verified=True, confirmed=True):
             record = applied.record()
             ref = self.item(base_ref + "h", span, "change", value=ch.change.value, verified=True, extractor=o.proposal.proposer,
-                            confirmation=record)
-            when = o.effective_date or t.effective           # the sentence's own date, when it states one
+                            confirmation=record, confirmed_effective=when or "")
             sd.events.append(Event(ref, ch.change.op, c.path, "change", ch.change.value if ch.change.op == "set" else None,
                                    when, o.effective_date or t.earliest, t.expires, L.facts[c.path].instrument.executed or "",
-                                   100_000 + span.start, condition=t.condition))
+                                   100_000 + span.start, condition=t.condition, satisfactions=self.sat_refs(t)))
             self.index(span, (c.family, sd.key), ref)
             self.applied_confirmations.append(applied.binding)
             return

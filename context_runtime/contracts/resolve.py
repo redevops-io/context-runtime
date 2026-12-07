@@ -73,6 +73,7 @@ class Event:
     target: str = ""
     ref_slot: str = ""
     condition: str = "n/a"                # met | unknown | n/a: whether its effective date waited for a condition
+    satisfactions: Tuple[str, ...] = ()   # met: the items of the statements that the condition was satisfied
 
 
 @dataclass(frozen=True)

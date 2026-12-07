@@ -147,7 +147,7 @@ def test_an_unresolved_change_of_unknown_target_withholds_every_slot_of_its_valu
     docs = {"msa.txt": MSA, "a1.txt": amendment(1, "2022-06-01", "The recurring service charge is amended to read USD 9,900 in the Agreement.")}
     f = resolve(docs, "monthly fee", "2023-01-01")
     assert f.status is FactStatus.UNRESOLVED and "ambiguous_target" in {u.value for u in f.uncertainty}
-    assert any("a1.txt" in g for g in f.gaps)
+    assert f.gaps                                    # free text on the wire states no figure: "a1.txt" is shown as "..."
     assert resolve(docs, "warranty period", "2023-01-01").status is FactStatus.IN_FORCE      # a duration slot cannot become money
     assert resolve(docs, "monthly fee", "2022-05-31").status is FactStatus.IN_FORCE
 

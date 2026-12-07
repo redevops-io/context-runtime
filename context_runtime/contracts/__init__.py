@@ -34,7 +34,8 @@ except ImportError as exc:                                   # pragma: no cover 
         "context_runtime.contracts needs runtime-contracts >= 0.3.19 (runtime_contracts.graph.x_contracts): "
         "`pip install context-runtime[graph]`") from exc
 
-from .context import PassageRef, ReaderScopeResolver, SnapshotChanged, resolve_context
+from .context import PassageRef, ReaderScopeResolver, SnapshotChanged, resolution_response, resolve_context, resolve_response
+from .source_verify import fact_problems, source_verifier, verify_response_against_sources
 from .extract import CHANGE_FORMS, extract_document
 from .graph import ContractGraph, FactsCache, build
 from .index import ContractIndexer, IndexReport
@@ -52,5 +53,6 @@ __all__ = [
     "RegistrationFacts", "RelationProposer", "Rule", "ScopeError", "ScopeSnapshot", "SentenceOutcome", "SentenceProposer", "SnapshotChanged", "Span",
     "VERIFIED_MODEL", "VERIFIED_RULE", "VERIFIER_VERSION",
     "VerifiedAssertion", "VerifiedChange", "admit", "build", "classify", "extract_document", "link", "link_scope", "resolve_context",
-    "resolve_events", "verify_linked",
+    "fact_problems", "resolution_response", "resolve_events", "resolve_response", "source_verifier", "verify_linked",
+    "verify_response_against_sources",
 ]

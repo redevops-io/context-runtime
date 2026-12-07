@@ -403,7 +403,7 @@ def test_I9_an_edited_document_replaces_its_facts_and_the_snapshot():
             if f0.status is not FactStatus.IN_FORCE or f0.chain and f0.chain[-1].op != "set":
                 continue
             ctrl = next(e for e in f0.evidence if e.role.value == "controlling")
-            path = ctrl.span.locator.rsplit("#c", 1)[0]
+            path = next(p for (reg, p), (sha, _t) in s0.documents.items() if sha == ctrl.source_version)
             sentence = f"amended to read {f0.value.raw}"
             if sentence not in docs.get(path, ""):
                 continue
@@ -549,7 +549,7 @@ def test_I13_partial_coverage_withholds_every_fact_it_could_change():
     fk = family_key(snap, BASE)
     for sid in [s for s in snap.slots if s[0] == fk]:
         f = fact(snap, reader, fk, sid[1], "2026-06-30")
-        assert f.status is FactStatus.INCOMPLETE and any("reg-2" in g for g in f.gaps)
+        assert f.status is FactStatus.INCOMPLETE and f.gaps and "not_processed" in {r.value for r in f.analysis.all_reasons}
 
 
 # ------------------------------------------------------------------------------------------------ I14
@@ -581,9 +581,10 @@ def test_I15_every_span_regrounds_in_the_current_document_version():
         for obl, as_of in fam.queries[::3]:
             f = fact(snap, reader, base, _key(obl), as_of)
             for e in f.evidence:
-                path, offs = e.span.locator.rsplit("#c", 1)
-                a, b = (int(x) for x in offs.split("-"))
+                path = next(p for (reg, p), (sha, _t) in snap.documents.items() if sha == e.source_version)
+                a, b = e.text.start, e.text.end
                 text = docs[path]
+                assert text[a:b] == e.text.text
                 assert e.source_version == snap.documents[("reg-1", path)][0]
                 assert e.content_hash == content_hash({"text": text})
                 assert e.span.matches(text[a:b]), (seed, e.ref)
