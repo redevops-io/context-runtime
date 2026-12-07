@@ -67,11 +67,15 @@ def _text_at_offsets(resp, documents):
 @needs_decisions
 def test_the_source_cases_need_the_document_text():
     """Passing answers through unchecked presents the source-only lies; the minimal reference verifier (texts at their offsets)
-    presents none of them except the precedence-direction lies (a1-rule), which need the clause's words read again."""
+    presents none of them except the lies that need more than the texts: precedence direction (the clause's words), signing
+    order (the dated headings) and a family document left out."""
     assert cp.run_source_cases(verify=lambda resp, d: resp).failures
     report = cp.run_source_cases(verify=_text_at_offsets)
     assert report.results
-    assert all("precedence_moved" in k for k in report.failures), report.summary()
+    # what needs more than the texts: a clause's words (precedence direction), the instruments' dated headings (signing
+    # order) and the family's stored documents as a whole (a revocation left out)
+    needs_more = ("precedence_moved", "lifecycle.signing.", "lifecycle.undated.", "of_revocation_dropped")
+    assert all(any(x in k for x in needs_more) for k in report.failures), report.summary()
 
 
 @needs_decisions
