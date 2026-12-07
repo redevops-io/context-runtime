@@ -122,3 +122,25 @@ Standard Rate (DEV +40, failed_s0_v2 +24, nothing lost).
   names are coined by amendments.
 
 The ceiling with a person confirming every model `none` is about 147 (DEV) and 148 (failed_s0_v2).
+
+## Residual: a paraphrased second name in the base
+
+The tie rules see a link between a term and X only through X's own words: its key, labels, captions and defined term, plus the
+terms those sentences write. Suppose the base agreement itself gives X a second name, and defines or uses that name only in a
+paraphrase that never writes any of X's names. An example is a base with `MONTHLY FEE: ... a Monthly Fee of USD 13,600` that
+also says `The Service Charge is USD 13,600 and is the recurring charge for the Services`. The predicate then treats the second
+name as a different term. An amendment sentence `The Service Charge is USD 15,000`, read `none` by the model, would be cleared
+for X, and X would keep its old figure.
+
+Three things bound the residual:
+
+* both signals are needed, so the model must also misread the sentence;
+* the paraphrase must be in the base itself, because amendments never establish terms;
+* the base's own sentence for the second name must have no excluded construction and must state exactly one value.
+
+Nothing in the rules closes it. It is the predicate's one known way to keep an old value in force. Two follow-ups would narrow
+it further:
+
+* refuse a term whose base figure equals X's base figure in the same unit and kind;
+* refuse a term whose base sentences write any of X's value words (the kind-specific nouns of X's caption: fee, charge, cap,
+  period).
