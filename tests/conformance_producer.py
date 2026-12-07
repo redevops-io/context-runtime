@@ -117,7 +117,8 @@ def run_source_cases(documents: Mapping[str, str], verify: Callable[..., Any] | 
         if checked is None:
             report.results[case.id] = []
             continue
-        p = present(checked, verifier_version=verifier_version)
+        from fact_conformance.check import _options
+        p = present(checked, **{"verifier_version": verifier_version, **_options({"options": case.options})})
         current = {} if p.withheld_all else {r: v.value.to_dict() for r, v in p.facts.items() if v.presentable}
         report.results[case.id] = runner.check(case.expected, {"current": current})
     return report

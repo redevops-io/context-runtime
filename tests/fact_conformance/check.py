@@ -44,11 +44,24 @@ def _verdict(p: Any) -> Dict[str, Any]:
                                              for r, v in sorted(p.facts.items())}}
 
 
+#: The JSON tokens of a case's ``confirmation_verifier`` option (the consumer's check of a person's record).
+VERIFIERS = {"trust": lambda c, b: True, "refuse": lambda c, b: False, "truthy": lambda c, b: 1,
+             "raises": lambda c, b: (_ for _ in ()).throw(RuntimeError("approvals layer unavailable"))}
+
+
+def _options(case: Dict[str, Any]) -> Dict[str, Any]:
+    opts = dict(case.get("options", {}))
+    token = opts.pop("confirmation_verifier", None)
+    if token is not None:
+        opts["confirmation_verifier"] = VERIFIERS[token]
+    return opts
+
+
 def check_case(case: Dict[str, Any], response: Any) -> List[str]:
     from runtime_contracts.graph.validate_resolved import present
     out: List[str] = []
     try:
-        p = present(response, **case.get("options", {}))
+        p = present(response, **_options(case))
     except Exception as exc:  # noqa: BLE001
         return [f"present() raised {type(exc).__name__}: {exc}"[:300]]
     exp = case["expected"]
