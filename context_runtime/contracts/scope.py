@@ -422,6 +422,11 @@ def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
 ANALYSIS_EPOCH = "2000-01-01T00:00:00Z"
 
 
+#: The tag of a slot's partial reason that the fail-closed reading set (:mod:`.unread`): the source verifier's re-derivation honours
+#: these, while it does not consult the model-related completeness reasons.
+FAIL_CLOSED_TAG = "[unread]"
+
+
 class _Builder:
     def __init__(self, reader: X.ReaderScope, regs: Sequence[RegistrationFacts], policy: Optional[LinkPolicy],
                  proposer: Optional[RelationProposer], outcome_cache: Optional[OutcomeCache] = None,
@@ -472,6 +477,7 @@ class _Builder:
         else:
             proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], L), self.docs, L)
         self._families(assertions, changes, proposals)
+        self._fail_closed_reading()
         for sid, sd in S.slots.items():
             S.by_ref[X.slot_ref(sd.family_ref, sd.key)] = sid
             if "§" in sd.key:
@@ -997,6 +1003,64 @@ class _Builder:
             sd.doubts.append(d)
             if span is not None:
                 self.index(span, sid, d.ref)
+
+    def _fail_closed_reading(self) -> None:
+        """What no rule read never counts as nothing (:mod:`.unread`): an unread sentence of a member that refers to a family
+        instrument or names a slot's term, and a document of the reader scope that could belong to a family but is not a
+        member, keep the slots they could change incomplete."""
+        from . import unread as U
+        S, L = self.S, self.L
+        notices = {c.notice for c in L.conditions} | {r.path for r in getattr(L, "registers", [])}
+        for fam, F in S.families.items():
+            slots = {sid[1]: sd for sid, sd in S.slots.items() if sid[0] == fam}
+            if not slots:
+                continue
+            terms = {k: tuple({T.norm(k), T.norm(sd.label)} - {""}) for k, sd in slots.items()}
+            members = list(F.members)
+            titles = [T.norm_title(L.facts[q].instrument.title) for q in members if L.facts[q].instrument.title]
+
+            def withhold(q: str, keys: Optional[Sequence[str]], why: str, reason: str) -> None:
+                r, d = self.qual[q]
+                doc = (r.registration_id, d.path, d.sha256)
+                for k, sd in slots.items():
+                    if keys is not None and k not in keys:
+                        continue
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} {d.path}: {why}"[:480])
+                    sd.partial_records.add((r.registration_id, d.sha256))
+                    sd.notes.append(AnalysisNote(doc, reason, 1, 0, key=f"unread:{d.path}:{why[:60]}"))
+            for q in members:
+                f = L.facts[q]
+                base = q == F.base
+                covered = U.covered_spans(f, self.docs[q].text)
+                for s0, e0, sent in U.unread_sentences(self.docs[q].text, covered):
+                    if base:
+                        others = [t for t, m in zip(titles, members) if m != q]
+                        if U.refers(sent, others, base_self=True):
+                            withhold(q, None, "a sentence no rule read refers to another instrument of the contract",
+                                     "unread_candidates")
+                            continue
+                        keys = U.names_terms(sent, terms)
+                        if keys and U._CHANGE_OR_LIFE.search(sent):
+                            withhold(q, keys, "a sentence no rule read names this term with change wording", "unread_candidates")
+                        continue
+                    if U.refers(sent, titles, base_self=False):
+                        withhold(q, None, "a sentence no rule read refers to an instrument of the contract", "unread_candidates")
+                        continue
+                    keys = U.names_terms(sent, terms)
+                    if keys:
+                        withhold(q, keys, "a sentence no rule read names this term", "unread_candidates")
+            base_inst = L.facts[F.base].instrument
+            clauses = [p.clause for p in L.facts[F.base].provisions]
+            for q in sorted(self.docs):
+                if q in members or q in notices or q not in L.facts:
+                    continue
+                own = L.facts[q].instrument.title_span
+                ok, keys = U.could_belong(self.docs[q].text, L.facts[q].instrument.parties, base_inst.title, base_inst.parties,
+                                          base_inst.executed or "", clauses, terms,
+                                          (own.start, own.end) if own is not None else None)
+                if ok:
+                    withhold(q, keys, "a document of the reader scope could belong to this contract and is not a member "
+                                      "(unknown membership)", "not_processed")
 
     def _unknown_candidates(self, q: str) -> List[str]:
         """Families an instrument of unknown membership may belong to: its words name a member instrument by title, and no date

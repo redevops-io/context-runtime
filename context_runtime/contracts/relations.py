@@ -101,7 +101,7 @@ def offline_transport(payload: Dict[str, Any]) -> Dict[str, Any]:
 Transport = Callable[[Dict[str, Any]], Dict[str, Any]]
 
 
-#: Ports of the shared qwen-gateway that fall back to a cloud model when the local one is busy. Never used here, whatever the
+#: Ports of a shared model gateway that fall back to a cloud model when the local one is busy. Never used here, whatever the
 #: configuration says: document text must stay on the local model.
 GATEWAY_FALLBACK_PORTS = (8010, 8011)
 

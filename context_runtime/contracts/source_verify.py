@@ -234,10 +234,6 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     facts = ctx.get("facts")
     if not isinstance(facts, list) or not isinstance(response.get("decisions"), list):
         return None
-    listed = {a.get("source_version") for a in ctx.get("analysis") or [] if isinstance(a, dict)}
-    for f in facts:
-        if isinstance(f, dict):
-            listed |= {a.get("source_version") for a in (f.get("analysis") or {}).get("documents", []) if isinstance(a, dict)}
     inputs: Dict[str, set] = {}
     for d in response["decisions"]:
         if isinstance(d, dict) and isinstance(d.get("inputs"), dict):
@@ -252,8 +248,19 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
             ref = None
         presents = isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
         if presents and ref is not None:
-            person = any(isinstance(w, dict) and w.get("verification") == "verified_human" for w in f.get("evidence", []))
-            if not person and ref in again and rederived_problem(f, again[ref]):
+            person = {w.get("ref") for w in f.get("evidence", []) if isinstance(w, dict) and w.get("verification") == "verified_human"}
+            if ref not in again:
+                if person:
+                    dropped.add(ref)        # a person-confirmed fact is presented only when its rule part can be re-derived
+                    continue
+            elif person:
+                # LOW-1: only the person-confirmed relationship is exempt from re-derivation; every rule-read change of the
+                # chain is one the documents' rules give, and none they give after it is left out
+                rules = {st.get("change") for st in f.get("chain", []) if isinstance(st, dict) and st.get("change") not in person}
+                if again[ref][0] == "incomplete" or not rules <= again[ref][3]:
+                    dropped.add(ref)
+                    continue
+            elif rederived_problem(f, again[ref]):
                 dropped.add(ref)            # the documents' own rules give another figure (or none)
                 continue
             cited = {w.get("source_version") for w in f.get("evidence", []) if isinstance(w, dict)}
@@ -264,9 +271,8 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
             if ref in again and not again[ref][2] <= (inputs.get(ref, set()) | cited):
                 dropped.add(ref)            # the fact's own decision does not depend on every document of its family (per fact)
                 continue
-            if (person or ref not in again) and _family_gap(f, inputs.get(ref, set()), documents):
-                # (a fact the documents' rules re-derive already depends on every stored document)
-                dropped.add(ref)            # a stored instrument of the agreement the fact's own analysis leaves out
+            if _family_gap(f, inputs.get(ref, set()), documents):
+                dropped.add(ref)            # a stored document that could belong to the agreement and that the fact leaves out
                 continue
             if lifecycle_problem(f, documents):
                 dropped.add(ref)
@@ -396,12 +402,18 @@ def rederive(response: Dict[str, Any], documents: Mapping[str, str]) -> Dict[str
         if sid is None:
             continue
         family = frozenset(sha for _r, _p, sha in snap.families[sid[0]].documents)
+        from .scope import FAIL_CLOSED_TAG
+        if any(x.startswith(FAIL_CLOSED_TAG) for x in snap.slots[sid].partial) or \
+                any(x.startswith(FAIL_CLOSED_TAG) for x in snap.families[sid[0]].partial):
+            out[ref] = ("incomplete", None, family, frozenset())   # an unread reference or an unknown member: never complete
+            continue
         try:
             o = R.outcome(sid)
         except Exception:                                           # noqa: BLE001
-            out[ref] = ("refused", None, family)
+            out[ref] = ("refused", None, family, frozenset())
             continue
-        out[ref] = (o.status, o.value, family)
+        seen = frozenset([e.ref for e in o.controlling] + [st.event.ref for st in o.chain] + [e.ref for e in o.superseded])
+        out[ref] = (o.status, o.value, family, seen)
     return out
 
 
@@ -467,10 +479,12 @@ def _source_lifecycle(documents: Mapping[str, str]) -> List[Tuple[str, str]]:
 
 
 def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str]) -> bool:
-    """Family membership derived from the SOURCE (Task 2), for a fact the documents' rules cannot re-derive: a stored document the
-    fact's own decision does not depend on withholds the fact when it could change the slot: a lifecycle sentence of it that acts
-    (a revocation, an expiry or a withdrawal, read with the lifecycle templates) targets an instrument the fact relies on, or it
-    identifies itself as an instrument of the fact's agreement (its heading or recital names the base) and names the slot's term."""
+    """Family membership from the SOURCE, for every fact (third #117 review HIGH-2, the A07 rule): a stored document the fact's
+    own decision does not depend on withholds the fact when an acting lifecycle sentence of it (read with the templates) targets an
+    instrument the fact relies on, or when it could belong to the fact's agreement (:func:`.unread.could_belong`: the same
+    parties, the base by title, initials or date, one of the base's numbered clauses, or the slot's term). Only a document provably
+    about another agreement is left out."""
+    from . import unread as U
     cited = {w.get("source_version") for w in fact.get("evidence", []) if isinstance(w, dict)}
     named = inputs | cited
     rest = [sha for sha in documents if sha not in named]
@@ -479,16 +493,28 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
     for src, target in _source_lifecycle(documents):
         if src in rest and target in cited:
             return True
-    bases = _base_titles(fact, documents)
+    base = None
+    for sha in sorted(cited):
+        doc = documents.get(sha)
+        if doc is None:
+            continue
+        fx = extract_document(Document("evidence.txt", doc))
+        if not fx.instrument.base_refs:
+            base = fx
+            break
+    if base is None:
+        return True                                                  # the base cannot be told: nothing is proved unrelated
     slot = fact.get("slot") or {}
-    words = {_plain(str(slot.get(k, ""))).lower() for k in ("key", "label", "term") if slot.get(k)}
+    key = str(slot.get("key", ""))
+    terms = {key: tuple({T.norm(str(slot.get(k, ""))) for k in ("key", "label", "term") if slot.get(k)} - {""})}
+    clauses = [p.clause for p in base.provisions]
     for sha in rest:
         doc = documents[sha]
         inst = extract_document(Document("stored.txt", doc)).instrument
-        if not bases & ({T.norm_title(b.title) for b in inst.base_refs if b.title}):
-            continue
-        low = _plain(doc).lower()
-        if any(w and w in low for w in words):
+        own = inst.title_span
+        ok, _keys = U.could_belong(doc, inst.parties, base.instrument.title, base.instrument.parties, base.instrument.executed or "",
+                                   clauses, terms, (own.start, own.end) if own is not None else None)
+        if ok:
             return True
     return False
 

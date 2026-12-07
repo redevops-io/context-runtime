@@ -389,10 +389,10 @@ def test_only_an_exact_approved_url_is_used_and_resolution_must_stay_pinned(monk
     for other in ("http://10.0.0.5:30808/v1", "http://10.0.0.6:30807/v1", "https://10.0.0.5:30807/v1"):
         with pytest.raises(ValueError):
             approved_endpoint(other, approved)
-    named = ApprovedEndpoint("http://qwen-reasoning.ml-services.svc:8004/v1", ("10.43.0.9",), "m", "root/m", "sha256:x")
-    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, **kw: [(2, 1, 6, "", ("10.43.0.9", p))])
+    named = ApprovedEndpoint("http://model.example.test:8004/v1", ("10.0.0.9",), "m", "root/m", "sha256:x")
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, **kw: [(2, 1, 6, "", ("10.0.0.9", p))])
     HttpTransport(named)
-    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, **kw: [(2, 1, 6, "", ("10.43.0.10", p))])
+    monkeypatch.setattr(socket, "getaddrinfo", lambda h, p, **kw: [(2, 1, 6, "", ("10.0.0.10", p))])
     with pytest.raises(ValueError):
         HttpTransport(named)                                                 # resolves outside its pinned addresses
 
