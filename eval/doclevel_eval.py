@@ -115,6 +115,87 @@ def run(a, mapper, method):
     return res
 
 
+def load_case(path):
+    """A corpus case WITHOUT its answer: ``expect`` and ``gold`` are dropped before anything reads it."""
+    c = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+    return {k: v for k, v in c.items() if k not in ("expect", "gold")}
+
+
+def run_cases(a, mapper, method):
+    """Every case of ``--cases-root`` (families/<F>/cases/legal/*.json): the question over the family's documents, as one
+    registration, with ``resolve_context(question)``. Records what is presented; never reads the answer."""
+    from runtime_contracts.graph import ScopeKind, ScopeRef
+    from runtime_contracts.graph import x_contracts as X
+    from context_runtime.contracts import Document, build
+    from context_runtime.contracts.scope import RegistrationFacts, link_scope
+    reader = None
+    if method in ("C", "D", "DS"):
+        reader = DM.DocMapReader(mapper)
+    gate = DM.make_gate(reader, method) if reader is not None else None
+    proposer = reader
+    if method == "B" and a.live:
+        from context_runtime.contracts.relations import LocalModelProposer
+        ep = approved_endpoint(a.model_url, load_approved_endpoints(str(a.approved_endpoints)))
+        proposer = LocalModelProposer(HttpTransport(ep, timeout=900), ep.model, cache=ProposalCache(str(a.b_cache)),
+                                      expected_root=ep.model_root)
+        a.b_meta.write_text(json.dumps({"model": proposer.model, "model_root": proposer.model_root,
+                                        "revision": proposer.model_revision, "artifact_digest": proposer.artifact_digest}))
+    elif method == "B":
+        doc = contract_p5.load_recorded(a.recorded) if a.recorded and not a.b_cache else None
+        from context_runtime.contracts.relations import LocalModelProposer, offline_transport
+        m = json.loads(a.b_meta.read_text()) if a.b_meta else doc["meta"]
+        proposer = LocalModelProposer(offline_transport, m["model"], model_root=m["model_root"], model_revision=m["revision"],
+                                      artifact_digest=m["artifact_digest"],
+                                      cache=ProposalCache(str(a.b_cache)) if a.b_cache else ProposalCache(entries=doc["answers"]))
+    PR.POST_CLASSIFY[:] = [gate] if gate is not None else []
+    rows, link_secs, q_secs = [], [], []
+    try:
+        for fam_dir in sorted((a.cases_root / "families").iterdir()):
+            files = sorted((fam_dir / "docs").glob("*.txt"))
+            docs = [Document(f.name, f.read_text(encoding="utf-8")) for f in files]
+            t0 = time.perf_counter()
+            g = build("gate", docs)
+            scope = ScopeRef("gate", ScopeKind.SESSION_DOCUMENT, "gate")
+            rs = X.ReaderScope((scope,))
+            snap = link_scope(rs, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], proposer=proposer)
+            link_secs.append(time.perf_counter() - t0)
+            pending = sum(1 for _s, applied in getattr(snap, "confirmable", ()) if not applied)
+            for cf_ in sorted((fam_dir / "cases" / "legal").glob("*.json")):
+                case = load_case(cf_)
+                t1 = time.perf_counter()
+                ctx = CTX.resolve_context(case.get("question", ""), rs, case["as_of"], snap)
+                q_secs.append(time.perf_counter() - t1)
+                facts = []
+                for f in ctx.facts:
+                    an = getattr(f, "analysis", None)
+                    facts.append({"slot": f.slot.key if hasattr(f.slot, "key") else str(f.slot), "status": f.status.value,
+                                  "value": (f.value.to_dict() if f.value is not None else None),
+                                  "raw": (f.value.raw if f.value is not None else None),
+                                  "reasons": sorted(r.value for r in an.all_reasons) if an is not None else []})
+                rows.append({"id": case["id"], "family": fam_dir.name, "as_of": case["as_of"], "facts": facts,
+                             "family_pending_confirmations": pending})
+    finally:
+        PR.POST_CLASSIFY[:] = []
+    res = {"cases": rows, "link_seconds_median": round(statistics.median(link_secs), 3),
+           "query_seconds_median": round(statistics.median(q_secs), 4) if q_secs else None,
+           "query_seconds_p95": round(sorted(q_secs)[int(len(q_secs) * .95)], 4) if q_secs else None}
+    if gate is not None:
+        res["gate_refusals"] = dict(sorted(gate.why.items()))
+        res["gate_cleared_pairs"] = gate.cleared
+        maps = [m for m in reader.maps.values() if m is not None]
+        u = {c.cache_key: c for c in mapper.calls if not c.error}.values()
+        res["indexing"] = {"documents": len(u), "unavailable": sum(1 for c in mapper.calls if c.error),
+                           "prompt_tokens_mean": round(statistics.mean([c.prompt_tokens for c in u]), 1) if u else 0,
+                           "completion_tokens_mean": round(statistics.mean([c.completion_tokens for c in u]), 1) if u else 0,
+                           "model_seconds_per_document_median": round(statistics.median([c.seconds for c in u]), 2) if u else 0}
+        res["maps"] = {"documents_mapped": len(maps), "review_items_per_document_mean":
+                       round(statistics.mean([m.review_items() for m in maps]), 2) if maps else 0}
+        if getattr(a, "dump_maps", None):
+            a.dump_maps.write_text(json.dumps({m.sha256: {"path": m.path, "entries": [e.__dict__ for e in m.entries],
+                                                          "review_items": m.review_items()} for m in maps}, default=list))
+    return res
+
+
 def collect(a, ident, mapper_kw):
     """Rounds of: run offline, collect the payloads it could not answer, answer them live and concurrently."""
     transport, rev = ident
@@ -123,7 +204,7 @@ def collect(a, ident, mapper_kw):
         def never(_p):
             raise ProposerUnavailable("collect")
         m = DM.DocMapper(never, model_revision=rev, cache=cache, collected={}, **mapper_kw)
-        run(a, m, "D")
+        (run_cases if a.cases_root else run)(a, m, "D")
         todo = {k: p for k, p in m.collected.items() if cache.get(k) is None}
         print(f"round {rnd}: {len(todo)} documents to map", file=sys.stderr, flush=True)
         if not todo:
@@ -166,7 +247,10 @@ def collect(a, ident, mapper_kw):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--er01", type=pathlib.Path, required=True)
+    ap.add_argument("--er01", type=pathlib.Path)
+    ap.add_argument("--cases-root", type=pathlib.Path, help="an independent corpus root (families/<F>/docs, cases/legal)")
+    ap.add_argument("--b-cache", type=pathlib.Path, help="B on a corpus: the sentence-level answer cache directory")
+    ap.add_argument("--b-meta", type=pathlib.Path)
     ap.add_argument("--allow-root", type=pathlib.Path, action="append", default=[])
     ap.add_argument("--method", action="append", choices=("A", "B", "C", "D", "DS"), required=True)
     ap.add_argument("--recorded", type=pathlib.Path, help="B: the sentence-level recorded answers")
@@ -198,9 +282,9 @@ def main(argv=None):
                 raise ProposerUnavailable("offline: no recorded map for this request")
             mapper = DM.DocMapper(offline, model_revision=meta["revision"], cache=ProposalCache(str(a.maps)), **mapper_kw)
         t0 = time.perf_counter()
-        out[method] = run(a, mapper, method)
+        out[method] = (run_cases if a.cases_root else run)(a, mapper, method)
         out[method]["wall_seconds"] = round(time.perf_counter() - t0, 1)
-        print(f"{method}: {json.dumps(out[method]['resolver'])}", file=sys.stderr, flush=True)
+        print(f"{method}: {json.dumps(out[method].get('resolver') or len(out[method].get('cases', [])))}", file=sys.stderr, flush=True)
     print(json.dumps(out, indent=1))
 
 
