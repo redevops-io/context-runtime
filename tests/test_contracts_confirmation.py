@@ -117,16 +117,61 @@ def test_only_a_named_person_and_a_verified_model_set_or_delete_can_be_accepted(
     assert not pending(snap)                                             # the model's word alone is never confirmable
 
 
-def test_the_graph_activates_a_model_item_only_for_a_valid_confirmation():
+def test_the_graph_writes_a_confirmed_relation_as_the_persons_edge():
+    """D-A7 with runtime-contracts ``traversable``: the model's edge is always disabled; a valid confirmation adds the confirming
+    person's edge (extractor kind human, provenance naming the record's binding and signature), active."""
+    store = ConfirmationStore()
+    c, _shown = _accept(store)
+    p = proposer_of(Scripted(fee_for("USD 15,000")))
+    docs = [Document(k, v) for k, v in _docs().items()]
+    for st, confirmed in ((store, True), (ConfirmationStore(), False), (None, False)):
+        g = build("reg-1", docs, proposer=p, confirmations=st)
+        nodes, edges, _ = g.items(SCOPE, recorded_at="2026-12-06T00:00:00Z")
+        model = [e for e in edges if e.provenance.extractor.kind is ExtractorKind.MODEL]
+        human = [e for e in edges if e.provenance.extractor.kind is ExtractorKind.HUMAN]
+        assert model and all(e.status is ItemStatus.DISABLED for e in model)
+        assert bool(human) is confirmed and all(e.status is ItemStatus.ACTIVE for e in human)
+        if confirmed:
+            assert all(e.provenance.extractor.id == f"confirmation:{c.binding}" and
+                       e.provenance.extractor.version == c.signature_ref for e in human)
+
+
+def test_a_confirmed_family_traverses_the_same_edges_on_every_provider(tmp_path):
+    """Indexing a family with a confirmed relation into the reference (in-memory), SQLite and DuckDB providers succeeds, and all
+    three traverse the same edges (an active model edge is never walked; the person's edge is)."""
+    from runtime_contracts.graph import GraphScope, InMemoryGraphProvider, ScopeKind, TraversalRequest
+    from runtime_contracts.graph import x_contracts as X
+    from runtime_contracts.graph.sqlite_provider import SqliteGraphProvider
+
+    from context_runtime.contracts import ContractIndexer
     store = ConfirmationStore()
     _accept(store)
     p = proposer_of(Scripted(fee_for("USD 15,000")))
     docs = [Document(k, v) for k, v in _docs().items()]
-    for st, expected in ((store, ItemStatus.ACTIVE), (ConfirmationStore(), ItemStatus.DISABLED), (None, ItemStatus.DISABLED)):
-        g = build("reg-1", docs, proposer=p, confirmations=st)
-        nodes, edges, _ = g.items(SCOPE, recorded_at="2026-12-06T00:00:00Z")
-        model = [e for e in edges if e.provenance.extractor.kind is ExtractorKind.MODEL]
-        assert model and all(e.status is expected for e in model)
+    scope = GraphScope("t1", ScopeKind.SESSION_DOCUMENT, registration_id="reg-1")
+    providers = [InMemoryGraphProvider(vocabulary=X.contracts_vocabulary()),
+                 SqliteGraphProvider(tmp_path / "sqlite", vocabulary=X.contracts_vocabulary())]
+    try:
+        from context_runtime.adapters.store_graph_duckdb import DuckDBGraphProvider
+        providers.append(DuckDBGraphProvider(tmp_path / "duckdb", vocabulary=X.contracts_vocabulary()))
+    except ImportError:
+        pass
+    walked = []
+    for prov in providers:
+        ix = ContractIndexer("reg-1", proposer=p, confirmations=store)
+        ix.index(prov, scope, docs, recorded_at="2026-12-06T00:00:00Z")
+        _n, edges, _ = ix.last.items(scope.ref, recorded_at="2026-12-06T00:00:00Z")
+        seeds = tuple(sorted({e.src for e in edges}))
+        res = prov.traverse(scope, TraversalRequest(seeds=seeds, relation_types=("x-contracts.changes", "x-contracts.made_by"),
+                                                    direction="both", max_depth=2, max_nodes=5000, timeout_ms=5000))
+        ids = {e.id for e in res.edges}
+        kinds = {e.provenance.extractor.kind for e in res.edges}
+        assert ExtractorKind.MODEL not in kinds and ExtractorKind.HUMAN in kinds
+        walked.append(ids)
+        close = getattr(prov, "close", None)
+        if close:
+            close()
+    assert all(w == walked[0] for w in walked)
 
 
 def test_the_jsonl_store_keeps_every_decision_and_refuses_an_altered_record(tmp_path):

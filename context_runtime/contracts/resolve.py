@@ -359,6 +359,13 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
         return Outcome(NOT_STATED, scheduled=scheduled, context=[e for e in events if e not in scheduled],
                        reason="no_statement_in_force" if state[0] == "unset" else "ended_by_restatement")
 
+    # owner decision S1 needs every signing date when signing and effective order disagree across documents
+    changes_live = [e for e in live if e.op not in ("state",) and e.ref not in voided]
+    if len({e.instrument for e in changes_live}) > 1 and any(not e.signed for e in changes_live):
+        dated = [e for e in changes_live if e.signed and e.effective]
+        if any(a.signed < b.signed and a.effective > b.effective for a in dated for b in dated):
+            return _withheld(UNRESOLVED, events, phases, reason="signing_order_incomplete",
+                             uncertainty=["signing_order_incomplete"], basis=[("ambiguous_target", "")])
     # a value or a deletion: the chain from the last absolute event, through its patches, to the relatives after it
     abs_e, abs_prec = applied[last_abs]
     steps: List[Step] = [Step(abs_e, "set" if abs_e.op == "state" else abs_e.op, abs_prec, abs_e.condition)]

@@ -56,6 +56,7 @@ from runtime_contracts.graph.resolved import (
     VerificationState,
     derive,
     digit_free,
+    raw_states_value,
     voided_steps,
 )
 
@@ -386,6 +387,12 @@ class _SlotResolver:
             self.bare = True
             try:
                 return self._fact(sid, safe)
+            except ResolvedFactError as exc2:
+                DIAGNOSTICS[f"refused:fallback:{exc2}"[:700]] += 1
+                # nothing of the slot can be expressed: an unresolved fact with no evidence, every reason stated
+                return ResolvedFact(wire_slot(self.S.slots[sid]), self.as_of, FactStatus.UNRESOLVED, (), self._completeness(sid),
+                                    self.S.snapshot_id, self.reader, None, (), (ResolutionBasis(BasisKind.AMBIGUOUS_TARGET),),
+                                    (), (Uncertainty.UNPARSED_VALUE,), (), _analysis(self.S, sid, self.as_of, ()))
             finally:
                 self.bare = False
 
@@ -426,10 +433,13 @@ class _SlotResolver:
         elif it.confirmation is not None:
             effective_from = it.confirmed_effective              # the date the person's record bound (binding v3)
         value = it.value if value_from is None else value_from.value
+        value = wire_value(value, it.quote)
+        if value is not None and not raw_states_value(value):
+            value = None              # a value whose written form does not state it exactly is never carried (the fact withholds)
         ver = _verification(it)
         # every item is bound to its controlling text: the verbatim characters [start, end) of its stored document
         return EvidenceItem(ref, role, status, _KIND[it.kind], it.scope, it.registration_id, it.sha256, it.content_hash,
-                            it.span, wire_extractor(it.extractor), ver, wire_value(value, it.quote), effective_from, superseded_by,
+                            it.span, wire_extractor(it.extractor), ver, value, effective_from, superseded_by,
                             it.confirmation, EvidenceText(it.start, it.end, it.quote), it.signed if it.kind in ("change", "clause", "restatement", "definition") else "",
                             it.prevails if it.kind == "precedence_clause" else "")
 

@@ -31,6 +31,23 @@ SQL_ACTIVE = "status = 'active'"
 SQL_SET_ACTIVE = "SET status = 'active'"
 
 
+#: The edge a traversal may follow (runtime-contracts ``traversable``): active, and not extracted by a model. A confirmed model
+#: relationship is the confirming person's edge (extractor kind ``human``); an active model edge is never walked.
+SQL_TRAVERSABLE = "status = 'active' AND extractor_kind <> 'model'"
+
+
+def sql_traversable(alias: Optional[str] = None) -> str:
+    """The traversable-edge predicate for a table alias (``e`` -> ``e.status = 'active' AND e.extractor_kind <> 'model'``)."""
+    return f"{alias}.status = 'active' AND {alias}.extractor_kind <> 'model'" if alias else SQL_TRAVERSABLE
+
+
+def is_traversable(edge: Any) -> bool:
+    """An in-memory edge a traversal may follow: active, and not extracted by a model."""
+    prov = getattr(edge, "provenance", None)
+    kind = getattr(getattr(getattr(prov, "extractor", None), "kind", None), "value", None)
+    return is_active(edge) and kind != "model"
+
+
 def sql_active(alias: Optional[str] = None) -> str:
     """The active-item predicate for a table alias (``e`` -> ``e.status = 'active'``)."""
     return f"{alias}.{SQL_ACTIVE}" if alias else SQL_ACTIVE
@@ -83,5 +100,6 @@ def verification_state(extractor_kind: Any, *, verified: bool, confirmed: bool =
     return VerificationState.PROPOSED
 
 
-__all__ = ["ACTIVE", "DISABLED", "SQL_ACTIVE", "SQL_SET_ACTIVE", "admits_event", "contract_item_status", "imported_status", "is_active",
-           "is_active_status", "sql_active", "verification_state"]
+__all__ = ["ACTIVE", "DISABLED", "SQL_ACTIVE", "SQL_SET_ACTIVE", "SQL_TRAVERSABLE", "admits_event", "contract_item_status",
+           "imported_status", "is_active", "is_active_status", "is_traversable", "sql_active", "sql_traversable",
+           "verification_state"]

@@ -40,7 +40,8 @@ from pathlib import Path
 from time import monotonic as _monotonic
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Sequence, Set, Tuple
 
-from ..activation import SQL_ACTIVE, SQL_SET_ACTIVE, imported_status, is_active, is_active_status, sql_active
+from ..activation import (SQL_ACTIVE, SQL_SET_ACTIVE, SQL_TRAVERSABLE, imported_status, is_active, is_active_status, sql_active,
+                          sql_traversable)
 
 try:
     from runtime_contracts.canonical import canonical_json, content_hash
@@ -149,7 +150,7 @@ _EDGE_COLUMNS = ("id, relation_type, src, dst, status, imported_from, source_id,
                  "valid_from, valid_to")
 _NODE_COLUMNS = "ref, node_type, label, recorded_at, status"
 
-_ELIGIBLE = (f"{sql_active('e')} AND e.relation_type IN (SELECT unnest($types)) AND e.recorded_us > $cutoff "
+_ELIGIBLE = (f"{sql_traversable('e')} AND e.relation_type IN (SELECT unnest($types)) AND e.recorded_us > $cutoff "
              "AND ($as_of IS NULL OR ((e.valid_from_us IS NULL OR e.valid_from_us <= $as_of) "
              "AND (e.valid_to_us IS NULL OR $as_of < e.valid_to_us)))")
 _LIVE = f"{sql_active('n')} AND n.recorded_us > $cutoff"
@@ -196,7 +197,7 @@ _EDGES_AMONG = (f"SELECT {', '.join('e.' + c.strip() for c in _EDGE_COLUMNS.spli
                 f"AND {_ELIGIBLE} ORDER BY e.id LIMIT $cap")
 _LIVE_SEEDS = (f"SELECT n.ref FROM nodes n WHERE n.ref IN (SELECT unnest($seeds)) AND {_LIVE}")
 _NODES_BY_REF = f"SELECT {_NODE_COLUMNS} FROM nodes WHERE ref IN (SELECT unnest($refs))"
-_SOURCES = (f"SELECT DISTINCT source_id, source_version FROM edges WHERE {SQL_ACTIVE} AND recorded_us > $cutoff "
+_SOURCES = (f"SELECT DISTINCT source_id, source_version FROM edges WHERE {SQL_TRAVERSABLE} AND recorded_us > $cutoff "
             "UNION SELECT source_id, source_version FROM coverage")
 _COVERAGE = ("SELECT source_id, source_version, relation_type, status FROM coverage "
              "WHERE relation_type IN (SELECT unnest($types))")
@@ -1019,7 +1020,7 @@ class DuckDBGraphProvider:
             here, steps = hit.seed, []
             for eid in hit.path:
                 row = cur.execute(f"SELECT {_EDGE_COLUMNS} FROM edges WHERE id = ? AND recorded_us > ? "
-                                  f"AND {SQL_ACTIVE}", [eid, cutoff]).fetchone()
+                                  f"AND {SQL_TRAVERSABLE}", [eid, cutoff]).fetchone()
                 if row is None:
                     raise ExplainError(f"edge {eid} is no longer in the graph")
                 e = _edge_from_row(row, h.scope)
@@ -1042,7 +1043,7 @@ class DuckDBGraphProvider:
             node_values = _values_of(cur, [r[0] for r in rows])
             nodes = tuple(_node_from_row(r, h.scope, node_values) for r in rows)
             edges = tuple(_edge_from_row(r, h.scope) for r in cur.execute(
-                f"SELECT {_EDGE_COLUMNS} FROM edges WHERE {SQL_ACTIVE} AND recorded_us > ?", [cutoff]).fetchall())
+                f"SELECT {_EDGE_COLUMNS} FROM edges WHERE {SQL_TRAVERSABLE} AND recorded_us > ?", [cutoff]).fetchall())
             return GraphPack.build(scope.ref, nodes, edges, snapshot_id=self._snapshot(h, cur, now))
 
     def import_pack(self, scope: GraphScope, pack: GraphPack) -> ImportResult:

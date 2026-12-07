@@ -28,7 +28,7 @@ from .extract import extract_document
 from .link import LinkPolicy, Linked, link, slot_of_assertion
 from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from ..activation import contract_item_status, is_active_status
-from .confirm import ConfirmationStore, accepted_reading, shown_for
+from .confirm import ConfirmationStore, accepted_reading, same_reading, shown_for
 from .proposals import ProposalOutcome, RelationProposer, SentenceOutcome, admit, candidates_of, classify, slot_options
 from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
@@ -78,6 +78,16 @@ class ContractGraph:
     skipped_documents: List[Tuple[str, str]] = field(default_factory=list)
     sentence_outcomes: List[SentenceOutcome] = field(default_factory=list)   # P5: what each offered sentence did
     confirmations: Optional[ConfirmationStore] = None
+
+    def confirmation_of(self, o: ProposalOutcome):
+        """The accepted confirmation of this model reading, or None."""
+        if self.confirmations is None:
+            return None
+        shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256),
+                          lambda q: content_hash({"text": self.documents[q].text}))
+        if shown is None:
+            return None
+        return next((c for c in self.confirmations.all() if c.decision == "accept" and same_reading(c.shown, shown)), None)
 
     def confirmed(self, o: ProposalOutcome) -> bool:
         """A person accepted this model proposal under its current binding (D-A7)."""
@@ -280,8 +290,13 @@ class _Builder:
             done.add((v.path, v.index))
         for o in self.g.proposals:
             if o.state in (PROPOSED, VERIFIED_MODEL) and o.change is not None:
-                # a model item is active only after a person accepted it under its current binding (D-A7)
-                st = contract_item_status(o.proposal.proposer.kind, verified=True, confirmed=self.g.confirmed(o))
+                c = self.g.confirmation_of(o)
+                if c is not None:
+                    # D-A7 (runtime-contracts traversable): a confirmed relationship is the confirming person's edge, its
+                    # provenance naming the record (binding and signature); the model's own edge stays disabled
+                    person = Extractor(ExtractorKind.HUMAN, f"confirmation:{c.binding}", c.signature_ref or "unsigned")
+                    self._change(o.change, person, ACTIVE_RULE, "1")
+                st = contract_item_status(o.proposal.proposer.kind, verified=True, confirmed=False)
                 self._change(o.change, o.proposal.proposer, st, o.proposal.confidence)
         for u in L.unresolved:    # a target that is ambiguous, or that failed a check: core.unknown to every candidate that exists
             if not u.candidates:

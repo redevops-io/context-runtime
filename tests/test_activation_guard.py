@@ -47,7 +47,7 @@ def test_an_inactive_relationship_cannot_reach_a_closure():
     from context_runtime.context_planning import closure as C
     assert not is_active(object()) and is_active(type("E", (), {"status": "active"})())
     src = (ROOT / "context_planning/closure.py").read_text(encoding="utf-8")
-    assert "if not is_active(e):" in src and C is not None
+    assert "if not is_traversable(e):" in src and C is not None
 
 
 def test_an_inactive_relationship_cannot_reach_a_traversal(tmp_path):
@@ -61,12 +61,14 @@ def test_an_inactive_relationship_cannot_reach_a_traversal(tmp_path):
     p = DuckDBGraphProvider(tmp_path / "g")
     at = "2026-12-06T00:00:00Z"
     model = Extractor(ExtractorKind.MODEL, "m", "1")
+    person = Extractor(ExtractorKind.HUMAN, "confirmation:x", "sig")
     reached = {}
-    for name, confirmed in (("unconfirmed", False), ("confirmed", True)):
+    # an active model edge (written by mistake) is never walked; a confirmed relationship is the confirming person's edge
+    for name, confirmed, ex in (("unconfirmed", False, model), ("active-model", True, model), ("confirmed", True, person)):
         scope = GraphScope("t1", ScopeKind.SESSION_DOCUMENT, registration_id=f"r-{name}")
         p.open_scope(scope)
         st = contract_item_status(ExtractorKind.MODEL, verified=True, confirmed=confirmed)
-        prov = Provenance("r1", "v1", "rcv1:" + "a" * 64, EvidenceSpan.of_quote("x", "q"), model, "0.9", at, scope.ref)
+        prov = Provenance("r1", "v1", "rcv1:" + "a" * 64, EvidenceSpan.of_quote("x", "q"), ex, "0.9", at, scope.ref)
         tx = p.begin(scope)
         tx.upsert_nodes([Node("a", "entity", scope.ref, at, "a"), Node("b", "entity", scope.ref, at, "b")])
         tx.upsert_edges([Edge("core.depends_on", "a", "b", prov, st)])
@@ -74,5 +76,5 @@ def test_an_inactive_relationship_cannot_reach_a_traversal(tmp_path):
         res = p.traverse(scope, TraversalRequest(seeds=("a",), relation_types=("core.depends_on",), direction=Direction.OUT,
                                                  max_depth=2, max_nodes=50, timeout_ms=5000))
         reached[name] = "b" in {h.node_ref for h in res.hits}
-    assert reached == {"unconfirmed": False, "confirmed": True}
+    assert reached == {"unconfirmed": False, "active-model": False, "confirmed": True}
     assert ItemStatus.DISABLED is contract_item_status(ExtractorKind.MODEL, verified=True)
