@@ -26,7 +26,7 @@ PINNED = {
     "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
     # the term extraction and "cannot change slot X" predicate (context_runtime.contracts.terms); the gate that applies it
     # runs after the verifier's classification, so a change of it never re-keys the recorded model answers
-    "terms": {"terms-qa": "39596f73c05b35488a6bb7513da2e301fa547eb9a13154768306420a9e904f69"},
+    "terms": {"terms-qc": "c0893e8832b4b42b57c8e38b2b152a967d0103fd22a43426a8773ab6544ecf0c"},
 }
 
 

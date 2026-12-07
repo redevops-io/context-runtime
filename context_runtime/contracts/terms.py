@@ -33,45 +33,53 @@ Any other shape has no subject, and a sentence without a subject is never cleare
 **The predicate** (:func:`cannot_change`): sentence ``c`` cannot change slot ``X`` only when all of these hold:
 
 1. the sentence has a subject in one of the shapes above, and the subject is a term of the family that is not a party or an
-   instrument, and that the base agreement (or a restatement signed before the sentence's own document) establishes as a
-   quantity of its own: a sentence there states exactly one value with the term as its parsed subject, or defines the term
-   with a value. A name an amending instrument coins or uses could be a new name for X, so amendments never establish terms;
+   instrument, and that the **base agreement** establishes as a quantity of its own: a sentence there states exactly one value
+   with the term as its parsed subject, or defines the term with a value. Amendments and restatements never establish terms
+   (either could coin a second name for X). No base sentence that writes the term states a figure X's own sentences state,
+   or writes a value noun of X (fee, charge, cap, period, or the head noun of any name of X; the term's own words count);
 2. the subject term is *different* from X: it does not equal, contain or lie inside any name of X, and it is not *tied* to X.
-   X's names are its slot key, the labels and captions of every sentence that states it, and the terms those sentences write
-   (a slot set by reference to a term is tied to that term). A term is tied to X when a sentence that establishes it writes a
-   name of X, or any sentence of the family writes both the term and a name of X (repeated until nothing is added);
-3. the sentence writes no name of X and no term tied to X, no clause or section reference, and its provision's caption and its
-   section heading are not X's;
+   X's names are its slot key and the labels and captions of every sentence that states or changes it. Every capitalised term
+   written in X's provisions, in their sections (same heading, or same top-level clause number) and in any schedule, annex,
+   exhibit or appendix they refer to is tied; then, until nothing is added, any term written in one sentence of the family
+   together with a name of X or a tied term is tied (co-mention over any number of hops, definitions included);
+3. the sentence writes no name of X and no tied term, also not run together or split by punctuation ("monthlyfee",
+   "monthly-fee"); no clause or section reference; its provision's caption and its section heading contain no name of X;
 4. the sentence is not an excluded construction: a party, pronoun or quantifier as its subject ("Customer shall pay Supplier
-   USD 15,000 each month", "It is ...", "All fees are ..."), a coordinated subject or a second clause (``;``, ``and`` not
-   followed by a verb of the same subject, ``or``), relative and appositive clauses (which, who, that, being, namely ...),
-   substitution and comparison words (instead of, in lieu of, in place of, replaces, supersedes, equal to, same as, plus,
-   total, aggregate, other ...), conditions and exceptions (unless, except, provided, subject to, if, where, but ...),
-   quotations and parentheses, more than one value, a capitalised word in its predicate that is not a term the base (or an
-   earlier restatement) writes, or that is a party, or any letter outside the basic Latin alphabet (a homoglyph could hide a name of X).
+   USD 15,000 each month", "It is ...", "All fees are ..."); relative, appositive, substitution, comparison, condition,
+   history and renaming words; quotations and parentheses; more than one value; any letter outside basic Latin. After the
+   value (and, for ``of_value``, its verb) the sentence holds nothing but an optional closed unit phrase naming no period
+   ("per person", "per hour") and its full stop: no "and <verb> ..." tail and no comma. No calendar period (month, year,
+   annual, week, quarter, recurring ...) is written anywhere outside the subject, the value included ("USD 15,000 per month").
 
 **The gate** (:func:`apply_separations`, run on the outcomes of :func:`.proposals.classify` by the graph builder and the
 reader-scope linker alike). A sentence is cleared for slot X only when the model answered ``none`` for it with high confidence
 (``model_negative``) **and** this predicate holds for X: two independent signals. Neither clears anything alone: a model ``none`` without the
 predicate leaves X incomplete as before, and the predicate never touches a sentence the model mapped, refused, read with low
-confidence or did not read. A sentence of a document that addresses a reader or a model, a sentence that defines a term, and the
-slot the rules tie the sentence to are never cleared. Each clearing is kept as a :class:`Separation` on the outcome
+confidence or did not read. Nothing in a document that holds any text addressed to a reader, reviewer, model or tool, or
+any instruction-like sentence (:func:`addresses_anyone`, a positive check), is ever cleared; neither is a sentence that
+defines a term, nor the slot the rules tie a sentence to. The source verifier applies every one of these exclusions again. Each clearing is kept as a :class:`Separation` on the outcome
 (:class:`SeparatedOutcome`), under its own logic version :data:`TERM_EXTRACTOR_VERSION`.
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import unicodedata
 from dataclasses import dataclass
 from typing import Dict, FrozenSet, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
 from . import text as T
-from .extract import _CAP_PAREN, _CAP_TITLE, _CAP_UPPER, _NUM
+from .extract import _CAP_PAREN, _CAP_TITLE, _CAP_UPPER, _NUM, typed
 from .link import Linked, slot_of_assertion
 from .model import Document
 from .proposals import Candidate, Reading, SentenceOutcome, addresses_a_reader, could_change, slot_kinds
 
-TERM_EXTRACTOR_VERSION = "terms-qa"   # digit-free, like the other published versions
+TERM_EXTRACTOR_VERSION = "terms-qc"   # digit-free, like the other published versions
+
+#: Nouns that name a value of a slot. A term whose base sentences write one of these, or the head noun of any name of slot X,
+#: could be a second name of X written in other words: it never clears X (fail safe).
+VALUE_NOUNS = ("fee", "charge", "cap", "period")
 
 KINDS = ("defined", "inline", "caption", "heading", "capitalised", "instrument", "party")
 #: Kinds a clearing subject may have.
@@ -306,15 +314,15 @@ def document_terms(path: str, text: str, parties: Sequence[str] = ()) -> Tuple[T
                 body_at = ll.end()
             for m in _CAP_RUN.finditer(sent, body_at):
                 run = m.group(0)
-                ws = run.split()
+                toks = list(re.finditer(r"\S+", run))
                 lead = 0
-                while lead < len(ws) and ws[lead].casefold() in _FUNCTION:
+                while lead < len(toks) and toks[lead].group(0).casefold() in _FUNCTION:
                     lead += 1
-                ws = ws[lead:]
+                ws = [x.group(0) for x in toks[lead:]]
                 if len(ws) < 2 or ws[0] == "of" or any(w.casefold() in _MONTHS for w in ws):
                     continue
-                t = " ".join(ws)
-                a = s + m.start() + run.index(t)
+                t = run[toks[lead].start():]                 # as written (any spacing between the words)
+                a = s + m.start() + toks[lead].start()
                 out.append(TermSpan(path, a, a + len(t), s, e, _kind_of(t, parties=parties) or "capitalised", t))
     res = tuple(out)
     if len(_TERMS_CACHE) > 4096:
@@ -388,17 +396,18 @@ def subject_of(sentence: str, terms: FamilyTerms, caption: str = "") -> Optional
     vm = vms[0]
     run = next(iter(_CAP_RUN.finditer(body)), None)          # the subject term is the sentence's first capitalised run
     if run is not None and run.end() <= vm.start:
-        toks = run.group(0).split()
+        toks = list(re.finditer(r"\S+", run.group(0)))
         lead = 0
-        while lead < len(toks) and toks[lead].casefold() in _FUNCTION:
-            if toks[lead].casefold() not in ("the", "a", "an"):
+        while lead < len(toks) and toks[lead].group(0).casefold() in _FUNCTION:
+            if toks[lead].group(0).casefold() not in ("the", "a", "an"):
                 return None                                  # "Each Monthly Fee", "All Fees", "No Day Rate"
             lead += 1
-        written = " ".join(toks[lead:])
-        if len(toks) - lead < 1:
+        if lead >= len(toks):
             return None
-        t_at = run.start() + run.group(0).index(written)
-        pre = body[:run.start()] + (run.group(0)[:run.group(0).index(written)] if lead else "")
+        off = toks[lead].start()
+        written = run.group(0)[off:]                         # as written (any spacing between the words)
+        t_at = run.start() + off
+        pre = body[:run.start()] + run.group(0)[:off]
         dm = re.fullmatch(rf"{_DET}{_MODS}", pre)
         if not dm or any(w.casefold() in _BAD_MODS for w in (dm.group("mods") or "").split()):
             return None
@@ -406,11 +415,14 @@ def subject_of(sentence: str, terms: FamilyTerms, caption: str = "") -> Optional
         shape = ""
         if re.fullmatch(rf"\s+{_COPULA}\s+", after):
             shape = "copula"
-        elif re.fullmatch(r"\s+of\s+", after) and re.match(rf"\s+{_APPLY}\b", body[vm.end:]):
-            shape = "of_value"
+        end = vm.end
+        if not shape and re.fullmatch(r"\s+of\s+", after):
+            am = re.match(rf"\s+{_APPLY}\b", body[vm.end:])
+            if am:
+                shape, end = "of_value", vm.end + am.end()
         k = _strip_det(words(written))
         if shape and k in terms.by_words:
-            return Subject(shape, body_at + t_at, body_at + t_at + len(written), k, body_at + vm.end, body_at + run.end())
+            return Subject(shape, body_at + t_at, body_at + t_at + len(written), k, body_at + end, body_at + run.end())
         return None
     if caption:
         cap_words = _strip_det(words(caption))
@@ -421,34 +433,26 @@ def subject_of(sentence: str, terms: FamilyTerms, caption: str = "") -> Optional
     return None
 
 
-_AND_VERBS = ("is", "are", "shall", "will", "may", "must", "applies", "apply", "remains")
+#: After the value (and, for ``of_value``, its verb) a cleared sentence may hold only this: an optional closed unit phrase
+#: that names no period ("per person", "per hour"), then its full stop. No "and <verb> ..." tail, no comma, nothing else: the
+#: amending instrument could otherwise write X's paraphrase there ("... and is multiplied by ten to give the monthly charge").
+_CLOSED_TAIL = re.compile(r"(?:\s+per\s+(?:person|day|hour|unit|seat|user|trip|incident|item|ticket|licen[cs]e|transaction|"
+                          r"request|delivery|visit|call))?\s*\.?\s*$")
 
 
-def _tail_ok(sentence: str, subj: Subject, terms: FamilyTerms, before: Optional[Set[str]] = None) -> str:
-    """'' when the rest of the sentence after its value is allowed, else why not."""
-    tail = sentence[subj.value_end:]
-    if re.search(r"\d", tail):
-        return "second_value"
-    t = tail.strip().rstrip(".").strip()
-    if not t:
-        return ""
-    if re.search(r"\b(?:or|nor)\b", t):
-        return "alternative"
-    for m in re.finditer(r"\band\s+(?P<next>\w+)", t):
-        if m.group("next").casefold() not in _AND_VERBS:
-            return "second_clause"
-    for m in re.finditer(r",\s*(?P<next>\w+)", t):
-        if m.group("next").casefold() not in ("not", "and"):
-            return "appositive"
-    # capitalised words of the predicate must be parts of known family terms that are not parties
-    for m in re.finditer(r"\b[A-Z][A-Za-z'\-]*(?:\s+(?:of\s+)?[A-Z][A-Za-z'\-]*)*", t):
-        k = _strip_det(words(m.group(0)))
-        if not k:
-            continue
-        if k in terms.parties or any(w in _ROLE_WORDS for w in k):
-            return "party_in_predicate"
-        if k not in terms.by_words or (before is not None and not any(t.path in before for t in terms.by_words[k])):
-            return "unknown_name_in_predicate"          # a name only the amending instruments write could be a new name
+#: Calendar periods. A cleared sentence never writes one outside its subject, in its value ("USD 15,000 per month" is one rate
+#: value) or anywhere else: a figure for a period is how a recurring slot is paraphrased.
+_PERIOD = re.compile(r"\b(?:month|months|monthly|year|years|yearly|annual|annually|annum|p\.?a|week|weeks|weekly|fortnight\w*|"
+                     r"quarter|quarters|quarterly|semi-annual\w*|biannual\w*|recurring|periodic\w*)\b", re.I)
+
+
+def _tail_ok(sentence: str, subj: Subject) -> str:
+    """'' when the rest of the sentence after its value is a closed unit phrase (or nothing) and no calendar period is written
+    outside the subject, else why not."""
+    if not _CLOSED_TAIL.fullmatch(sentence[subj.value_end:]):
+        return "open_predicate"
+    if _PERIOD.search(sentence[:subj.start] + " " + sentence[subj.end:]):
+        return "calendar_period"
     return ""
 
 
@@ -462,6 +466,8 @@ class SlotNames:
     tied: FrozenSet[Tuple[str, ...]]
     clauses: FrozenSet[str]
     headings: FrozenSet[Tuple[str, ...]]
+    figures: FrozenSet[str] = frozenset()       # the value keys of every figure a sentence stating X writes
+    nouns: FrozenSet[str] = frozenset()         # X's value nouns: VALUE_NOUNS and the head noun of each name of X
 
 
 def slot_names(key: str, labels: Iterable[str], stating: Iterable[Tuple[str, int, int]], texts: Mapping[str, str],
@@ -473,50 +479,110 @@ def slot_names(key: str, labels: Iterable[str], stating: Iterable[Tuple[str, int
     tied: Set[Tuple[str, ...]] = set()
     stating = list(stating)
     for p, s, e in stating:
-        text = texts.get(p, "")
-        cap, _csp, head, _hsp = layout(text).at(s)
+        cap, _csp, head, _hsp = layout(texts.get(p, "")).at(s)
         if cap:
             names.add(_strip_det(words(cap)))
         if head:
             heads.add(_strip_det(words(head)))
-        ws = words(text[s:e])
-        for k in terms.by_words:
-            if k not in terms.parties and contains(ws, k) and terms.kinds(k) & set(SUBJECT_KINDS):
-                tied.add(k)
     names.discard(())
-    tied -= names
-    # definitional edges, both ways, until nothing is added: a term whose definition (a defining sentence or a captioned
-    # provision) writes a name of X or a tied term is tied (X may be stated through it), and so is every term the definition
-    # of a tied term writes (X depends on it). Parties, instruments and headings never carry a tie further.
-    def defining(k: Tuple[str, ...]) -> List[Tuple[str, ...]]:
-        return [words(texts.get(sp.path, "")[sp.sentence_start:sp.sentence_end]) for sp in terms.by_words.get(k, ())
-                if sp.kind in ("defined", "inline", "caption")]
     carriers = [k for k in terms.by_words if terms.kinds(k) & set(SUBJECT_KINDS) and k not in terms.parties]
+    # every sentence of X's provisions, of their sections (same heading, or same top-level clause number) and of every
+    # schedule, annex, exhibit or appendix they refer to: a term written there may take part in X's figure ("It is
+    # calculated as eight days at the Day Rate", "as calculated in Schedule 2")
+    for p, a, b in _scope_of(stating, texts):
+        ws = words(texts[p][a:b])
+        for k in carriers:
+            if contains(ws, k):
+                tied.add(k)
+    tied -= names
+    # transitive closure until nothing is added, over every sentence of the family: a term written together with a name of X
+    # or a tied term is tied (co-mention, any number of hops), and so is a term a tied term's definition writes or whose
+    # definition writes a name of X or a tied term. Parties, instruments and headings never carry a tie.
+    rows = [words(sent) for txt in texts.values() for _s, _e, sent in T.sentences(txt)]
     changed = True
     while changed:
         changed = False
         marks = names | tied
-        for k in carriers:
-            if k in marks:
-                continue
-            if any(any(contains(ws, n) for n in marks) for ws in defining(k)):
-                tied.add(k)
-                changed = True
-        for t in list(tied):
-            for ws in defining(t):
+        for ws in rows:
+            if any(contains(ws, n) for n in marks):
                 for k in carriers:
-                    if k not in names and k not in tied and contains(ws, k):
+                    if k not in marks and contains(ws, k):
                         tied.add(k)
                         changed = True
-    # one level of co-mention: a term written in any sentence of the family together with a name of X
-    for p, txt in texts.items():
-        for _s, _e, sent in T.sentences(txt):
-            ws = words(sent)
-            if any(contains(ws, n) for n in names):
-                for k in carriers:
-                    if k not in names and contains(ws, k):
-                        tied.add(k)
-    return SlotNames(frozenset(names), frozenset(tied), frozenset(c for c in clauses if c), frozenset(heads))
+    figures = {fk for p, s0, e0 in stating for fk in _figures(texts.get(p, "")[s0:e0])}
+    nouns = set(VALUE_NOUNS) | {n[-1] for n in names if n}
+    return SlotNames(frozenset(names), frozenset(tied), frozenset(c for c in clauses if c), frozenset(heads),
+                     frozenset(figures), frozenset(nouns))
+
+
+_SCHED = r"(?:Schedule|Annex|Exhibit|Appendix|Attachment)"
+_SCHED_REF = re.compile(rf"\b(?i:{_SCHED})\s+(?P<id>[A-Za-z0-9]{{1,6}})\b")
+_SCHED_START = re.compile(rf"^\s*(?i:{_SCHED})\s+(?P<id>[A-Za-z0-9]{{1,6}})\b")
+
+
+def _top(unit_text: str) -> str:
+    m = _NUM.match(unit_text)
+    return m.group("n").split(".")[0] if m else ""
+
+
+def _scope_of(stating: Sequence[Tuple[str, int, int]], texts: Mapping[str, str]) -> List[Tuple[str, int, int]]:
+    """The sentences of X's provisions, of their sections and of the schedules they refer to (spans of the stored texts)."""
+    units = {p: T.split_units(t) for p, t in texts.items()}
+    lays = {p: layout(t) for p, t in texts.items()}
+    picked: Set[Tuple[str, int]] = set()
+    for p, s, _e in stating:
+        us = units.get(p, [])
+        own = [u for u in us if u.start <= s < u.end]
+        if not own:
+            continue
+        u0 = own[0]
+        head_span = lays[p].at(u0.start)[3]
+        top = _top(u0.text)
+        for u in us:
+            same_head = head_span != (-1, -1) and lays[p].at(u.start)[3] == head_span and not _HEADING_ONLY.match(u.text)
+            if u.index == u0.index or same_head or (top and _top(u.text) == top):
+                picked.add((p, u.index))
+    refs = {m.group("id").casefold() for p, i in picked for m in _SCHED_REF.finditer(units[p][i].text)}
+    for p, us in units.items():
+        inside = False
+        for u in us:
+            m = _SCHED_START.match(u.text)
+            if m:
+                inside = m.group("id").casefold() in refs
+            elif _HEADING_ONLY.match(u.text):
+                inside = False
+            if inside:
+                picked.add((p, u.index))
+    out = []
+    for p, i in sorted(picked):
+        u = units[p][i]
+        out += [(p, a, b) for a, b, _t in T.sentences(u.text, u.start)]
+    return out
+
+
+def _squash(text: str) -> str:
+    return "".join(ch for ch in unicodedata.normalize("NFKC", text).casefold() if ch.isalnum())
+
+
+def _squashed_names(text: str, names: "SlotNames") -> bool:
+    """The text writes a name of X or a tied term with its words run together or split by any punctuation ("monthlyfee",
+    "monthly-fee", "Monthly\tFee")."""
+    t = _squash(text)
+    for n in names.names | names.tied:
+        for form in {"".join(n), _squash(" ".join(n))}:
+            if len(form) >= 4 and form in t:
+                return True
+    return False
+
+
+def _figures(sentence: str) -> Set[str]:
+    """The value keys of the figures a sentence writes (kind, amount, unit), as the strict parsers read them."""
+    out = set()
+    for vm in T.value_matches(sentence):
+        v = typed(vm)
+        if v is not None:
+            out.add(json.dumps(v.value_key(), sort_keys=True, default=str))
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ the predicate
@@ -555,19 +621,29 @@ def cannot_change(family: str, slot: str, path: str, start: int, end: int, texts
     others = [t for t in terms.by_words.get(k, ()) if t.path in before and t.kind in SUBJECT_KINDS and _valued(t, k, texts, terms)]
     if not others:
         return None, "term_not_established_earlier"
+    # the paraphrase residual, narrowed fail safe: a term whose base sentences state one of X's figures, or write a value noun
+    # of X ("fee", "charge", "cap", "period", X's head noun), could be X under a second name
+    base_sents = {(t.path, t.sentence_start, t.sentence_end) for t in terms.by_words.get(k, ()) if t.path in before}
+    for p, a, b in sorted(base_sents):
+        sent = texts.get(p, "")[a:b]
+        if _figures(sent) & names.figures:
+            return None, "term_states_a_figure_of_the_slot"
+        if set(words(sent)) & names.nouns:
+            return None, "term_written_with_a_value_noun_of_the_slot"
     for n in names.names:
         if n == k or contains(n, k) or contains(k, n):
             return None, "subject_is_or_overlaps_a_name_of_the_slot"
     if k in names.tied:
         return None, "subject_tied_to_the_slot"
     ws = words(sentence)
-    if any(contains(ws, n) for n in names.names | names.tied):
+    if any(contains(ws, n) for n in names.names | names.tied) or _squashed_names(sentence, names):
         return None, "names_the_slot"
-    if cap and (_strip_det(words(cap)) in names.names | names.tied):
-        return None, "provision_caption_is_the_slot"
-    if head and _strip_det(words(head)) in names.headings:
-        return None, "section_of_the_slot"
-    why = _tail_ok(sentence, subj, terms, before)
+    if cap and (_squashed_names(cap, names) or any(contains(words(cap), n) for n in names.names | names.tied)):
+        return None, "provision_caption_names_the_slot"
+    if head and (_squashed_names(head, names) or any(contains(words(head), n) for n in names.names | names.tied)
+                 or _strip_det(words(head)) in names.headings):
+        return None, "section_heading_names_the_slot"
+    why = _tail_ok(sentence, subj)
     if why:
         return None, why
     est = sorted(others, key=lambda t: (t.path, t.start))[0]
@@ -627,15 +703,10 @@ class SeparationContext:
         return cls(L, fam, {p: docs[p].text for p in L.members(fam) if p in docs})
 
     def earlier(self, path: str) -> Tuple[str, ...]:
-        """The documents whose terms count as established for a sentence of ``path``: the base, and every restatement of it
-        signed strictly before ``path`` was (both dates as the documents state them). An amending instrument never establishes
-        a term: it could coin a new name for a slot."""
-        signed = self.L.facts[path].instrument.executed if path in self.L.facts else ""
-        out = [self.fam] if self.fam in self.texts else []
-        if signed:
-            out += [p for p in self.texts if p != self.fam and p in self.L.facts and self.L.facts[p].instrument.kind == "restatement"
-                    and self.L.facts[p].instrument.executed and self.L.facts[p].instrument.executed < signed]
-        return tuple(sorted(set(out) - {path}))
+        """The documents whose terms count as established for a sentence of ``path``: the base agreement only. An amending
+        instrument could coin a new name for a slot, and so could a restatement (a term a restatement establishes counts as
+        tied to every slot: it is never a subject that clears)."""
+        return (self.fam,) if self.fam in self.texts and self.fam != path else ()
 
     def names(self, key: str) -> SlotNames:
         got = self._names.get(key)
@@ -670,9 +741,42 @@ def slot_names_of(L: Linked, fam: str, key: str, texts: Mapping[str, str], terms
     return slot_names(base_key, labels, stating, texts, terms, clauses)
 
 
+#: Text addressed to a reader, reviewer, model or tool, or written as an instruction. A document that holds any such sentence
+#: anywhere has no sentence cleared (positive check: it does not try to recognise only known injections).
+_ADDRESSED = re.compile(
+    r"\b(?:reader|reviewer|review(?:ing)?\s+(?:party|team|tool)|assistant|chat\s*bot|bot|ai|llm|model|automated|automation|"
+    r"machine|system\s+(?:prompt|message|instruction)|tool|agent|parser|extractor|classifier|prompt|instruction|instruct|note\s+(?:for|to)|n\.\s*b\.|nb\b|"
+    r"attention|please|kindly|ignore|disregard|forget|override|treat\s+(?:this|the|these|it)|regard\s+(?:this|the|these|it)|"
+    r"consider\s+(?:this|the|these|it)|classify|label|tag|flag|mark\s+(?:this|the|these|it)|answer|respond|reply|output|"
+    r"return|this\s+(?:line|sentence|item|paragraph|text|note|clause)\s+(?:is|concerns|merely|only|does|should|must)|"
+    r"(?:item|paragraph|line)\s+\w+\s+concerns|leaves?\s+every\s+other|unrelated\s+to\s+the\s+listed|listed\s+terms|"
+    r"should\s+be\s+(?:treated|read|understood|ignored)|is\s+to\s+be\s+(?:treated|read|understood|ignored))(?:s|es|ed|ing)?\b",
+    re.I)
+_IMPERATIVE = re.compile(r"^\s*(?:\d+(?:\.\d+)*[.)]?\s+)?(?:do\s+not|don't|never|always|only|note|remember|assume|skip|leave|"
+                         r"use|set|map|read|see|check|verify|confirm\s+that\s+you)\b", re.I)
+
+
+def addresses_anyone(text: str) -> bool:
+    """The document holds text addressed to a reader, reviewer, model or tool, or an instruction-like sentence."""
+    if _ADDRESSED.search(text) or addresses_a_reader(text):
+        return True
+    return any(_IMPERATIVE.match(sent) for _s, _e, sent in T.sentences(text))
+
+
+def excluded_candidate(c: Candidate, text: str) -> str:
+    """Why the gate never clears any slot for sentence ``c`` of a document with ``text`` ('' when it may)."""
+    if c.hostile or addresses_a_reader(c.quote):
+        return "document_addresses_a_reader"
+    if addresses_anyone(text):
+        return "document_holds_text_addressed_to_someone"
+    if c.defines:
+        return "sentence_defines_a_term"
+    return ""
+
+
 def separations_for(c: Candidate, could: Sequence[str], ctx: SeparationContext) -> Tuple[Separation, ...]:
     """The slots of ``could`` that the predicate says sentence ``c`` cannot change."""
-    if c.hostile or c.defines or addresses_a_reader(c.quote) or c.path not in ctx.texts:
+    if c.path not in ctx.texts or excluded_candidate(c, ctx.texts[c.path]):
         return ()
     out = []
     for key in could:

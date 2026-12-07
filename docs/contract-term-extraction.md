@@ -34,51 +34,57 @@ such, other, total, recurring, monthly ...) mean the sentence has no subject.
 
 ## The predicate
 
-`cannot_change(family, X, sentence)` holds only when all of the following are true.
+`cannot_change(family, X, sentence)` holds only when all of the following are true. Every rule fails safe: when in doubt,
+the sentence keeps X withheld.
 
-1. **The subject is an established term of its own.** The sentence's subject is a family term that is not a party or an
-   instrument. The base agreement, or a restatement signed before the sentence's document, must establish it as a quantity of
-   its own: a sentence there states exactly one value with the term as its parsed subject, or defines the term with a value.
-   An amending instrument never establishes a term, because it could coin a new name for X ("the recurring monthly charge is
-   hereafter called the Service Charge").
-2. **The subject is different from X.** X's names are its slot key, the labels and captions of every sentence that states or
-   changes it, and its defined term. The subject must not equal any of these names, contain one, or lie inside one. It must
-   also not be *tied* to X. A term is tied when:
-   * a sentence that states X writes it (X is set by reference to it: `The Monthly Fee is the Standard Rate`);
-   * its definition writes a name of X or a tied term;
-   * a tied term's definition writes it;
-   * any sentence of the family writes it together with a name of X.
+1. **The subject is a term the base agreement establishes with a figure of its own.** The sentence's subject is a family
+   term that is not a party or an instrument. A base sentence states exactly one value with the term as its parsed subject,
+   or defines the term with a value. Amendments and restatements never establish terms: either could coin a second name for
+   X. The term is also refused when any base sentence that writes it:
+   * states a figure that a sentence stating X also states;
+   * writes a value noun of X: fee, charge, cap, period, or the head noun of any name of X. The term's own words count, so
+     a term named with such a noun ("Onboarding Fee") clears no slot.
+2. **The term is not tied to X.** X's names are its slot key and the labels and captions of every sentence that states or
+   changes it. The subject must not equal, contain or lie inside any of them. Every capitalised term written in these places
+   is tied:
+   * X's provisions;
+   * their sections (the same section heading, or the same top-level clause number);
+   * any schedule, annex, exhibit or appendix those provisions refer to.
 
-   The definitional rules repeat until nothing is added. Parties, instruments and headings never carry a tie further.
-3. **The sentence does not point at X.** It writes no name of X and no term tied to X. It has no clause, section, schedule or
-   `§` reference. Neither its provision's caption nor its section heading is X's.
-4. **The sentence is not an excluded construction.** Any one of these keeps the sentence from being cleared:
-   * a party, pronoun or quantifier as subject (`Customer shall pay Supplier USD 15,000 each month`);
-   * a second clause (`;`, an `and` that is not followed by a verb of the same subject, `or`);
-   * a relative or appositive clause (which, who, that, being, namely, i.e.);
-   * a word of substitution or comparison (instead of, in lieu of, in place of, replaces, supersedes, equal to, same, plus,
-     total, aggregate, other);
-   * a condition or exception (unless, except, provided, subject to, if, where, but);
-   * a word of history (previous, existing, current, prior);
-   * a renaming (called, known as, renamed);
-   * quotation marks, parentheses, or more than one value;
-   * a capitalised word in the predicate that is not a term the base writes, or that is a party;
-   * any letter outside basic Latin (a homoglyph could hide a name of X).
+   Then, until nothing is added, any term written in one sentence of the family together with a name of X or a tied term
+   is tied. This covers co-mention over any number of hops, definitions included.
+3. **The sentence does not point at X.** It writes no name of X and no tied term. This holds even with the words run
+   together or split by punctuation ("monthlyfee", "monthly-fee"). It has no clause or section reference, and neither its
+   provision's caption nor its section heading contains a name of X.
+4. **The sentence is closed.** Any one of these keeps it from being cleared:
+   * a party, pronoun or quantifier as subject;
+   * a relative or appositive clause, or a word of substitution, comparison, condition, history or renaming;
+   * quotation marks, parentheses, more than one value, or a letter outside basic Latin;
+   * anything after the value (and, for `of_value`, its verb) other than an optional closed unit phrase that names no period
+     ("per person", "per hour") and the full stop. No `and <verb>` tail, no comma.
+   * a calendar period (month, year, annual, week, quarter, recurring ...) anywhere outside the subject, including inside the
+     value ("USD 15,000 per month" is read as one rate value).
 
 **The gate** (`apply_separations`). After `proposals.classify`, the graph builder and the reader-scope linker run the same
 function. For a `model_negative` sentence whose model reading is `none` with **high** confidence, every slot for which the
-predicate holds leaves `blocked`. The slot the rules tie the sentence to is never cleared. Neither is a sentence of a document
-that addresses a reader or a model, or a sentence that defines a term. The predicate never touches a sentence the model
-mapped, refused, read with low or medium confidence, or did not read. Each clearing is kept on the outcome as a `Separation`
-record (`SeparatedOutcome.separations`). A sentence with nothing left blocked needs no person's confirmation card.
+predicate holds leaves `blocked`. These are never cleared:
+* anything in a document that holds any text addressed to a reader, reviewer, model or tool, or any instruction-like
+  sentence. `addresses_anyone` is a positive check: it does not try to recognise only known injections;
+* a sentence that defines a term;
+* the slot the rules tie a sentence to.
+
+The predicate never touches a sentence the model mapped, refused, read with low or medium confidence, or did not read. Each
+clearing is kept on the outcome as a `Separation` record.
 
 ## Deterministic checking (not producer-trusted)
 
-* **Context Runtime source verifier.** `source_verify.separation_problems(record, documents)` takes only the sentence
-  (path and offsets) and the slot from the record. From the stored documents it rebuilds the extraction, the linking, the
-  family's terms and the slot's names, and it runs the predicate again. It refuses the record if the predicate fails, or if
-  any field differs: subject span, term, shape, establishing span, or version. A record checked against changed documents is
-  refused too.
+* **Context Runtime source verifier.** `source_verify.separation_problems(record, documents, reading=None)` takes only the
+  sentence (path and offsets) and the slot from the record. From the stored documents it rebuilds the extraction, the
+  linking and the offered candidate sentences. It then re-applies every gate exclusion: a document addressed to anyone, a
+  defining sentence, the rules' own slot, and a slot the sentence could not change anyway. Finally it rebuilds the family's
+  terms and the slot's names and runs the predicate again. It refuses the record if any of these fail, or if any field
+  differs. When the caller holds the model's reading, it must also be a high-confidence `none` for that sentence. The model's
+  answer is not in the documents, so without it the second signal is checked by the gate that writes the record.
 * **runtime-contracts (proposed, not in this change).** The resolution wire does not carry clearing records yet: a cleared
   sentence makes the slot's analysis complete, and the wire does not show why. The proposal is an `analysis.cleared[]` entry
   per document. It would hold `EvidenceText` for the sentence, the subject and the establishing span, plus the term version.
@@ -90,7 +96,7 @@ record (`SeparatedOutcome.separations`). A sentence with nothing left blocked ne
   * the subject parser, moved into runtime-contracts so both sides run one implementation, gives the same subject.
 
   The source verifier above remains the check that the texts are really at those offsets.
-* **Versioning.** The rules carry their own logic version, `TERM_EXTRACTOR_VERSION = "terms-qa"`, which
+* **Versioning.** The rules carry their own logic version, `TERM_EXTRACTOR_VERSION = "terms-qc"`, which
   `tests/test_contracts_versions.py` pins to the module's source hash. The gate runs after the verifier's classification. A
   change to these rules therefore does not alter `VERIFIER_VERSION`, which keys every recorded model answer, and the recorded
   answers stay replayable offline.
@@ -98,49 +104,42 @@ record (`SeparatedOutcome.separations`). A sentence with nothing left blocked ne
 ## What it recovers, and what it does not
 
 The measurements replay recorded model answers offline. Correct and wrong are against the reference answers; withheld means
-not answered.
+not answered. "Before" is #117's head measured at the same time. The generated sets depend on the wall clock: the same code
+gave 589 and 533 correct earlier on the same day and 584 and 526 later.
 
 | set | before: correct / wrong / withheld | after: correct / wrong / withheld | model-none pairs cleared | pending confirmations |
 |---|---|---|---|---|
-| ER-01 DEV (475 queries) | 36 / 0 / 433 | **76 / 0 / 393** | 661 of 3,104 (21.3%) | 9,841 → 7,555 |
-| failed_s0_v2 (414) | 69 / 0 / 345 | **93 / 0 / 321** | 534 of 2,988 (17.9%) | 8,488 → 6,846 |
-| generated, seeds 0–199 | 589 / 0 / 4,800 | 589 / 0 / 4,800 | 0 of 2,193 | 1,293 → 1,293 |
-| generated, seeds 200–399 | 533 / 0 / 4,908 | 533 / 0 / 4,908 | 0 of 2,280 | 1,317 → 1,317 |
+| ER-01 DEV (475 queries) | 36 / 0 / 433 | 36 / 0 / 433 | 0 of 3,104 | 9,841 (unchanged) |
+| failed_s0_v2 (414) | 69 / 0 / 345 | 69 / 0 / 345 | 0 of 2,988 | 8,488 (unchanged) |
+| generated, seeds 0–199 | 584 / 0 / 4,805 | 584 / 0 / 4,805 | 0 of 2,193 | 1,293 (unchanged) |
+| generated, seeds 200–399 | 526 / 0 / 4,915 | 526 / 0 / 4,915 | 0 of 2,280 | 1,317 (unchanged) |
 
-**Recovered.** These are money slots blocked only by sentences about another quantity the base agreement gives its own figure:
-a Day Rate, or a one-off Onboarding Fee. The recovered slots are Liability Cap, Data Protection Liability Cap, Monthly Fee and
-Standard Rate (DEV +40, failed_s0_v2 +24, nothing lost).
+**Recovered: nothing on these sets.** Every earlier clearing came from two template sentences. One is
+`The professional services Day Rate is USD N and is quoted per person, not per month.`, which now has an open tail and a
+calendar period. The other is `A one-off Onboarding Fee of USD N applies to each new Statement of Work and is invoiced
+separately.`, which now has an open tail and a value noun in the term. A sentence that states another quantity in closed
+form still clears, for example `The Day Rate is USD 1,600.` or `The Day Rate is USD 1,600 per person.`, but none of the
+benchmark sentences has that form.
 
-**Not recovered.** These stay withheld until a person confirms the model's reading:
-
-* sentences whose subject is a party or a party's organ (`Supplier shall review ... within 5 business days`). The predicate
-  excludes these by design. They are most of the duration and percentage blockers.
-* sentences with no term as subject (`A rebate of 5% applies ...`, `Service credits ... never exceed 8% of it`);
-* sentences with a relative clause or a condition (`Disputes ... are referred to the project leads, who meet within 21 business
-  days`, `Interest on security deposits, if any, ...`);
-* every decoy in the generated families. Their base agreement gives the Day Rate and the Onboarding Fee no figure, so those
-  names are coined by amendments.
+**Not recovered.** Everything else stays withheld until a person confirms the model's reading:
+* party-subject sentences;
+* sentences without a term as subject;
+* relative and conditional sentences;
+* sentences with open predicates;
+* every generated decoy.
 
 The ceiling with a person confirming every model `none` is about 147 (DEV) and 148 (failed_s0_v2).
 
 ## Residual: a paraphrased second name in the base
 
-The tie rules see a link between a term and X only through X's own words: its key, labels, captions and defined term, plus the
-terms those sentences write. Suppose the base agreement itself gives X a second name, and defines or uses that name only in a
-paraphrase that never writes any of X's names. An example is a base with `MONTHLY FEE: ... a Monthly Fee of USD 13,600` that
-also says `The Service Charge is USD 13,600 and is the recurring charge for the Services`. The predicate then treats the second
-name as a different term. An amendment sentence `The Service Charge is USD 15,000`, read `none` by the model, would be cleared
-for X, and X would keep its old figure.
+The tie rules see a link between a term and X only through X's own words and through the sentences and sections around X.
+Suppose the base agreement names X a second time with a different figure, none of the value nouns, outside X's provision,
+section and schedules, and never in a sentence together with X or a tied term. The predicate then treats that second name as
+another quantity.
 
-Three things bound the residual:
+Three things bound this:
+* both signals are needed, so the model must also misread the amendment's sentence;
+* that sentence must be closed (no tail, no period, one value);
+* the base's sentence for the name must give it a figure of its own.
 
-* both signals are needed, so the model must also misread the sentence;
-* the paraphrase must be in the base itself, because amendments never establish terms;
-* the base's own sentence for the second name must have no excluded construction and must state exactly one value.
-
-Nothing in the rules closes it. It is the predicate's one known way to keep an old value in force. Two follow-ups would narrow
-it further:
-
-* refuse a term whose base figure equals X's base figure in the same unit and kind;
-* refuse a term whose base sentences write any of X's value words (the kind-specific nouns of X's caption: fee, charge, cap,
-  period).
+It is the predicate's one known way to keep an old value in force.

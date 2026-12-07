@@ -252,23 +252,45 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     return out
 
 
-def separation_problems(record: Mapping[str, Any], documents: Mapping[str, str]) -> List[str]:
+def separation_problems(record: Mapping[str, Any], documents: Mapping[str, str], reading: Any = None) -> List[str]:
     """Every way a clearing record (:meth:`.terms.Separation.to_dict`: "sentence S cannot change slot X") departs from the
     stored ``documents`` (path -> text, the registration's documents) when everything is derived again from them: the
-    extraction, the linking, the family's terms, the slot's names and the predicate (:func:`.terms.recheck`). Nothing of the
-    record is trusted but the sentence and slot it names; a record the texts do not give is refused."""
+    extraction, the linking, the offered candidate sentences, every gate exclusion (a document that addresses a reader or holds
+    any text addressed to someone, a sentence that defines a term, the slot the rules tie the sentence to, a slot the sentence
+    could not change anyway), the family's terms, the slot's names and the predicate (:func:`.terms.recheck`). Nothing of the
+    record is trusted but the sentence and slot it names; a record the texts do not give is refused.
+
+    ``reading`` is the model's :class:`.proposals.Reading` of the sentence when the caller holds it: then it must be ``no_slot``
+    with high confidence and no proposal. The model's answer is not in the documents, so without it the second signal is the
+    caller's to check (Context Runtime's gate checks it before it writes a record)."""
     from .graph import build
-    from .terms import SeparationContext, recheck
+    from .proposals import candidates_of, could_change, slot_kinds
+    from .terms import SeparationContext, excluded_candidate, recheck
     try:
         g = build("source-verify", [Document(p, t) for p, t in documents.items()])
-        fam, path = str(record["family"]), str(record["path"])
+        fam, path, slot = str(record["family"]), str(record["path"]), str(record["slot"])
+        start, end = int(record["start"]), int(record["end"])
     except Exception as exc:                                        # noqa: BLE001 - nothing can be derived: refused
         return [f"the documents or the record cannot be read: {exc}"[:200]]
     L = g.linked
-    if L.family_of(path) != fam or fam not in L.slots or str(record.get("slot")) not in L.slots[fam]:
+    if L.family_of(path) != fam or fam not in L.slots or slot not in L.slots[fam]:
         return ["the sentence's document, family or slot is not the one the documents give"]
+    c = next((x for x in candidates_of(L, g.documents).get(fam, []) if (x.path, x.start, x.end) == (path, start, end)), None)
+    if c is None:
+        return ["the sentence is not a value sentence offered for reading"]
+    why = excluded_candidate(c, g.documents[path].text)
+    if why:
+        return [f"the gate never clears this sentence ({why})"]
+    if slot == c.rule_slot:
+        return ["the rules tie the sentence to this slot"]
+    if slot not in could_change(c, slot_kinds(L, fam)):
+        return ["the sentence could not change this slot: there is nothing to clear"]
+    if reading is not None:
+        if getattr(reading, "candidate", None) != c.id or getattr(reading, "verdict", "") != "no_slot" \
+                or getattr(reading, "confidence", "") != "high" or getattr(reading, "proposals", ()):
+            return ["the model's reading is not a high-confidence 'none' for this sentence"]
     ctx = SeparationContext.of(L, fam, g.documents)
-    return recheck(record, ctx.texts, ctx.terms, ctx.names(str(record["slot"])), ctx.earlier(path))
+    return recheck(record, ctx.texts, ctx.terms, ctx.names(slot), ctx.earlier(path))
 
 
 def source_verifier(documents: Mapping[str, str]):
