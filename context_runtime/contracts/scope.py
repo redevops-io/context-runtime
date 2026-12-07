@@ -203,6 +203,7 @@ class FamilyData:
     partial: List[str] = field(default_factory=list)          # in-scope reasons a member was read in part
     membership: Dict[str, str] = field(default_factory=dict)  # instrument -> its membership evidence item ref
     titles: Dict[str, str] = field(default_factory=dict)      # instrument -> its own heading item (what a revocation names it by)
+    unknown_docs: Set[Tuple[str, str, str]] = field(default_factory=set)   # documents that could belong (unknown members)
     spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
     amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
     p5: bool = False                                          # every member besides the base was read with model assistance
@@ -425,6 +426,8 @@ ANALYSIS_EPOCH = "2000-01-01T00:00:00Z"
 #: The tag of a slot's partial reason that the fail-closed reading set (:mod:`.unread`): the source verifier's re-derivation honours
 #: these, while it does not consult the model-related completeness reasons.
 FAIL_CLOSED_TAG = "[unread]"
+#: How many unknown members one family lists (each already withholds what it names; past this many the whole family is withheld).
+MAX_UNKNOWN_LISTED = 8
 
 
 class _Builder:
@@ -1028,8 +1031,12 @@ class _Builder:
                     sd.partial.append(f"{FAIL_CLOSED_TAG} {d.path}: {why}"[:480])
                     sd.partial_records.add((r.registration_id, d.sha256))
                     sd.notes.append(AnalysisNote(doc, reason, 1, 0, key=f"unread:{d.path}:{why[:60]}"))
+                if q not in members:
+                    F.unknown_docs.add(doc)
             for q in members:
                 f = L.facts[q]
+                if self._bounds(q):
+                    continue          # the extractor's bounds cut its reading: every slot of the family is withheld for it (I13)
                 base = q == F.base
                 covered = U.covered_spans(f, self.docs[q].text)
                 for s0, e0, sent in U.unread_sentences(self.docs[q].text, covered):
@@ -1051,6 +1058,7 @@ class _Builder:
                         withhold(q, keys, "a sentence no rule read names this term", "unread_candidates")
             base_inst = L.facts[F.base].instrument
             clauses = [p.clause for p in L.facts[F.base].provisions]
+            listed = 0
             for q in sorted(self.docs):
                 if q in members or q in notices or q not in L.facts:
                     continue
@@ -1058,7 +1066,14 @@ class _Builder:
                 ok, keys = U.could_belong(self.docs[q].text, L.facts[q].instrument.parties, base_inst.title, base_inst.parties,
                                           base_inst.executed or "", clauses, terms,
                                           (own.start, own.end) if own is not None else None)
+                if ok and listed >= MAX_UNKNOWN_LISTED:
+                    # more could belong than one answer lists: every slot of the family is withheld, and an answer's analysis
+                    # stays bounded by the family, not by the reader scope (question time must not grow with the corpus)
+                    withhold(q, None, "more documents of the reader scope could belong to this contract (unknown membership)",
+                             "not_processed")
+                    break
                 if ok:
+                    listed += 1
                     withhold(q, keys, "a document of the reader scope could belong to this contract and is not a member "
                                       "(unknown membership)", "not_processed")
 

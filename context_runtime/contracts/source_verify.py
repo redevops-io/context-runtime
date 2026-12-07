@@ -22,6 +22,7 @@ other facts stay. A response that cannot be read is refused as a whole (None). M
 from __future__ import annotations
 
 import copy
+import functools
 import hashlib
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
@@ -35,6 +36,12 @@ from .extract import _PREC_ORDER, _PREC_RANKED, extract_document, precedence_amb
 from .model import Document
 
 __all__ = ["verify_response_against_sources", "fact_problems", "source_verifier"]
+
+
+@functools.lru_cache(maxsize=4096)
+def _extract(text: str):
+    """The rule extractor's reading of one stored text (cached by content: the verifier reads each document many times)."""
+    return extract_document(Document("stored.txt", text))
 
 
 def _plain(s: str) -> str:
@@ -250,9 +257,8 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
         if presents and ref is not None:
             person = {w.get("ref") for w in f.get("evidence", []) if isinstance(w, dict) and w.get("verification") == "verified_human"}
             if ref not in again:
-                if person:
-                    dropped.add(ref)        # a person-confirmed fact is presented only when its rule part can be re-derived
-                    continue
+                dropped.add(ref)            # LOW-1: a fact the stored documents cannot re-derive is withheld, confirmed or not
+                continue
             elif person:
                 # LOW-1: only the person-confirmed relationship is exempt from re-derivation; every rule-read change of the
                 # chain is one the documents' rules give, and none they give after it is left out
@@ -441,14 +447,27 @@ def _base_titles(fact: Dict[str, Any], documents: Mapping[str, str]) -> set:
         doc = documents.get(w.get("source_version", "")) if isinstance(w, dict) else None
         if doc is None:
             continue
-        inst = extract_document(Document("evidence.txt", doc)).instrument
+        inst = _extract(doc).instrument
         if not inst.base_refs and inst.title:
             out.add(T.norm_title(inst.title))
         out |= {T.norm_title(b.title) for b in inst.base_refs if b.title}
     return out - {""}
 
 
-def _source_lifecycle(documents: Mapping[str, str]) -> List[Tuple[str, str]]:
+__SOURCE_LIFECYCLE_CACHE: Dict[Any, Any] = {}
+
+
+def _source_lifecycle(documents: Mapping[str, str]):
+    key = tuple(sorted(documents))
+    got = __SOURCE_LIFECYCLE_CACHE.get(key)
+    if got is None:
+        if len(__SOURCE_LIFECYCLE_CACHE) > 64:
+            __SOURCE_LIFECYCLE_CACHE.clear()
+        got = __SOURCE_LIFECYCLE_CACHE[key] = __source_lifecycle_uncached(documents)
+    return got
+
+
+def __source_lifecycle_uncached(documents: Mapping[str, str]) -> List[Tuple[str, str]]:
     """Every lifecycle sentence the stored documents state, read with the runtime-contracts templates and resolved against the
     stored documents' own headings: ``(revoking document sha, target document sha)`` for each one that acts (a revocation
     revoked by another that acts does not). A voiding cycle makes every one act (the gap check then fails closed)."""
@@ -498,7 +517,7 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
         doc = documents.get(sha)
         if doc is None:
             continue
-        fx = extract_document(Document("evidence.txt", doc))
+        fx = _extract(doc)
         if not fx.instrument.base_refs:
             base = fx
             break
@@ -510,7 +529,7 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
     clauses = [p.clause for p in base.provisions]
     for sha in rest:
         doc = documents[sha]
-        inst = extract_document(Document("stored.txt", doc)).instrument
+        inst = _extract(doc).instrument
         own = inst.title_span
         ok, _keys = U.could_belong(doc, inst.parties, base.instrument.title, base.instrument.parties, base.instrument.executed or "",
                                    clauses, terms, (own.start, own.end) if own is not None else None)
@@ -519,12 +538,25 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
     return False
 
 
-def _source_heads(documents: Mapping[str, str]) -> Dict[str, Tuple[str, str]]:
+__SOURCE_HEADS_CACHE: Dict[Any, Any] = {}
+
+
+def _source_heads(documents: Mapping[str, str]):
+    key = tuple(sorted(documents))
+    got = __SOURCE_HEADS_CACHE.get(key)
+    if got is None:
+        if len(__SOURCE_HEADS_CACHE) > 64:
+            __SOURCE_HEADS_CACHE.clear()
+        got = __SOURCE_HEADS_CACHE[key] = __source_heads_uncached(documents)
+    return got
+
+
+def __source_heads_uncached(documents: Mapping[str, str]) -> Dict[str, Tuple[str, str]]:
     """Every stored document's own title and signing date, read from its text: what a lifecycle sentence may name."""
     from runtime_contracts.graph.resolved import instrument_title
     out = {}
     for sha, doc in documents.items():
-        inst = extract_document(Document("stored.txt", doc)).instrument
+        inst = _extract(doc).instrument
         if inst.title_source == "heading" and inst.title:
             out[sha] = (instrument_title(inst.title), inst.executed or "")
     return out

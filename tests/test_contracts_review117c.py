@@ -204,3 +204,21 @@ def test_undated_revocation_date_is_bound_by_the_source_verifier():
     full = {sha: t for (_r, _p), (sha, t) in snap.documents.items()}
     out = verify_response_against_sources(copy.deepcopy(wire), full)
     assert out is None or not out["context"]["facts"]
+
+
+def test_LOW1_a_fact_the_documents_cannot_re_derive_is_withheld(monkeypatch):
+    """LOW-1: only a relationship a person confirmed is exempt from re-derivation. When the stored documents cannot be
+    re-derived (here: the rederivation yields nothing), an honest, rule-read fact is withheld, never presented unchecked."""
+    import copy
+    from context_runtime.contracts import source_verify, verify_response_against_sources
+    docs = {"B0.txt": B_MSA, "A1.txt": A1}
+    reader, snap = link({"reg-1": docs})
+    fam = family_key(snap, "B0.txt")
+    sd = snap.slots[(fam, "liability cap")]
+    wire = resolution_response(resolve_context([X.slot_ref(sd.family_ref, "liability cap")], reader, "2023-06-01", snap), snap)
+    full = {sha: t for (_r, _p), (sha, t) in snap.documents.items()}
+    honest = verify_response_against_sources(copy.deepcopy(wire), full)
+    assert honest is not None and [f["status"] for f in honest["context"]["facts"]] == ["in_force"]
+    monkeypatch.setattr(source_verify, "rederive", lambda response, documents: {})
+    out = verify_response_against_sources(copy.deepcopy(wire), full)
+    assert out is None or all(f["status"] not in ("in_force", "deleted") for f in out["context"]["facts"])

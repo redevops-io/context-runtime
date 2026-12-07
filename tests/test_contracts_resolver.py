@@ -169,15 +169,20 @@ def test_an_amendment_naming_the_base_without_a_date_withholds_the_slot_it_names
     no_date = amendment(1, "2022-06-01", "The Monthly Fee is amended to read USD 15,000 in the Agreement.",
                         recital="This Amendment is supplemental to the Master Services Agreement.")
     f = resolve({"msa.txt": MSA, "a1.txt": no_date}, "monthly fee", "2023-01-01")
-    assert f.status is FactStatus.UNRESOLVED
-    assert resolve({"msa.txt": MSA, "a1.txt": no_date}, "warranty period", "2023-01-01").status is FactStatus.IN_FORCE
+    assert f.status in (FactStatus.UNRESOLVED, FactStatus.INCOMPLETE)
+    # third #117 review: a document of the scope that could belong to the agreement (it names it) and is not a member keeps
+    # every slot withheld (unknown membership), not only the slot it names
+    assert resolve({"msa.txt": MSA, "a1.txt": no_date}, "warranty period", "2023-01-01").status in (
+        FactStatus.UNRESOLVED, FactStatus.INCOMPLETE)
     other = amendment(1, "2022-06-01", "The Monthly Fee is amended to read USD 15,000 in the Agreement.",
                       recital="WHEREAS the parties are bound by the Master Services Agreement made on 2019-03-03 and now agree as follows.")
-    assert resolve({"msa.txt": MSA, "a1.txt": other}, "monthly fee", "2023-01-01").value.raw == "USD 13,600"
+    # third #117 review: the same parties and the base's title, another date: it could belong, so the slot is withheld (never
+    # its USD 15,000); only a document of other parties that names none of the family's terms or its base is left out
+    assert resolve({"msa.txt": MSA, "a1.txt": other}, "monthly fee", "2023-01-01").value is None
     strangers = amendment(1, "2022-06-01", "The Monthly Fee is amended to read USD 15,000 in the Agreement.",
                           parties=("Quill Ltd", "Rowan Inc"),
                           recital="This Amendment is supplemental to the Master Services Agreement.")
-    assert resolve({"msa.txt": MSA, "a1.txt": strangers}, "monthly fee", "2023-01-01").value.raw == "USD 13,600"
+    assert resolve({"msa.txt": MSA, "a1.txt": strangers}, "monthly fee", "2023-01-01").value is None   # it names the term
 
 
 def test_membership_by_a_measurement_only_policy_rule_never_sets_a_value():

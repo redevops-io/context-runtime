@@ -329,11 +329,8 @@ def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None,
             per.setdefault((reg, sha), {"path": path, "reasons": set()})
         for n in F.notes:
             per.setdefault((n.doc[0], n.doc[2]), {"path": n.doc[1], "reasons": set()})["reasons"].add(n.reason)
-        for sid, sd in S.slots.items():
-            if sid[0] != F.base and sid[0] not in keys:
-                continue
-            for n in sd.notes:                # a slot's own notes (an unknown member, say) name documents the facts list
-                per.setdefault((n.doc[0], n.doc[2]), {"path": n.doc[1], "reasons": set()})
+        for reg, path, sha in F.unknown_docs:   # documents that could belong (the facts list them with their reason)
+            per.setdefault((reg, sha), {"path": path, "reasons": set()})
     for reg, sha in passages:
         per.setdefault((reg, sha), {"path": "", "reasons": set()})
     out = [DocumentAnalysis(reg, sha, safe_text(x["path"], 500), tuple(sorted(x["reasons"]))) for (reg, sha), x in sorted(per.items())]

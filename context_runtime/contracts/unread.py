@@ -18,6 +18,7 @@ Neither rule is a vocabulary of verbs: a reference is enough. Both withhold; nei
 """
 from __future__ import annotations
 
+import functools
 import re
 from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -28,6 +29,9 @@ KIND_WORDS = ("agreement", "amendment", "variation", "revocation", "deed", "lett
               "document", "instrument", "supplement", "memorandum", "novation", "extension", "renewal", "restatement",
               "rider", "modification", "sow", "schedule", "annex", "appendix", "exhibit")
 _KINDS = set(KIND_WORDS) | {k + "s" for k in KIND_WORDS} | {"addenda", "memoranda"}
+#: The parts of an agreement (in the base's own text they are the base itself).
+_BASE_PARTS = {"schedule", "schedules", "annex", "annexes", "appendix", "appendices", "exhibit", "exhibits", "agreement",
+               "agreements"}
 _LOCATOR = re.compile(r"\b(?:clause|paragraph|para|section|article|schedule|annex|appendix|exhibit|item)s?\.?\s*\(?\s*\d", re.I)
 _CHANGE_OR_LIFE = re.compile(
     r"\b(?:amend\w*|vari\w*|replac\w*|substitut\w*|increas\w*|decreas\w*|reduc\w*|rais\w*|lower\w*|extend\w*|shorten\w*|"
@@ -56,7 +60,9 @@ def refers(sentence: str, titles: Iterable[str], *, base_self: bool) -> bool:
     if any(t and f" {t} " in w for t in titles):
         return True
     if base_self:
+        # the base's own words for itself and its own parts: "this Agreement", its schedules, exhibits, annexes, appendices
         w = w.replace(" this agreement ", " ").replace(" the agreement ", " ").replace(" agreement ", " ")
+        return any(f" {k} " in w for k in _KINDS - _BASE_PARTS)
     elif _LOCATOR.search(sentence):
         return True
     return any(f" {k} " in w for k in _KINDS)
@@ -98,13 +104,26 @@ def covered_spans(f, text: str = "") -> List[Tuple[int, int]]:
 
 
 def unread_sentences(text: str, covered: Sequence[Tuple[int, int]]) -> List[Tuple[int, int, str]]:
-    """The sentences of ``text`` no rule read (no read span overlaps them), non-operative forms left out."""
+    """The sentences of ``text`` no rule read (no read span overlaps them), non-operative forms left out. Linear in the text:
+    the read spans are merged once and walked alongside the sentences."""
+    import bisect
+    merged: List[List[int]] = []
+    for a, b in sorted(covered):
+        if merged and a <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], b)
+        else:
+            merged.append([a, b])
+    starts = [m[0] for m in merged]
+
+    def overlapped(s: int, e: int) -> bool:
+        i = bisect.bisect_left(starts, e) - 1          # the last merged span starting before the sentence ends
+        return i >= 0 and merged[i][1] > s
     out = []
     pos = 0
-    for para in re.split(r"(\n\s*\n|\n)", text):
-        if para and not para.isspace() and not re.fullmatch(r"\n\s*\n|\n", para):
+    for para in re.split(r"(\n\s*\n)", text):                # paragraphs: a line wrapped inside a sentence stays in it
+        if para and not para.isspace() and not re.fullmatch(r"\n\s*\n", para):
             for s, e, sent in T.sentences(para, pos):
-                if any(a < e and s < b for a, b in covered):
+                if overlapped(s, e):
                     continue
                 if non_operative(sent) or not re.search(r"[A-Za-z]", sent):
                     continue
@@ -118,6 +137,14 @@ def initials(title: str) -> str:
     return "".join(w[0] for w in ws) if len(ws) >= 2 else ""
 
 
+@functools.lru_cache(maxsize=1024)
+def _doc_profile(text: str) -> Tuple[str, frozenset, frozenset]:
+    """One document's words, the dates it states and the numbered clauses it cites (read once, however many families ask)."""
+    refs = frozenset(m.group(1) for m in re.finditer(r"\b(?:clause|paragraph|section|article)s?\.?\s*([0-9]+(?:\.[0-9]+)*)\b",
+                                                     text, re.I))
+    return _words(text), frozenset(iso for _s, _e, iso in T.dates_in(text)), refs
+
+
 def could_belong(doc_text: str, doc_parties: Sequence[str], base_title: str, base_parties: Sequence[str], base_date: str,
                  base_clauses: Iterable[str], terms: Dict[str, Sequence[str]],
                  own_heading: Optional[Tuple[int, int]] = None) -> Tuple[bool, Optional[List[str]]]:
@@ -125,17 +152,16 @@ def could_belong(doc_text: str, doc_parties: Sequence[str], base_title: str, bas
     heading (``own_heading``: its title span) is not a reference: another agreement of the same kind is not this one."""
     if own_heading is not None:
         doc_text = doc_text[:own_heading[0]] + " " + doc_text[own_heading[1]:]
-    w = _words(doc_text)
+    w, dates, refs = _doc_profile(doc_text)
     own = {T.norm(p) for p in doc_parties if T.norm(p)}
     fam = {T.norm(p) for p in base_parties if T.norm(p)}
     same_parties = bool(own and fam and own == fam) or bool(fam and all(f" {p} " in w for p in fam))
     bt = T.norm_title(base_title)
     ini = initials(base_title)
     names_base = bool(bt and f" {bt} " in w) or bool(ini and len(ini) >= 2 and f" {ini} " in w) or \
-        bool(base_date and any(iso == base_date for _s, _e, iso in T.dates_in(doc_text)))
-    clause_refs = any(re.search(rf"\b(?:clause|paragraph|section|article)s?\.?\s*{re.escape(c)}\b", doc_text, re.I)
-                      for c in base_clauses if c and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", c))
-    keys = names_terms(doc_text, terms)
+        bool(base_date and base_date in dates)
+    clause_refs = bool(refs & {c for c in base_clauses if c})
+    keys = sorted(k for k, forms in terms.items() if any(f and f" {f} " in w for f in forms))
     if not (same_parties or names_base or clause_refs or keys):
         return False, []
     return True, (keys or None) if not (same_parties or names_base or clause_refs) else None

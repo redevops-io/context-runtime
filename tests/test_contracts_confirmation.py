@@ -87,7 +87,7 @@ def test_a_confirmation_is_void_when_anything_it_was_shown_changes(change, monke
     if change == "base":
         docs = _docs(base=MSA.replace("USD 250,000", "USD 260,000"))
     elif change == "amendment":
-        docs = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
+        docs = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument may be executed in counterparts.")}
     elif change == "verifier":
         import context_runtime.contracts.confirm as C
         monkeypatch.setattr(C, "VERIFIER_VERSION", "next")
@@ -351,7 +351,7 @@ def test_invalidation_reaches_every_consumer_path():
     (card,) = svc.pending()
     svc.submit(card.binding, "accept", person="Dana", approval_ref="approvals:rec-alpha")
     assert state(rs.context("Monthly Fee", "2022-07-01").facts[0]) == ("in_force", "USD 15,000")
-    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
+    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument may be executed in counterparts.")}
     assert rs.context("Monthly Fee", "2022-07-01").facts[0].status.value == "unresolved"      # resolver cache
     got, _ = facts(docs[0], proposer_of(Scripted(fee_for("USD 15,000"))), confirmations=store)
     assert got["monthly fee"].status.value == "unresolved"                                     # a fresh link
@@ -397,7 +397,7 @@ def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
     (v,) = p2.facts.values()
     assert v.presentable and v.value.raw == "USD 15,000"
     assert card.binding in v.decision.inputs.confirmations
-    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument is signed in two counterparts.")}
+    docs[0] = {"msa.txt": MSA, "a1.txt": am(LABELLED, "This instrument may be executed in counterparts.")}
     p3 = present(rs.response("Monthly Fee", "2022-07-01"))
     (v3,) = p3.facts.values()
     assert not v3.presentable and v3.decision.resolution_version != v.decision.resolution_version
