@@ -35,7 +35,10 @@ VERIFIED_MODEL = "verified_model"
 PROPOSED = "proposed"
 REFUTED = "refuted"
 #: The version of the verification rules. Cached relationship outcomes are keyed by it, so a change of the rules re-verifies.
-VERIFIER_VERSION = "2"
+#: The verification rules' logic revision ("verifier-" + runtime-contracts ``resolved.digit_free`` of the revision, here 2): it
+#: travels as free text on the wire, agentic-os approves exactly this spelling, and every confirmation's binding includes it.
+#: Bump it only when the rules change (tests/test_contracts_versions.py pins a hash of the rules against it).
+VERIFIER_VERSION = "verifier-qc"
 
 
 @dataclass(frozen=True)

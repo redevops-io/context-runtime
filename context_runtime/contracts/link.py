@@ -31,7 +31,7 @@ from .model import Change, DocumentFacts, Instrument, Span
 
 MAX_CHAIN = 8
 #: The version of the linking rules (family membership, slots, targets). Cached P5 outcomes are keyed by it.
-LINKER_VERSION = "1"
+LINKER_VERSION = "linker-qb"   # "1", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
 
 @dataclass(frozen=True)

@@ -12,7 +12,7 @@ import hashlib
 from typing import Optional
 
 from runtime_contracts.graph import Extractor
-from runtime_contracts.graph.resolved import SIGN_WORDS, free_text_problem, raw_states_value, strip_figures
+from runtime_contracts.graph.resolved import SIGN_WORDS, digit_free, free_text_problem, raw_states_value, strip_figures
 from runtime_contracts.graph.typed_value import TypedValue
 
 
@@ -29,10 +29,14 @@ def wire_locator(path: str, start: int, end: int) -> str:
 
 
 def wire_extractor(ex: Extractor) -> Extractor:
-    """The extractor as the wire carries it: its id and version are free text a consumer may show, so a digit-bearing one is
-    replaced by a digit-free name of it (the full id and version stay in the graph's provenance and in the cache keys)."""
-    eid = ex.id if not free_text_problem(ex.id) else f"{ex.kind.value}-{letters(ex.id, 16)}"
-    ver = ex.version if not free_text_problem(ex.version) else f"v-{letters(ex.version, 16)}"
+    """The extractor as the wire carries it: its id and version are free text a consumer may show, so digits are spelled
+    losslessly (``resolved.digit_free``: versions 1 and 2 stay distinct)."""
+    eid = ex.id if not free_text_problem(ex.id) else digit_free(ex.id)
+    ver = ex.version if not free_text_problem(ex.version) else digit_free(ex.version)
+    if free_text_problem(eid) or free_text_problem(ver):
+        # a word the free-text rule refuses (a number word, a currency name): a digit-free name of it (lossy, never shown)
+        eid = eid if not free_text_problem(eid) else f"{ex.kind.value}-{letters(ex.id, 16)}"
+        ver = ver if not free_text_problem(ver) else f"v-{letters(ex.version, 16)}"
     return Extractor(ex.kind, eid, ver)
 
 

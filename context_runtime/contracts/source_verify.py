@@ -155,6 +155,29 @@ def _precedence_problem(fact: Dict[str, Any], items: Dict[str, EvidenceItem], do
     return ""
 
 
+def _prevails_problem(e: EvidenceItem, doc: str, documents: Mapping[str, str]) -> str:
+    """The clause's bound ``prevails`` is what its words say (a1), read again by the rule extractor."""
+    words = e.text.text if e.text is not None else ""
+    order, ranked = _PREC_ORDER.search(words), _PREC_RANKED.search(words)
+    if order is not None:
+        want = "later_signed" if (order.group("w1") or order.group("w2") or "").lower() == "later" else "earlier_signed"
+        return "" if e.prevails == want else "its prevails is not what the clause's words say"
+    if ranked is not None:
+        if not e.prevails.startswith("reg:"):
+            return "a ranked clause names an instrument as prevailing"
+        try:
+            _reg, path, sha = X.parse_instrument_ref(e.prevails)
+        except Exception:                                           # noqa: BLE001
+            return "its prevails is not an instrument"
+        other = documents.get(sha)
+        if other is None:
+            return "the instrument it makes prevail is not available"
+        higher = ranked.group("o").strip()
+        title = extract_document(Document(path, other)).instrument.title
+        return "" if T.norm_title(higher) == T.norm_title(title) else "its prevails is not the instrument the clause names"
+    return "the clause's words decide no order" if e.prevails else ""
+
+
 def fact_problems(fact: Dict[str, Any], documents: Mapping[str, str]) -> List[str]:
     """Every way one fact wire departs from the stored documents (empty: it holds)."""
     out: List[str] = []
@@ -171,6 +194,17 @@ def fact_problems(fact: Dict[str, Any], documents: Mapping[str, str]) -> List[st
             continue
         if e.value is not None:
             why = value_problem(e.value, e.text.text)
+            if why:
+                out.append(f"{e.ref}: {why}")
+        if e.kind.value in ("change", "clause", "restatement", "definition"):
+            executed = _instrument(e, doc).executed or ""
+            if executed and e.signed != executed:
+                # the bound signing date decides which change prevails (owner decision S1): it is the document's own
+                out.append(f"{e.ref}: its signing date is not the one its document states")
+            elif not executed and e.signed:
+                out.append(f"{e.ref}: its document states no signing date")
+        if e.kind.value == "precedence_clause":
+            why = _prevails_problem(e, doc, documents)
             if why:
                 out.append(f"{e.ref}: {why}")
     if not out:
@@ -191,13 +225,20 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     facts = ctx.get("facts")
     if not isinstance(facts, list) or not isinstance(response.get("decisions"), list):
         return None
+    listed = {a.get("source_version") for a in ctx.get("analysis") or [] if isinstance(a, dict)}
+    for f in facts:
+        if isinstance(f, dict):
+            listed |= {a.get("source_version") for a in (f.get("analysis") or {}).get("documents", []) if isinstance(a, dict)}
+    unaccounted = sorted(set(documents) - listed)
     keep, dropped = [], set()
     for f in facts:
         try:
             ref = X.slot_ref(f["slot"]["family"], f["slot"]["key"]) if isinstance(f, dict) else None
         except Exception:                                           # noqa: BLE001
             ref = None
-        if ref is None or fact_problems(f, documents):
+        presents = isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
+        if ref is None or fact_problems(f, documents) or (unaccounted and presents):
+            # a stored document of the answer the analysis does not account for (a revocation left out, say): no figure
             if ref is not None:
                 dropped.add(ref)
             continue

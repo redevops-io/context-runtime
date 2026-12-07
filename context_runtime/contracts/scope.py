@@ -115,6 +115,11 @@ class RegistrationFacts:
         return cls(scope.subject, scope, snapshot_id, (), (), False, reason)
 
 
+def _is_date(text: str) -> bool:
+    import re as _re
+    return bool(_re.fullmatch(r"\d{4}-\d{2}-\d{2}", text or ""))
+
+
 def wire_slot(sd: "SlotData") -> SlotRef:
     """The slot as the wire carries it (labels under the contract's free-text rule)."""
     return SlotRef(sd.family_ref, sd.key, safe_text(sd.label, 500) or safe_text(sd.key, 500), safe_text(sd.term, 500))
@@ -140,6 +145,8 @@ class Item:
     confirmation: Optional[HumanConfirmation] = None   # D-A7: a person accepted this model item under its current binding
     note: str = ""                # what a reader must know about this item (a person's rejection, ...)
     confirmed_effective: str = "" # a confirmed item: the effective date its confirmation bound (binding v3)
+    signed: str = ""              # the date its instrument was signed (bound on the wire: later-signed wins, owner S1)
+    prevails: str = ""            # a precedence clause: later_signed | earlier_signed | the instrument it ranks highest
 
     @property
     def confirmed_by(self) -> str:
@@ -226,6 +233,7 @@ class ScopeSnapshot:
     confirmable: List[Tuple["Shown", bool]] = field(default_factory=list)     # D-A7: (what a person is shown, accepted now)
     confirmations_version: int = -1                                         # the store's version this snapshot applied
     analysed_at: str = ""                                                   # UTC instant this snapshot was linked
+    expiry: Dict[str, Tuple[str, str]] = field(default_factory=dict)        # instrument -> (its "until" item ref, date)
     extractor_version: str = ""                                             # the rule extractor (+ the model's, with P5)
 
     # ------------------------------------------------------------------ lookups (question time; no corpus scan)
@@ -458,12 +466,14 @@ class _Builder:
 
     def item(self, ref: str, span: Span, kind: str, *, value: Optional[TypedValue] = None, verified: bool = True,
              extractor: Extractor = RULE_EXTRACTOR, confirmation: Optional[HumanConfirmation] = None, note: str = "",
-             confirmed_effective: str = "") -> str:
+             confirmed_effective: str = "", prevails: str = "") -> str:
         if ref in self.S.items:
             return ref
         r, d = self.qual[span.path]
+        signed = self.L.facts[span.path].instrument.executed or "" if span.path in self.L.facts else ""
         self.S.items[ref] = Item(ref, r.scope, r.registration_id, d.path, d.sha256, self.chash[span.path], span.start, span.end,
-                                 span.quote, kind, extractor, verified, value, confirmation, note, confirmed_effective)
+                                 span.quote, kind, extractor, verified, value, confirmation, note, confirmed_effective,
+                                 signed if _is_date(signed) else "", prevails)
         return ref
 
     def bound_card(self, shown: Shown, *, ref: str, span: Span, sd: "SlotData", family: str, op: str,
@@ -475,7 +485,8 @@ class _Builder:
                             d.sha256, self.chash[span.path], EvidenceSpan.of_quote(wire_locator(d.path, span.start, span.end),
                                                                                     span.quote),
                             wire_extractor(extractor), VerificationState.PROPOSED, wire_value(value, span.quote), when or "", "", None,
-                            EvidenceText(span.start, span.end, span.quote))
+                            EvidenceText(span.start, span.end, span.quote),
+                            (lambda x: x if _is_date(x) else "")(self.L.facts[span.path].instrument.executed or ""))
         base = self.S.families[family].base
         base_scope = self.S.scopes[self.S.instruments[base][0]]
         spans = tuple(sorted({r.scope, base_scope}, key=lambda x: x.key()))
@@ -502,6 +513,13 @@ class _Builder:
     def _families(self, assertions, changes, proposals) -> None:
         L, S = self.L, self.S
         timing = {q: _timing(L, q) for q in L.facts}
+        for q in L.facts:
+            if timing[q].expires and q in self.qual:
+                # an instrument that ends on a date: its "until" statement is the step that voids it then (owner decision B)
+                until = [e for e in L.facts[q].effects if e.applies_to < 0 and e.kind == "until" and e.value is not None
+                         and e.value.date == timing[q].expires]
+                if until:
+                    S.expiry[q] = (self.item(f"{self.inst_ref(q)}#until", until[0].span, "change"), timing[q].expires)
         established = {q for q, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")}
         verified_changes = {(c.path, c.index): c for c in changes if c.state == VERIFIED_RULE and c.path in established}
         refuted_changes = [c for c in changes if c.state != VERIFIED_RULE]
@@ -541,7 +559,9 @@ class _Builder:
                 if pl.path not in members:
                     continue
                 pr = L.facts[pl.path].precedences[pl.index]
-                ref = self.item(f"{self.inst_ref(pl.path)}#p{pl.index}", pr.span, "precedence_clause")
+                prevails = {"later_prevails": "later_signed", "earlier_prevails": "earlier_signed"}.get(
+                    pr.kind, self.inst_ref(pl.higher) if pl.higher in self.qual else self.inst_ref(pl.path))
+                ref = self.item(f"{self.inst_ref(pl.path)}#p{pl.index}", pr.span, "precedence_clause", prevails=prevails)
                 F.rules.append(Rule(ref, pr.kind, pl.path, timing[pl.path].effective, L.facts[pl.path].instrument.executed or "",
                                     pl.higher, pl.lower))
             F.p5 = self.proposer is not None and not F.p5_unavailable

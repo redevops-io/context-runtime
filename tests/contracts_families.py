@@ -625,14 +625,14 @@ def designed_withholds(fam: Family, obl: str, as_of: str, from_text: bool = Fals
     * ``retro_with_relative``: a relative change and a change of the obligation signed in one order and effective in the other
       (decision S1 applies them in signing order; the contract's chain must be in effective-date order);
     * ``unread_in_family`` (text only): a renumbering or a restatement value no rule reads makes the family incomplete;
-    * ``revoked_restores``: a revocation, a void patch or an expiry effective by ``as_of`` restores an earlier value (the contract's
-      chain applies changes; it cannot express a value restored by voiding them, so the fact is withheld);
+    * ``expired_restores``: an instrument that expired by ``as_of`` restores an earlier value (not yet a chain step);
     * ``same_day_by_signing``: two instruments that touch the obligation take effect on one day and no precedence clause orders
       them (the contract requires a verified clause on the prevailing step; decision S1's signing order is not one);
+    * ``void_of_patch``: a void patch of a patch (the resolver voids the whole patch chain; the contract only the named step);
     * ``patch_of_replaced``: a patch takes effect after another change replaced what it patches (supersession runs forward;
       the patch's place in the contract's chain cannot be expressed);
-    * ``retroactive_order``: two such instruments are signed in one order and take effect in the other (supersession in the
-      contract runs forward by effective date)."""
+    Revocations and void patches are chain steps, and the later-signed change prevails across effective dates (owner decision
+    B, S1): those are answered, not withheld."""
     out: List[str] = []
     present = {i.doc_id for i in fam.insts if i.present}
     _why(fam, obl, as_of, present, out, 0)
@@ -640,29 +640,32 @@ def designed_withholds(fam: Family, obl: str, as_of: str, from_text: bool = Fals
     for i in fam.insts:
         for o in i.ops:
             tgt = by_doc.get(o.target_doc) if o.op == "revoke" else None
-            if tgt is not None and i.present and i.effective <= as_of and any(x.obligation_id == obl for x in tgt.ops):
-                out.append("revoked_restores")
-            if o.op == "patch" and o.obligation_id == obl and o.value is None and i.present and i.effective <= as_of:
-                out.append("revoked_restores")                  # a patch that voids a change restores the earlier value
+            # revocations and void patches are chain steps of the contract (owner decision B): answered, not withheld
+            if o.op == "patch" and o.obligation_id == obl and o.value is None and i.present and i.effective <= as_of and \
+                    any(x.op == "patch" for j in fam.insts if j.doc_id == o.target_doc for x in j.ops if x.i == o.target_op):
+                out.append("void_of_patch")                    # a void patch of a patch: the contract voids only what it names
             if o.op == "patch" and o.obligation_id == obl and i.present and i.effective <= as_of:
                 tgt = by_doc.get(o.target_doc)
                 if tgt is not None and any(j is not i and j is not tgt and j.present and tgt.effective <= j.effective <= i.effective
-                                           and any(x.obligation_id == obl and x.op in ("set", "relative", "delete") for x in j.ops)
+                                           and (j.kind == "restatement" or
+                                                any(x.obligation_id == obl and x.op in ("set", "relative", "delete") for x in j.ops))
                                            for j in fam.insts):
                     out.append("patch_of_replaced")             # a patch of a change another change replaced first
+                if any(j.present and j.kind == "restatement" and (j.effective <= i.effective or j.executed < i.executed)
+                       for j in fam.insts):
+                    out.append("patch_of_replaced")             # ... or a restatement ended it first (in effect or signing)
     touching = [i for i in fam.insts if i.present and i.effective and i.effective <= as_of and
                 any(o.obligation_id == obl or o.op in ("revoke", "patch") for o in i.ops)]
     for i in touching:
         if i.expires and i.expires <= as_of:
-            out.append("revoked_restores")                      # an instrument that expired restores the earlier value
+            out.append("expired_restores")                      # an instrument that expired restores the earlier value
     for a_ in touching:
         for b_ in touching:
             if a_ is b_ or a_.kind == "base" or b_.kind == "base":
                 continue
             if a_.effective == b_.effective:
                 out.append("same_day_by_signing")               # signing order decides; the contract needs a precedence clause
-            elif a_.effective < b_.effective and a_.executed > b_.executed:
-                out.append("retroactive_order")                 # signed in one order, effective in the other
+            # signed in one order and effective in the other: the later-signed change prevails (owner decision S1, B)
     if from_text and fam.tags & {"renumbering", "unread_restatement"}:
         out.append("unread_in_family")            # a sentence no rule reads: the family is incomplete (I13)
     return sorted(set(out))

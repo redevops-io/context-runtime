@@ -141,6 +141,8 @@ class Outcome:
     rules: List[Rule] = field(default_factory=list)             # precedence clauses the outcome relies on
     reference: Optional[Tuple[str, "Outcome"]] = None           # setref: the referenced slot and its outcome
     retroactive: List[Event] = field(default_factory=list)      # changes applied as of a date before they were signed
+    voids: List[Event] = field(default_factory=list)            # revocations that hold and void patches (owner decision B)
+    voided: Dict[str, Event] = field(default_factory=dict)      # event ref -> the revocation or patch that voids it
     reason: str = ""                                            # a short machine reason for a withheld outcome
 
     @property
@@ -383,6 +385,21 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
                     return out
                 return _withheld(UNRESOLVED, events, phases, reason="same_day_patch", uncertainty=["unparsed_value"],
                                  basis=[("ambiguous_target", "")])
+    # owner decision (A): a change of another document on the same day that the chain replaced, with no precedence clause on
+    # the replacing step, is ordered by signing only: the contract withholds it, and so does the resolver
+    in_chain = {x.event.ref for x in steps}
+    for x in steps:
+        if x.precedence or x.op not in ("set", "delete", "relative", "setref"):
+            continue
+        for e in live:
+            if e.ref in in_chain or e.ref in voided or e.op in ("state", "revoke", "restate") or e.instrument == x.event.instrument:
+                continue
+            if (e.effective or "") == (x.event.effective or "") and _key(values.get(e.ref, e.value)) != _key(values.get(x.event.ref)):
+                out = _withheld(CONFLICTED, events, phases, candidates=[e, x.event], reason="same_day_conflict",
+                                uncertainty=["conflicting_changes"], basis=[("same_day_conflict", "")])
+                out.alternatives = [Alt((e.ref,), "same_day_conflict", values.get(e.ref, e.value), e.effective or ""),
+                                    Alt((x.event.ref,), "same_day_conflict", values.get(x.event.ref), x.event.effective or "")]
+                return out
     trivial = len(steps) == 1 and abs_e.op == "state"
     chain = [] if trivial else steps
     last = steps[-1].event
@@ -395,6 +412,21 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
     superseded = [e for e in events if e.ref not in ctrl_refs and phases[e.ref] in ("live", "expired")]
     out = Outcome(IN_FORCE if state[0] in ("value", "ref") else DELETED, chain=chain, controlling=controlling,
                   superseded=superseded, scheduled=scheduled, rules=[used_rules[s.precedence] for s in steps if s.precedence])
+    # what voided earlier changes (a revocation that holds, a void patch): the contract applies it as a chain step (B)
+    out.voided = {k: v for k, v in voided.items() if k in {e.ref for e in events}}
+    by_ref_ev = {e.ref: e for e in events}
+    if any(v.op == "patch" and by_ref_ev.get(v.target) is not None and by_ref_ev[v.target].op == "patch"
+           for v in voided.values()):
+        # a void patch of a patch voids its whole patch chain here; the contract voids only what it names: withheld
+        return _withheld(UNRESOLVED, events, phases, reason="void_of_patch", uncertainty=["unparsed_value"],
+                         basis=[("ambiguous_target", "")])
+    voiders = {v.ref for v in voided.values()}
+    for p in [e for e in live if e.op == "patch" and e.target in out.voided and e.ref not in out.voided
+              and e.ref not in voiders]:
+        out.voided[p.ref] = out.voided[p.target]            # a patch of a voided change is voided with it
+    holding = [r for r in revokes if holds.get(r.ref) and r.ref not in out.voided]
+    out.voids = sorted({v.ref: v for v in [*out.voided.values(), *holding]}.values(),
+                       key=lambda e: (e.signed, e.effective or "", e.index))
     if state[0] == "deleted":
         if last.op != "delete":
             return _withheld(UNRESOLVED, events, phases, reason="deleted_then_relative", uncertainty=["unparsed_value"],

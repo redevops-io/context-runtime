@@ -39,8 +39,8 @@ from .source_verify import fact_problems, source_verifier, verify_response_again
 from .extract import CHANGE_FORMS, extract_document
 from .graph import ContractGraph, FactsCache, build
 from .index import ContractIndexer, IndexReport
-from .link import LinkPolicy, Linked, link
-from .model import Document, DocumentFacts, Span
+from .link import LINKER_VERSION, LinkPolicy, Linked, link
+from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, ProposalOutcome, ProposedRelation, Reading, RelationProposer, SentenceOutcome,
                         SentenceProposer, admit, classify)
 from .resolve import Doubt, Event, Outcome, Rule, resolve_events
@@ -48,7 +48,7 @@ from .scope import RegistrationFacts, ScopeError, ScopeSnapshot, link_scope
 from .verify import PROPOSED, REFUTED, VERIFIED_MODEL, VERIFIED_RULE, VERIFIER_VERSION, VerifiedAssertion, VerifiedChange, verify_linked
 
 __all__ = [
-    "CHANGE_FORMS", "Candidate", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "Doubt", "Event", "FactsCache", "IndexReport",
+    "CHANGE_FORMS", "LINKER_VERSION", "RULE_EXTRACTOR_VERSION", "Candidate", "ContractGraph", "ContractIndexer", "Document", "DocumentFacts", "Doubt", "Event", "FactsCache", "IndexReport",
     "LinkPolicy", "Linked", "Outcome", "OutcomeCache", "PROPOSED", "PassageRef", "ProposalOutcome", "ProposedRelation", "REFUTED", "ReaderScopeResolver", "Reading",
     "RegistrationFacts", "RelationProposer", "Rule", "ScopeError", "ScopeSnapshot", "SentenceOutcome", "SentenceProposer", "SnapshotChanged", "Span",
     "VERIFIED_MODEL", "VERIFIED_RULE", "VERIFIER_VERSION",

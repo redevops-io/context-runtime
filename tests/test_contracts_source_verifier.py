@@ -183,3 +183,46 @@ def test_an_unreadable_response_is_refused_as_a_whole():
     assert verify_response_against_sources(None, {}) is None
     assert verify_response_against_sources({"context": []}, {}) is None
     assert json.dumps(content_hash({"text": "x"}))
+
+
+def _with_two_signed_changes():
+    for seed in range(0, 200):
+        honest, documents = _response(seed)
+        for i, f in enumerate(honest["context"]["facts"]):
+            signed = [e for e in f["evidence"] if e["kind"] == "change" and e.get("signed")]
+            if f["status"] == "in_force" and len({e["signed"] for e in signed}) >= 2:
+                return honest, documents, i, signed
+    pytest.skip("no fact with two dated changes")
+
+
+def _dropped(out, honest, i):
+    return out is not None and honest["decisions"][i]["fact_ref"] not in {d["fact_ref"] for d in out["decisions"]}
+
+
+def test_a_signing_date_that_is_not_the_documents_drops_the_fact():
+    honest, documents, i, signed = _with_two_signed_changes()
+    w = copy.deepcopy(honest)
+    a, b = signed[0]["ref"], signed[1]["ref"]
+    sa, sb = signed[0]["signed"], signed[1]["signed"]
+    for e in w["context"]["facts"][i]["evidence"]:
+        if e["ref"] == a:
+            e["signed"] = sb
+        elif e["ref"] == b:
+            e["signed"] = sa
+    assert _dropped(verify_response_against_sources(w, documents), honest, i)
+    w = copy.deepcopy(honest)
+    for e in w["context"]["facts"][i]["evidence"]:
+        if e["ref"] == a:
+            e.pop("signed")
+    assert _dropped(verify_response_against_sources(w, documents), honest, i)
+
+
+def test_a_family_document_the_analysis_leaves_out_withholds_the_figures():
+    honest, documents = _response(3)
+    w = copy.deepcopy(honest)
+    gone = w["context"]["analysis"][-1]["source_version"]
+    w["context"]["analysis"] = [a for a in w["context"]["analysis"] if a["source_version"] != gone]
+    for f in w["context"]["facts"]:
+        f["analysis"]["documents"] = [a for a in f["analysis"]["documents"] if a["source_version"] != gone]
+    out = verify_response_against_sources(w, documents)
+    assert out is not None and not any(f["status"] in ("in_force", "deleted") for f in out["context"]["facts"])

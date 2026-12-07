@@ -28,6 +28,8 @@ the answer into :class:`.proposals.Reading` records. It decides nothing: every c
 from __future__ import annotations
 
 import hashlib
+
+from runtime_contracts.graph.resolved import digit_spelled
 import http.client
 import ipaddress
 import json
@@ -628,7 +630,10 @@ def request_key(*, document_sha: str, model_root: str, artifact_digest: str, mod
     ``max_tokens``, the prompt version, the verifier version and the exact request (messages and response schema)."""
     return hashlib.sha256(json.dumps({"document": document_sha, "model": model_root, "artifact": artifact_digest,
                                       "revision": model_revision, "inference": INFERENCE_CONFIG, "max_tokens": max_tokens,
-                                      "prompt": prompt_version or PROMPT_VERSION, "verifier": verifier_version or VERIFIER_VERSION,
+                                      "prompt": prompt_version or PROMPT_VERSION,
+                                      # keyed by the verifier's version as first recorded ("2"; spelled "qc" on the wire)
+                                      "verifier": "2" if (verifier_version or VERIFIER_VERSION) == "verifier-qc"
+                                      else digit_spelled(verifier_version or VERIFIER_VERSION),
                                       "request": {"messages": messages, "schema": response_format}},
                                      sort_keys=True).encode("utf-8")).hexdigest()
 

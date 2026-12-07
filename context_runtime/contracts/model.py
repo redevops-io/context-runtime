@@ -14,7 +14,7 @@ from typing import Optional, Tuple
 from runtime_contracts.graph.typed_value import TypedValue
 
 RULE_EXTRACTOR_ID = "context_runtime.contracts.rules"
-RULE_EXTRACTOR_VERSION = "1"
+RULE_EXTRACTOR_VERSION = "extractor-qb"   # "1", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
 
 @dataclass(frozen=True)

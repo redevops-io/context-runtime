@@ -55,6 +55,8 @@ from runtime_contracts.graph.resolved import (
     Uncertainty,
     VerificationState,
     derive,
+    digit_free,
+    voided_steps,
 )
 
 from .resolve import (
@@ -178,12 +180,19 @@ def decisions_of(snapshot: ScopeSnapshot, ctx: ResolvedContext) -> List[FactDeci
         fam_docs = {sha for _r, _p, sha in snapshot.families[sid[0]].documents} if sid else set()
         docs = fam_docs | {e.source_version for e in f.evidence} | \
             ({x.source_version for x in f.analysis.documents} if f.analysis is not None else set())
-        inputs = ResolutionInputs(tuple(sorted(docs)), snapshot.extractor_version, LINKER_VERSION, VERIFIER_VERSION,
+        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(snapshot.extractor_version), _wire_version(LINKER_VERSION),
+                                  VERIFIER_VERSION,
                                   tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
         d = decide(f, inputs)
         check_decision(d, f, context_documents={x.source_version for x in (ctx.analysis or ())})
         out.append(d)
     return out
+
+
+def _wire_version(v: str) -> str:
+    """A version as the wire shows it: unchanged when it is already free text, else spelled digit-free (lossless)."""
+    from runtime_contracts.graph.resolved import free_text_problem
+    return v if not free_text_problem(v) else digit_free(v)
 
 
 def _decisions_from_context(ctx: ResolvedContext) -> List[FactDecision]:
@@ -195,7 +204,8 @@ def _decisions_from_context(ctx: ResolvedContext) -> List[FactDecision]:
         if f.analysis is not None:
             docs |= {x.source_version for x in f.analysis.documents}
         docs |= {d for e in f.evidence if e.confirmation is not None for d in e.confirmation.documents}
-        inputs = ResolutionInputs(tuple(sorted(docs)), f"rules:{RULE_EXTRACTOR_VERSION}", LINKER_VERSION, VERIFIER_VERSION,
+        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(f"rules:{RULE_EXTRACTOR_VERSION}"), _wire_version(LINKER_VERSION),
+                                  VERIFIER_VERSION,
                                   tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
         d = decide(f, inputs)
         check_decision(d, f, context_documents={x.source_version for x in (ctx.analysis or ())})
@@ -211,7 +221,13 @@ def resolution_response(ctx: ResolvedContext, snapshot: Optional[ScopeSnapshot] 
     instead) before it is returned: a fact whose evidence does not hold is dropped, never presented."""
     wire = response(ctx, decisions_of(snapshot, ctx) if snapshot is not None else _decisions_from_context(ctx))
     if documents is None and snapshot is not None:
-        documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items()}
+        # the documents the answer depends on: every document of the families it resolves, and of its passages
+        wanted = {x.source_version for x in (ctx.analysis or ())}
+        for f in ctx.facts:
+            sid = snapshot.slot_by_ref(f.slot.ref)
+            if sid is not None:
+                wanted |= {sha for _r, _p, sha in snapshot.families[sid[0]].documents}
+        documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items() if sha in wanted}
     if documents is None:
         return wire
     from .source_verify import verify_response_against_sources
@@ -384,6 +400,17 @@ class _SlotResolver:
             cov.append(CoverageRecord(reg, "unindexed", COVERAGE_RELATION, CoverageStatus.UNKNOWN))
         return Completeness(tuple(cov), True)
 
+    def _target(self, s: Step) -> str:
+        """What a revocation voids (an instrument ref) or a patch patches (a change ref); "" for any other step."""
+        e = s.event
+        if s.op == "revoke" and e.target in self.S.instruments:
+            reg, path = self.S.instruments[e.target]
+            sha = self.S.documents[(reg, path)][0]
+            return X.instrument_ref(reg, path, sha)
+        if s.op == "patch":
+            return e.target
+        return ""
+
     def _scope_of(self, instrument: str) -> ScopeRef:
         return self.S.scopes[self.S.instruments[instrument][0]]
 
@@ -403,7 +430,8 @@ class _SlotResolver:
         # every item is bound to its controlling text: the verbatim characters [start, end) of its stored document
         return EvidenceItem(ref, role, status, _KIND[it.kind], it.scope, it.registration_id, it.sha256, it.content_hash,
                             it.span, wire_extractor(it.extractor), ver, wire_value(value, it.quote), effective_from, superseded_by,
-                            it.confirmation, EvidenceText(it.start, it.end, it.quote))
+                            it.confirmation, EvidenceText(it.start, it.end, it.quote), it.signed if it.kind in ("change", "clause", "restatement", "definition") else "",
+                            it.prevails if it.kind == "precedence_clause" else "")
 
     def _fact(self, sid: Tuple[str, str], out: Outcome) -> ResolvedFact:
         S = self.S
@@ -437,26 +465,60 @@ class _SlotResolver:
                 at = next((i for i, x in enumerate(steps) if (x.event.effective or "") > (m.effective or "") or
                            ((x.event.effective or "") == (m.effective or "") and x.event.instrument == m.instrument)), len(steps))
                 steps.insert(at, Step(m, "restate", "", m.condition))
+            expired = {e.ref: e for e in S.slots[sid].events if e.expires and e.expires <= self.as_of
+                       and e.instrument in S.expiry and e.ref not in out.voided and e.op != "state"
+                       and e.ref not in {c.ref for c in out.controlling}}
+            for e in expired.values():
+                ref, when = S.expiry[e.instrument]
+                v = Event(ref, "revoke", e.instrument, "change", None, when, when, None, e.signed, 10 ** 6, target=e.instrument)
+                out.voided[e.ref] = v
+                if v.ref not in {x.ref for x in out.voids}:
+                    out.voids.append(v)
+                for p in S.slots[sid].events:
+                    if p.op == "patch" and p.target == e.ref and p.ref not in out.voided:
+                        out.voided[p.ref] = v                    # a patch of an expired change ends with it
+            if out.voided or out.voids:
+                # owner decision B: what voided earlier changes is a step, and so is each change it voids
+                have = {x.event.ref for x in steps}
+                extra = [Step(e, "set" if e.op == "state" else e.op, "", e.condition)
+                         for e in S.slots[sid].events if e.ref in out.voided and e.ref not in have and e.op != "state"]
+                extra += [Step(v, v.op, "", v.condition) for v in out.voids if v.ref not in have]
+                steps = steps + extra
+            # the contract's order (owner decision S1): later-signed last across effective dates; resolve's order kept for ties
+            steps = sorted(steps, key=lambda x: (x.event.signed or "", x.event.effective or ""))
             out = dataclasses.replace(out, chain=steps, superseded=[e for e in out.superseded if e.op != "restate"
                                                                     or not (e.effective or "") <= self.as_of])
             for c in out.controlling:
                 add(self._ev(c.ref, EvidenceRole.CONTROLLING, st, effective_from=eff(c)))
-            for s in out.chain:
-                if s.event.ref not in labels:
-                    add(self._ev(s.event.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(s.event),
-                                 superseded_by=ctrl.ref))
             applied = [s.event for s in out.chain] or [ctrl]
 
+            def prevails(x: Event, e: Event) -> bool:
+                # owner decision S1: the later-signed change prevails across different effective dates; otherwise the dates
+                if x.effective and e.effective and x.effective != e.effective and x.signed and e.signed and x.signed != e.signed:
+                    return x.signed > e.signed
+                return (x.effective or "") >= (e.effective or "")
+
             def replaced_by(e: Event) -> str:
-                # supersession runs forward: the first applied change dated on or after it (the controlling one otherwise)
-                later = [x for x in applied if x.ref != e.ref and (x.effective or "") >= (e.effective or "")]
+                # supersession runs forward: what voided it, else the first applied change that prevails over it
+                if e.ref in out.voided:
+                    return out.voided[e.ref].ref
+                later = [x for x in applied if x.ref != e.ref and x.ref not in out.voided and x.op not in ("revoke",)
+                         and prevails(x, e)]
                 return later[0].ref if later else ctrl.ref
+            for s in out.chain:
+                if s.event.ref in labels:
+                    continue
+                if s.event.ref not in out.voided and (s.op == "revoke" or (s.op == "patch" and s.event.value is None)):
+                    # a revocation or a void patch that holds: it states no value, and nothing replaced it
+                    add(self._ev(s.event.ref, EvidenceRole.CONTEXT, FactStatus.NOT_STATED, effective_from=eff(s.event)))
+                else:
+                    add(self._ev(s.event.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(s.event),
+                                 superseded_by=replaced_by(s.event)))
             for e in out.superseded:
                 it = S.items[e.ref]
                 later = replaced_by(e)
                 if (it.value is None or e.op in ("revoke",)) and later != ctrl.ref or \
-                        (it.value is None and later == ctrl.ref and ctrl.ref in {x.ref for x in applied} and
-                         (ctrl.effective or "") >= (e.effective or "")):
+                        (it.value is None and later == ctrl.ref and ctrl.ref in {x.ref for x in applied} and prevails(ctrl, e)):
                     # a value-less change (a deletion, a void) that a later applied change replaced
                     add(self._ev(e.ref, EvidenceRole.SUPERSEDED, FactStatus.SUPERSEDED, effective_from=eff(e),
                                  superseded_by=later))
@@ -473,7 +535,7 @@ class _SlotResolver:
                 rec = None if self.bare else it.confirmation
                 chain.append(ChainStep(s.event.ref, s.op, _verification(dataclasses.replace(it, confirmation=rec)), spans,
                                        eff(s.event), ConditionState.MET if s.condition == "met" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence, rec))
+                                       s.precedence, rec, self._target(s)))
             for r in out.rules:
                 add(self._ev(r.ref, EvidenceRole.PRECEDENCE, FactStatus.NOT_STATED))
             for s in out.chain:
@@ -525,7 +587,7 @@ class _SlotResolver:
                 chain.append(ChainStep(s.event.ref, s.op, _verification(dataclasses.replace(it, confirmation=rec)), spans,
                                        it.confirmed_effective if rec is not None else "",
                                        ConditionState.UNKNOWN if s.condition == "unknown" else ConditionState.NOT_APPLICABLE,
-                                       s.precedence, rec))
+                                       s.precedence, rec, self._target(s)))
             for a in out.alternatives:
                 # an alternative carries exactly a cited item's wire value and date (runtime-contracts CE3); a value no single
                 # cited item states (a computed one, or items that disagree) is not shown: the candidate is listed without it
@@ -547,7 +609,9 @@ class _SlotResolver:
         items = tuple(ev.values())
         derivation = None
         if out.status == IN_FORCE and value is not None:
-            computed = bool(chain) and chain[-1].op in ("relative", "setref")
+            removed = voided_steps(tuple(chain), {e.ref: e for e in items})
+            kept = [st for i, st in enumerate(chain) if i not in removed]
+            computed = bool(kept) and kept[-1].op in ("relative", "setref")
             if computed:
                 # the derivation is recomputed by the contract from the admissible items: inputs, transformation, result
                 result, used, transformation = derive(tuple(chain), len(chain) - 1, Admitted.of(items, bound=True),

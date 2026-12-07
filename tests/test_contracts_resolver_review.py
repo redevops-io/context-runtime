@@ -88,7 +88,7 @@ def test_S1_the_later_signed_change_wins_and_a_retroactive_answer_says_so():
     assert get(docs, "monthly fee", "2023-06-01") == ("in_force", "USD 11,000")      # signed after Amendment No. 1: it supersedes
     early = fact_of(docs, "monthly fee", "2022-04-01")
     assert (early.status.value, early.value.raw) == ("in_force", "USD 11,000")
-    assert any("set retroactively" in b.detail and "2023-03-01" in b.detail for b in early.basis)
+    assert any("set retroactively" in b.detail for b in early.basis)        # dates are not free text on the wire
     known = fact_of(docs, "monthly fee", "2022-04-01", known_on="2022-04-01")         # the documents as they stood then
     assert (known.status.value, known.value.raw) == ("in_force", "USD 13,600")
     assert not any("set retroactively" in b.detail for b in fact_of(docs, "monthly fee", "2023-06-01").basis)
@@ -126,16 +126,22 @@ D1 = amendment("Amendment No. 1", "2022-06-01", "The Monthly Fee is amended to r
 D2 = amendment("Amendment No. 2", "2022-06-20", "The Monthly Fee is amended to read USD 16,000 in the Agreement.", when="2022-07-01")
 
 
+# Owner decision (A), 2026-12-07: two documents' changes on one day are ordered only by a verified precedence clause, never by
+# signing date, even when a later patch makes them agree: withheld, never wrong.
 @pytest.mark.parametrize("third,want", [
-    ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 15,000".', ("in_force", "USD 15,000")),
-    ("Paragraph 1 of Amendment No. 2 is withdrawn.", ("in_force", "USD 15,000")),
+    ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 15,000".', "withheld"),
+    ("Paragraph 1 of Amendment No. 2 is withdrawn.", "withheld"),
     ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 17,000".', ("conflicted", None)),
 ])
 def test_holds_divergence_4_answers_only_when_order_no_longer_matters(third, want):
     a3 = amendment("Amendment No. 3", "2022-09-01", third)
     docs = {"msa.txt": MSA, "a1.txt": D1, "a2.txt": D2, "a3.txt": a3}
     assert get(docs, "monthly fee", "2022-08-01")[0] == "conflicted"
-    assert get(docs, "monthly fee", "2022-10-01") == want
+    got = get(docs, "monthly fee", "2022-10-01")
+    if want == "withheld":
+        assert got[1] is None and got[0] in ("unresolved", "conflicted")
+    else:
+        assert got == want
 
 
 def test_holds_shapes():

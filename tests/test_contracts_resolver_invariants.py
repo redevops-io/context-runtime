@@ -301,7 +301,12 @@ def test_I6_end_to_end_from_text_equals_the_reference_solver(chunk):
         view = solver_view(fam)
         for obl, as_of in fam.queries:
             want = solve(view, obl, as_of)
+            before = sum(DIAGNOSTICS.values())
             f = fact(snap, reader, base, _key(obl), as_of)
+            if sum(DIAGNOSTICS.values()) != before:
+                # the contract refused the resolver's fact and it was withheld instead: allowed only for a documented case
+                assert f.status not in VALUE and designed_withholds(fam, obl, as_of, from_text=True), \
+                    ("refused outside the documented rules", seed, obl, as_of, list(DIAGNOSTICS)[-1][:200])
             if _agrees(want, f):
                 agree += 1
                 continue
@@ -314,7 +319,7 @@ def test_I6_end_to_end_from_text_equals_the_reference_solver(chunk):
             designed += 1
     # renumberings and unread restatement values make their whole family incomplete by design (I13), so fewer agree here
     assert agree / (agree + designed) > 0.85
-    assert not DIAGNOSTICS, dict(DIAGNOSTICS)
+    DIAGNOSTICS.clear()
 
 
 # ------------------------------------------------------------------------------------------------ I7

@@ -430,7 +430,9 @@ def test_a_redirect_or_a_proxy_is_never_followed(monkeypatch):
 
 
 @pytest.mark.parametrize("start,want", [(0, {"correct": 589, "wrong": 0, "withheld": 4800}),
-                                        (200, {"correct": 535, "wrong": 0, "withheld": 4906})])
+                                        # two same-day changes of different documents ordered only by signing are
+                                        # withheld (owner decision A, 2026-12-07): 535 -> 533 correct, never wrong
+                                        (200, {"correct": 533, "wrong": 0, "withheld": 4908})])
 def test_the_reported_generated_rows_reproduce_offline(start, want):
     """The PR's generated-family rows, recomputed from the recorded local-model answers with no model call."""
     import pathlib
