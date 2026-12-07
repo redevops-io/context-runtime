@@ -302,7 +302,12 @@ def test_the_resolved_context_passes_the_shared_validator_with_the_confirmation(
 
 
 def test_the_response_carries_one_decision_per_fact_and_present_follows_it():
-    from runtime_contracts.graph.validate_resolved import present
+    from runtime_contracts.graph.validate_resolved import present as _present
+
+    from context_runtime.contracts.verify import VERIFIER_VERSION
+
+    def present(x):
+        return _present(x, verifier_version=VERIFIER_VERSION)
     docs = [_docs()]
     svc, rs = _service(docs, ConfirmationStore())
     w = rs.response("Monthly Fee Late Fee Payment Period", "2022-07-01")

@@ -110,7 +110,7 @@ def test_relative_delete_reinstate_sunset_scheduled_and_setref():
             "\n\nThis instrument ceases to apply on 2024-02-01.",
             "a6.txt": amendment(6, "2023-09-01", "The Monthly Fee is amended to read USD 20,000 in the Agreement.", when="2030-01-01")}
     fee = resolve(docs, "monthly fee", "2026-06-30")
-    assert fee.status is FactStatus.IN_FORCE and fee.value.raw == "computed" and fee.value.amount_minor == 1428000
+    assert fee.status is FactStatus.IN_FORCE and fee.value.raw == "USD 14280" and fee.value.amount_minor == 1428000
     assert [s.op for s in fee.chain] == ["set", "relative"]
     sched = [e for e in fee.evidence if e.role is EvidenceRole.SCHEDULED]
     assert sched and sched[0].effective_from == "2030-01-01" and sched[0].status is FactStatus.NOT_STATED

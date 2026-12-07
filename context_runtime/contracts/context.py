@@ -172,7 +172,7 @@ def decisions_of(snapshot: ScopeSnapshot, ctx: ResolvedContext) -> List[FactDeci
         inputs = ResolutionInputs(tuple(sorted(docs)), snapshot.extractor_version, LINKER_VERSION, VERIFIER_VERSION,
                                   tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
         d = decide(f, inputs)
-        check_decision(d, f)
+        check_decision(d, f, context_documents={x.source_version for x in (ctx.analysis or ())})
         out.append(d)
     return out
 
