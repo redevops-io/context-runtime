@@ -1,10 +1,10 @@
 {
-  "contract_head": "dcb177b88eaa20438b8b8f1067e369e0ee4b5077",
+  "contract_head": "dc8529f80cfd797aab9108a4f58cbc92878cc225",
   "files": {
     "__init__.py": "69d2023170b5dfadb9ebbd312195e136109badbf5a53bc4390dabd3d9b07dcbb",
     "check.py": "676f93d285bb90216abb0baa276671b52d5ea8206418fa9d95b6449d4ab3417e",
-    "fixtures.json": "efab894f3e9b128b7b264fdca1a110a611de2a8320dba975f9450d8798e97ce4",
-    "generated.json": "120fc3f34a976acda4106139e21462b421da4e8dad17711cbea17bb48e307537",
+    "fixtures.json": "45a4d192ce76aa12de9f640f42751cd6ea527509f5181950e0fcb6c8fab69a89",
+    "generated.json": "28decfeda6300f02e3bba67b3d6e6eda364cbd8976e4da010ab03045c8142992",
     "patch.py": "dc1ab53218ae5290b452d19904abf9ca9a5da8c3c6cc5f3c4fc5fa9b5e7e4030",
     "runner.py": "91adcfe80a6464c1f309df9c391f3a80bc051e7ff0856cf59de7f97b97c8e435",
     "spec.py": "f04a482b90423f31240338a105103494487f6051da329c70915d2e89a2fce91d"

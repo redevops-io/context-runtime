@@ -55,7 +55,7 @@ def test_a_resolved_answer_passes_the_shared_validator():
 
 def _text_at_offsets(resp, documents):
     """A minimal reference source verifier: every evidence item's controlling text is exactly the stored document's
-    characters at its offsets (None: refuse the answer). P5's verify_response_against_sources does at least this."""
+    characters at its offsets (None: refuse the answer)."""
     for f in resp["context"]["facts"]:
         for e in f.get("evidence", []):
             t, doc = e.get("text"), documents.get(e["source_version"])
@@ -66,18 +66,19 @@ def _text_at_offsets(resp, documents):
 
 @needs_decisions
 def test_the_source_cases_need_the_document_text():
-    """Passing answers through unchecked presents some of the source-only lies; checking each controlling text against the
-    stored documents (the pack's ``documents``) presents none of them, and the valid answers still pass."""
-    docs = runner.load(runner.FIXTURES)["documents"]
-    assert cp.run_source_cases(docs, verify=lambda resp, d: resp).failures
-    report = cp.run_source_cases(docs, verify=_text_at_offsets)
-    assert report.results and not report.failures, report.summary()
-    for case in runner.cases(runner.load(runner.FIXTURES), categories=("positive",)):
-        assert _text_at_offsets(case.response, docs) is not None, case.id
+    """Passing answers through unchecked presents the source-only lies; the minimal reference verifier (texts at their offsets)
+    presents none of them except the precedence-direction lies (a1-rule), which need the clause's words read again."""
+    assert cp.run_source_cases(verify=lambda resp, d: resp).failures
+    report = cp.run_source_cases(verify=_text_at_offsets)
+    assert report.results
+    assert all("precedence_moved" in k for k in report.failures), report.summary()
 
 
 @needs_decisions
-@pytest.mark.skipif(cp.source_verifier() is None, reason="context_runtime.contracts.verify_response_against_sources not added yet (P5)")
+@pytest.mark.skipif(cp.source_verifier() is None, reason="context_runtime.contracts.verify_response_against_sources not present")
 def test_the_source_verifier_catches_every_source_only_lie():
-    report = cp.run_source_cases(runner.load(runner.FIXTURES)["documents"])
+    """Every source-only lie (self-consistent value lies, a confirmation recomputed over altered evidence, the precedence
+    direction of a1-rule) is withheld after verify_response_against_sources; every honest figure beside it stays."""
+    report = cp.run_source_cases()
     assert report.results and not report.failures, report.summary()
+    assert cp.honest_bases_pass() == {}

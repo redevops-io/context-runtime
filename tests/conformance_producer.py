@@ -97,31 +97,52 @@ def source_verifier() -> Callable[[dict[str, Any], Mapping[str, str]], dict[str,
         return None
 
 
-def run_source_cases(documents: Mapping[str, str], verify: Callable[..., Any] | None = None,
+def run_source_cases(documents: Mapping[str, str] | None = None, verify: Callable[..., Any] | None = None,
                      verifier_version: str = "verifier-2") -> runner.Report:
     """Run the pack's source-only cases (``requires: source``: lies written consistently into the producer's own evidence
-    records) through the source verifier with the stored ``documents``, and check the lie is never presented afterwards.
-    A verifier that raises or returns None refuses the answer: nothing is shown."""
+    records, with their stored documents under real hashes) through the source verifier, and check the lie is never
+    presented afterwards while every honest figure beside it still is. ``documents`` overrides each case's own; a verifier
+    that raises or returns None refuses the answer (nothing is shown)."""
+    from fact_conformance.check import _options
     from runtime_contracts.graph.validate_resolved import present
     verify = verify or source_verifier()
     if verify is None:
         raise RuntimeError("context_runtime.contracts.verify_response_against_sources is not available")
+    pack = runner.load(runner.FIXTURES)
+    raw = {c["id"]: c for c in pack["cases"]}
     report = runner.Report()
-    for case in runner.cases(runner.load(runner.FIXTURES), include_source=True):
+    for case in runner.cases(pack, include_source=True):
         if case.requires != "source":
             continue
+        docs = documents if documents is not None else raw[case.id].get("documents", pack.get("documents", {}))
         try:
-            checked = verify(case.response, documents)
+            checked = verify(case.response, docs)
         except Exception:  # noqa: BLE001 - a verifier that raises refuses the answer: nothing is shown
             checked = None
         if checked is None:
             report.results[case.id] = []
             continue
-        from fact_conformance.check import _options
-        p = present(checked, **{"verifier_version": verifier_version, **_options({"options": case.options})})
+        p = present(checked, **{"verifier_version": verifier_version, **_options(raw[case.id])})
         current = {} if p.withheld_all else {r: v.value.to_dict() for r, v in p.facts.items() if v.presentable}
         report.results[case.id] = runner.check(case.expected, {"current": current})
     return report
 
 
-__all__ = ["assert_producer_conforms", "has_decisions", "producer_response", "producer_violations", "run_source_cases", "source_verifier"]
+def honest_bases_pass(verify: Callable[..., Any] | None = None) -> dict[str, list[str]]:
+    """Every honest base of the source cases (``<name>@sources``, real hashes) keeps every figure through the verifier."""
+    from runtime_contracts.graph.validate_resolved import present
+    verify = verify or source_verifier()
+    pack = runner.load(runner.FIXTURES)
+    out: dict[str, list[str]] = {}
+    for name, base in pack["bases"].items():
+        if not name.endswith("@sources"):
+            continue
+        before = present(base, verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
+        after = present(verify(base, pack["documents"]), verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
+        lost = [r for r, v in before.facts.items() if v.presentable and not (after.facts.get(r) and after.facts[r].presentable)]
+        if lost:
+            out[name] = lost
+    return out
+
+
+__all__ = ["assert_producer_conforms", "has_decisions", "producer_response", "producer_violations", "honest_bases_pass", "run_source_cases", "source_verifier"]
