@@ -3,8 +3,8 @@
   "files": {
     "__init__.py": "69d2023170b5dfadb9ebbd312195e136109badbf5a53bc4390dabd3d9b07dcbb",
     "check.py": "676f93d285bb90216abb0baa276671b52d5ea8206418fa9d95b6449d4ab3417e",
-    "fixtures.json": "6e7fb58c2699b2ea7ab950f8c429bbff98afff19fa928fec02f81b91a21a5644",
-    "generated.json": "272a9ce9c57ca2a930cc1b76c7bf03fcfd2ca4dd3cd07d7abcb70960170a1293",
+    "fixtures.json": "c70aacb87c25641c224571ca4710bd9c1c12e44e8eba136a4b1634b517f23ad4",
+    "generated.json": "683505280c22c127ca8ab5e8fc76530904a9c8c7c6105621d897e38633b8b088",
     "patch.py": "dc1ab53218ae5290b452d19904abf9ca9a5da8c3c6cc5f3c4fc5fa9b5e7e4030",
     "runner.py": "91adcfe80a6464c1f309df9c391f3a80bc051e7ff0856cf59de7f97b97c8e435",
     "spec.py": "f04a482b90423f31240338a105103494487f6051da329c70915d2e89a2fce91d"

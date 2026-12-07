@@ -98,7 +98,7 @@ def source_verifier() -> Callable[[dict[str, Any], Mapping[str, str]], dict[str,
 
 
 def run_source_cases(documents: Mapping[str, str] | None = None, verify: Callable[..., Any] | None = None,
-                     verifier_version: str = "verifier-2") -> runner.Report:
+                     verifier_version: str = "verifier-qc") -> runner.Report:
     """Run the pack's source-only cases (``requires: source``: lies written consistently into the producer's own evidence
     records, with their stored documents under real hashes) through the source verifier, and check the lie is never
     presented afterwards while every honest figure beside it still is. ``documents`` overrides each case's own; a verifier
@@ -137,11 +137,11 @@ def honest_bases_pass(verify: Callable[..., Any] | None = None) -> dict[str, lis
     for name, base in pack["bases"].items():
         if not name.endswith("@sources"):
             continue
-        before = present(base, verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
+        before = present(base, verifier_version="verifier-qc", confirmation_verifier=lambda c, b: True)
         import json as _json
         text = _json.dumps(base)
         docs = {h: t for h, t in pack["documents"].items() if h in text}     # the documents this answer cites
-        after = present(verify(base, docs), verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
+        after = present(verify(base, docs), verifier_version="verifier-qc", confirmation_verifier=lambda c, b: True)
         lost = [r for r, v in before.facts.items() if v.presentable and not (after.facts.get(r) and after.facts[r].presentable)]
         if lost:
             out[name] = lost
