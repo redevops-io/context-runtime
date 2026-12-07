@@ -138,7 +138,10 @@ def honest_bases_pass(verify: Callable[..., Any] | None = None) -> dict[str, lis
         if not name.endswith("@sources"):
             continue
         before = present(base, verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
-        after = present(verify(base, pack["documents"]), verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
+        import json as _json
+        text = _json.dumps(base)
+        docs = {h: t for h, t in pack["documents"].items() if h in text}     # the documents this answer cites
+        after = present(verify(base, docs), verifier_version="verifier-2", confirmation_verifier=lambda c, b: True)
         lost = [r for r, v in before.facts.items() if v.presentable and not (after.facts.get(r) and after.facts[r].presentable)]
         if lost:
             out[name] = lost
