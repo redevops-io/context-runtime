@@ -1,9 +1,9 @@
 {
-  "contract_head": "eb10e31e448c0d33982e71541f564a9d8c82e26d",
+  "contract_head": "662e09ff0ee24e6492f2ed8ca76016b406b4cd1f",
   "files": {
     "__init__.py": "69d2023170b5dfadb9ebbd312195e136109badbf5a53bc4390dabd3d9b07dcbb",
     "check.py": "676f93d285bb90216abb0baa276671b52d5ea8206418fa9d95b6449d4ab3417e",
-    "fixtures.json": "c70aacb87c25641c224571ca4710bd9c1c12e44e8eba136a4b1634b517f23ad4",
+    "fixtures.json": "ddcc358357299aed737623b48ff6f2c888875cd81b1bf5d0f876960a3e6240f0",
     "generated.json": "683505280c22c127ca8ab5e8fc76530904a9c8c7c6105621d897e38633b8b088",
     "patch.py": "dc1ab53218ae5290b452d19904abf9ca9a5da8c3c6cc5f3c4fc5fa9b5e7e4030",
     "runner.py": "91adcfe80a6464c1f309df9c391f3a80bc051e7ff0856cf59de7f97b97c8e435",
