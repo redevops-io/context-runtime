@@ -1,0 +1,12 @@
+{
+  "files": {
+    "__init__.py": "69d2023170b5dfadb9ebbd312195e136109badbf5a53bc4390dabd3d9b07dcbb",
+    "fixtures.json": "f209a6eda52765510c9df8642c8bb3b3ce7db60c63cacb6014aea2fb6b05e3b6",
+    "generated.json": "ac8e8905f51c99b7c1343f533472a4287d2be94f14f4bd45e4d64d7f9217aea6",
+    "patch.py": "dc1ab53218ae5290b452d19904abf9ca9a5da8c3c6cc5f3c4fc5fa9b5e7e4030",
+    "runner.py": "91adcfe80a6464c1f309df9c391f3a80bc051e7ff0856cf59de7f97b97c8e435",
+    "spec.py": "f04a482b90423f31240338a105103494487f6051da329c70915d2e89a2fce91d"
+  },
+  "pack": "aos.conformance.fixture-pack/v1",
+  "schema": "aos.conformance.manifest/v1"
+}
