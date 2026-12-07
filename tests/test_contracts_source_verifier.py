@@ -33,9 +33,9 @@ def _response(seed, as_of="2030-01-01"):
     wire = resolution_response(ctx, snap, documents={})                       # no documents: every fact is dropped
     assert not wire["context"]["facts"]
     documents = {sha: text for (_r, _p), (sha, text) in snap.documents.items()}
-    from context_runtime.contracts.context import _decisions_from_context
+    from context_runtime.contracts.context import decisions_of
     from runtime_contracts.graph.validate_resolved import response
-    honest = response(ctx, _decisions_from_context(ctx))
+    honest = response(ctx, decisions_of(snap, ctx))          # as Context Runtime emits it: every decision names its whole family
     return honest, documents
 
 
@@ -224,5 +224,7 @@ def test_a_family_document_the_analysis_leaves_out_withholds_the_figures():
     w["context"]["analysis"] = [a for a in w["context"]["analysis"] if a["source_version"] != gone]
     for f in w["context"]["facts"]:
         f["analysis"]["documents"] = [a for a in f["analysis"]["documents"] if a["source_version"] != gone]
+    for d in w["decisions"]:     # a consistent lie: the document is left out of every fact's own record too (per fact, N2)
+        d["inputs"]["documents"] = [x for x in d["inputs"]["documents"] if x != gone]
     out = verify_response_against_sources(w, documents)
     assert out is not None and not any(f["status"] in ("in_force", "deleted") for f in out["context"]["facts"])

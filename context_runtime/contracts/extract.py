@@ -141,15 +141,21 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
 
     base_refs, base_spans = _base_refs(doc, sha, head, units)
     executed, executed_span = "", None
+    stated = set()
     for m in _SIGNED.finditer(head):
         if any(a <= m.start() < b for a, b in base_spans):
             continue
         for s, e, iso in T.dates_in(head[m.end():m.end() + 40]):
             if s == 0:
-                executed, executed_span = iso, _span(doc, sha, m.end() + s, m.end() + e)
+                if m.start() < len(first_unit) + base0:
+                    stated.add(iso)           # a signing date the heading states (the first unit), not a date in the body
+                if not executed:
+                    executed, executed_span = iso, _span(doc, sha, m.end() + s, m.end() + e)
                 break
-        if executed:
-            break
+    ambiguous = len(stated) > 1
+    if ambiguous:
+        # N7: "dated X and executed on Y": which date it was signed on cannot be told; no signing date is taken
+        executed, executed_span = "", None
     parties: Tuple[str, ...] = ()
     pspan = None
     for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH):
@@ -167,7 +173,7 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
     if base_refs and kind == "base":
         kind = "other"           # an agreement that names another instrument it belongs to is not a base (a statement of work)
     return Instrument(doc.path, sha, title, source, tspan, kind, executed, executed_span, executed_ok, parties, pspan,
-                      tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)))
+                      tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)), ambiguous)
 
 
 _BASE_DATED = re.compile(
@@ -930,6 +936,20 @@ _PREC_RANKED = re.compile(rf"\bIn\s+the\s+event\s+of\s+(?:any\s+)?conflict\s+bet
                           rf"(?:the\s+)?(?P<o2>{TITLE}?)\s+(?:controls|prevails|shall\s+prevail)\b")
 
 
+_PREC_QUALIFIED = re.compile(r"\b(?:not|no|never|neither|nor|nothing|none|without|whether|rejected|except|excepting|unless|save|other\s+than|excluding|but\s+not|"
+                             r"notwithstanding|only|solely|until|until|before|after|limited\s+to|in\s+respect\s+of|for\s+(?:fees|the\s+period)|"
+                             r"provided\s+that|subject\s+to|if|where\s+(?!two\s+instruments\b))\b", re.I)
+
+
+def precedence_ambiguous(sentence: str) -> bool:
+    """Whether a sentence with precedence wording cannot be read as one order: it names an order more than once, or qualifies
+    it (a negation, an exception, a scope, a time limit or a condition). Read by the extractor and the source verifier alike."""
+    hits = len(list(_PREC_ORDER.finditer(sentence))) + len(list(_PREC_RANKED.finditer(sentence)))
+    if hits == 0:
+        return False
+    return hits > 1 or bool(_PREC_QUALIFIED.search(sentence))
+
+
 _PREC_WORDS = re.compile(r"\b(?:prevail\w*|precedence|priority|controls|satisf\w+|occurred|conflict)\b", re.I)
 
 
@@ -943,6 +963,11 @@ def _precedence_and_satisfaction(doc: Document, sha: str, prov: Provision, u: T.
                 unread.append(LocalUnresolved(_span(doc, sha, s, min(e, s + 200)), "unread", "precedence"))
             continue
         if re.search(r"\b(?:neither|not|no)\b[^.;]{0,40}\bprevails?\b", sent, re.I):
+            continue
+        if precedence_ambiguous(sent):
+            # N3: precedence wording with a negation, an exception, a scope or a time limit (or naming more than one order)
+            # is not read as an order: the sentence stays unread and the family is incomplete
+            unread.append(LocalUnresolved(_span(doc, sha, s, min(e, s + 200)), "unread", "precedence"))
             continue
         m = _PREC_ORDER.search(sent)
         if m:
@@ -975,6 +1000,8 @@ def extract_document(doc: Document) -> DocumentFacts:
     if len(units) >= T.MAX_UNITS:
         partial.append(f"more than {T.MAX_UNITS} units: read up to that point")
     inst = _instrument(doc, sha, units)
+    if inst.signing_ambiguous:
+        partial.append("the heading states two different signing dates: which one it was signed on cannot be told")
     provisions: List[Provision] = []
     terms: List[Term] = []
     assertions: List[Assertion] = []

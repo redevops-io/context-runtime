@@ -96,6 +96,9 @@ LEARNERS: tuple[Learner, ...] = (
 
 #: classes that have a method with one of the names above and learn nothing from it
 NOT_LEARNERS: dict[str, str] = {
+    "contracts/confirm.py:Confirmation": "a person's decision record; it changes no choice, estimate or statistic",
+    "contracts/confirm.py:ConfirmationStore": "record() stores a person's decision; nothing is learned from it",
+    "contracts/confirm.py:JsonlConfirmationStore": "record() appends a person's decision to a shared file; nothing is learned",
     "plugins/base.py:CostEstimator": "the interface; implementations are listed on their own",
     "integrations/job_leads.py:OutreachLedger": "a log of what was sent; nothing reads it to change behaviour toward an arm",
     "integrations/zoning_intelligence.py:RegridProvider": "observe() reads a data source",

@@ -32,7 +32,7 @@ import os
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple, Mapping
 
 from runtime_contracts.graph import EvidenceSpan
 from runtime_contracts.graph import x_contracts as X
@@ -42,24 +42,6 @@ from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
 
-try:                                                      # POSIX
-    import fcntl
-
-    def _lock(fh) -> None:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-
-    def _unlock(fh) -> None:
-        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
-except ImportError:                                       # Windows
-    import msvcrt
-
-    def _lock(fh) -> None:
-        fh.seek(0)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
-
-    def _unlock(fh) -> None:
-        fh.seek(0)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
 from .verify import VERIFIED_MODEL, VERIFIER_VERSION
 from .wire import letters, wire_value
 
@@ -197,10 +179,24 @@ class ConfirmationStore:
     """Decisions in memory; one decision per binding, the first committed wins (:class:`DecisionConflict` for the next).
     :class:`JsonlConfirmationStore` also appends each to a file shared by processes."""
 
-    def __init__(self) -> None:
+    def __init__(self, verify_record: Optional[Callable[["Confirmation"], bool]] = None) -> None:
         self._latest: Dict[str, Confirmation] = {}
         self._count = 0
         self._lock = threading.Lock()
+        #: the approvals layer's check of a record's signature (N6): a record applies only when it returns True; without it no
+        #: record applies, and an "unsigned:" record never does
+        self.verify_record = verify_record
+
+    def applies(self, c: "Confirmation") -> bool:
+        """Whether an acceptance may take effect: signed by the approvals layer and verified by it (fail closed)."""
+        if c.decision != "accept" or not c.signature_ref or c.signature_ref.startswith("unsigned:"):
+            return False
+        if self.verify_record is None:
+            return False
+        try:
+            return self.verify_record(c) is True
+        except Exception:                                   # noqa: BLE001 - a verifier that fails refuses
+            return False
 
     def record(self, c: Confirmation) -> None:
         with self._lock:
@@ -229,8 +225,8 @@ class JsonlConfirmationStore(ConfirmationStore):
     """Append-only JSON lines at ``path``, shared by processes: a decision is committed under an exclusive file lock after the
     file is read again, so two processes deciding on one binding get one success and one :class:`DecisionConflict`."""
 
-    def __init__(self, path: str) -> None:
-        super().__init__()
+    def __init__(self, path: str, verify_record: Optional[Callable[["Confirmation"], bool]] = None) -> None:
+        super().__init__(verify_record)
         self.path = path
         self._load()
 
@@ -251,17 +247,13 @@ class JsonlConfirmationStore(ConfirmationStore):
                     self._count += 1
 
     def record(self, c: Confirmation) -> None:
-        with self._lock, open(self.path, "a+", encoding="utf-8") as fh:
-            _lock(fh)
-            try:
-                self._load()                                     # another process may have committed since
-                self._commit(c)
-                fh.seek(0, os.SEEK_END)
-                fh.write(json.dumps(c.to_dict(), sort_keys=True) + "\n")
-                fh.flush()
-                os.fsync(fh.fileno())
-            finally:
-                _unlock(fh)
+        from ..platform_services import file_lock, locked_append
+        # one decision lock across processes (the platform's cross-platform file lock), then the platform's locked append:
+        # the file is read again under the lock, so two processes deciding on one binding get one success and one conflict
+        with self._lock, file_lock(self.path + ".decide.lock", timeout=10.0):
+            self._load()                                         # another process may have committed since
+            self._commit(c)
+            locked_append(self.path, json.dumps(c.to_dict(), sort_keys=True) + "\n")
 
     @property
     def version(self) -> int:
@@ -315,15 +307,31 @@ def accepted(store: Optional[ConfirmationStore], shown: Shown) -> Tuple[Optional
     c = store.latest(shown.binding)
     if c is None:
         return None, ""
-    return (c if c.decision == "accept" else None), c.decision
+    return (c if store.applies(c) else None), c.decision
 
 
-def accepted_reading(store: Optional[ConfirmationStore], shown: Shown) -> bool:
-    """A person accepted this model reading (the same document, sentence, operation, value and model) under some binding.
-    For the graph's edge activation, which does not know the slot and the chain step the resolver binds a card to."""
+def accepted_reading(store: Optional[ConfirmationStore], shown: Shown, documents: Optional[Mapping[str, str]] = None,
+                     verifier_version: str = "") -> Optional[Confirmation]:
+    """The acceptance that activates this model reading's edge in a registration's graph (N1), or None: the reading's latest
+    decision on its binding is an acceptance that applies (signed and verified, N6); no later decision on the same reading
+    rejects it; it was given under the current verifier; and every family document the binding names is the current version
+    (``documents``: path -> content sha256 of this registration; a document of another registration cannot be checked here, so
+    the edge stays inactive). The graph re-evaluates this on every build: after any decision or document change."""
     if store is None:
-        return False
-    return any(c.decision == "accept" and same_reading(c.shown, shown) for c in store.all())
+        return None
+    same = [c for c in store.all() if same_reading(c.shown, shown)]
+    if not same:
+        return None
+    last = max(same, key=lambda c: c.at)
+    if last.decision != "accept" or not store.applies(last):
+        return None
+    if verifier_version and last.shown.verifier_version != verifier_version:
+        return None
+    if documents is not None:
+        for reg, path, sha in last.shown.family_documents:
+            if reg != shown.registration_id or documents.get(path) != sha:
+                return None
+    return last
 
 
 def pending(snapshot) -> List[Shown]:

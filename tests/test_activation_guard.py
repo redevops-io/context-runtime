@@ -71,6 +71,14 @@ def test_an_inactive_relationship_cannot_reach_a_traversal(tmp_path):
         prov = Provenance("r1", "v1", "rcv1:" + "a" * 64, EvidenceSpan.of_quote("x", "q"), ex, "0.9", at, scope.ref)
         tx = p.begin(scope)
         tx.upsert_nodes([Node("a", "entity", scope.ref, at, "a"), Node("b", "entity", scope.ref, at, "b")])
+        if name == "active-model":
+            # N8 (second #117 review): as runtime-contracts, an active model edge is refused when it is written
+            from runtime_contracts.graph import GraphContractError
+            with pytest.raises(GraphContractError):
+                tx.upsert_edges([Edge("core.depends_on", "a", "b", prov, st)])
+            tx.rollback() if hasattr(tx, "rollback") else None
+            reached[name] = False
+            continue
         tx.upsert_edges([Edge("core.depends_on", "a", "b", prov, st)])
         tx.commit()
         res = p.traverse(scope, TraversalRequest(seeds=("a",), relation_types=("core.depends_on",), direction=Direction.OUT,
@@ -78,3 +86,26 @@ def test_an_inactive_relationship_cannot_reach_a_traversal(tmp_path):
         reached[name] = "b" in {h.node_ref for h in res.hits}
     assert reached == {"unconfirmed": False, "active-model": False, "confirmed": True}
     assert ItemStatus.DISABLED is contract_item_status(ExtractorKind.MODEL, verified=True)
+
+
+def test_N8_a_model_edge_is_never_activated_by_review(tmp_path):
+    pytest.importorskip("duckdb")
+    pytest.importorskip("runtime_contracts.graph")
+    from runtime_contracts.graph import (Edge, EvidenceSpan, Extractor, ExtractorKind, GraphContractError, GraphScope, Node,
+                                         Provenance, ScopeKind)
+
+    from context_runtime.activation import contract_item_status
+    from context_runtime.adapters.store_graph_duckdb import DuckDBGraphProvider
+    p = DuckDBGraphProvider(tmp_path / "g")
+    at = "2026-12-06T00:00:00Z"
+    scope = GraphScope("t1", ScopeKind.SESSION_DOCUMENT, registration_id="r-1")
+    p.open_scope(scope)
+    prov = Provenance("r1", "v1", "rcv1:" + "a" * 64, EvidenceSpan.of_quote("x", "q"), Extractor(ExtractorKind.MODEL, "m", "1"),
+                      "0.9", at, scope.ref)
+    tx = p.begin(scope)
+    tx.upsert_nodes([Node("a", "entity", scope.ref, at, "a"), Node("b", "entity", scope.ref, at, "b")])
+    e = Edge("core.depends_on", "a", "b", prov, contract_item_status(ExtractorKind.MODEL, verified=True))
+    tx.upsert_edges([e])
+    tx.commit()
+    with pytest.raises(GraphContractError):
+        p.activate(scope, [e.id], reason="a reviewer approved it")

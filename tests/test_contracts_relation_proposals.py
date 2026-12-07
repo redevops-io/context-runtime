@@ -111,7 +111,7 @@ def test_without_a_model_unread_sentences_withhold_what_they_could_change():
 
 def test_a_model_other_than_the_authorised_one_is_never_asked():
     t = Scripted(none_for_all)
-    p = LocalModelProposer(t, "other", model_root="Some/Other-Model", artifact_digest="x", expected_root="Qwen/Qwen3.8-27B-FP8")
+    p = LocalModelProposer(t, "other", model_root="Some/Other-Model", artifact_digest="x", expected_root="Qwen/Qwen3.8-27B-FP8", test_transport=True)
     got, snap = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, p)
     assert not t.requests and all(o.verdict == "model_unavailable" for o in snap.sentence_outcomes)
     assert got["monthly fee"].status.value == "incomplete"
@@ -119,7 +119,7 @@ def test_a_model_other_than_the_authorised_one_is_never_asked():
 
 def test_no_artifact_digest_means_no_answers():
     t = Scripted(none_for_all)
-    p = LocalModelProposer(t, "m", model_root="r")
+    p = LocalModelProposer(t, "m", model_root="r", test_transport=True)
     _got, snap = facts({"msa.txt": MSA, "a1.txt": am(PARAPHRASE)}, p)
     assert not t.requests and all(o.verdict == "model_unavailable" for o in snap.sentence_outcomes)
 
@@ -293,7 +293,7 @@ def test_answers_are_cached_by_document_model_artifact_and_config():
     assert len(t.requests) == 2                                             # a changed document is read again
     for kw in (dict(model_root="another-model"), dict(artifact_digest="another-artifact"), dict(model_revision="rev-2"),
                dict(max_tokens=1024)):
-        other = LocalModelProposer(t, "scripted", **{"model_root": "scripted-model", "artifact_digest": "test-artifact",
+        other = LocalModelProposer(t, "scripted", test_transport=True, **{"model_root": "scripted-model", "artifact_digest": "test-artifact",
                                                      **kw}, cache=p.cache)
         n = len(t.requests)
         facts(docs, other)
@@ -423,7 +423,7 @@ def test_a_redirect_or_a_proxy_is_never_followed(monkeypatch):
         with pytest.raises(Exception):
             t.models()
         assert hits == ["/v1/models"]
-        p = LocalModelProposer(t, "m")
+        p = LocalModelProposer(t, "m", test_transport=True)
         assert not p.authorised                                              # /models did not confirm the model: unavailable
     finally:
         srv.shutdown()

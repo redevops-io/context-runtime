@@ -14,7 +14,7 @@ from typing import Optional, Tuple
 from runtime_contracts.graph.typed_value import TypedValue
 
 RULE_EXTRACTOR_ID = "context_runtime.contracts.rules"
-RULE_EXTRACTOR_VERSION = "extractor-qb"   # "1", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
+RULE_EXTRACTOR_VERSION = "extractor-qc"   # "2", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,7 @@ class Instrument:
     own_ids: Tuple[str, ...] = ()         # contract identifiers the instrument declares for itself
     base_refs: Tuple[BaseRef, ...] = ()
     mentions: Tuple[BaseRef, ...] = ()    # instrument titles named anywhere in the text (for references back)
+    signing_ambiguous: bool = False       # the heading states two different signing dates ("dated X and executed on Y")
 
 
 @dataclass(frozen=True)

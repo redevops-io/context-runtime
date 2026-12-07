@@ -93,7 +93,7 @@ class Scripted:
 
 def proposer_of(transport, **kw):
     kw.setdefault("artifact_digest", "test-artifact")
-    return LocalModelProposer(transport, "scripted", model_root="scripted-model", **kw)
+    return LocalModelProposer(transport, "scripted", model_root="scripted-model", test_transport=True, **kw)
 
 
 def none_for_all(sentence, terms):

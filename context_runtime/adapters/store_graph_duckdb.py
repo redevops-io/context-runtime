@@ -341,6 +341,10 @@ class _Transaction:
                 raise ScopeError("an edge's provenance names a different scope than the transaction")
             if e.imported_from and is_active(e):
                 raise GraphContractError("an imported claim cannot be written active; import it and review it")
+            if is_active(e) and e.provenance.extractor.kind.value == "model":
+                # N8, as runtime-contracts traversable(): a confirmed relationship is the confirming person's edge
+                raise GraphContractError("a model-extracted edge is never active by itself: a person's confirmed "
+                                         "relationship is written as the confirming person's edge")
             staged.append(self._p._vocab.normalize_edge(e))
         self._edges.extend(staged)
 
@@ -820,11 +824,14 @@ class DuckDBGraphProvider:
                 already: List[str] = []
                 unknown: List[str] = []
                 for i in ids:
-                    e = conn.execute("SELECT status, src, dst FROM edges WHERE id = ?", [i]).fetchone()
+                    e = conn.execute("SELECT status, src, dst, extractor_kind FROM edges WHERE id = ?", [i]).fetchone()
                     if e is not None:
                         if is_active_status(e[0]):
                             already.append(i)
                             continue
+                        if e[3] == "model":
+                            raise GraphContractError("a model-extracted edge is never activated by review alone; a person's "
+                                                     "confirmed relationship is written as the confirming person's edge")
                         conn.execute(f"UPDATE edges {SQL_SET_ACTIVE} WHERE id = ?", [i])
                         for ref in (e[1], e[2]):
                             conn.execute(f"UPDATE nodes {SQL_SET_ACTIVE} WHERE ref = ?", [ref])

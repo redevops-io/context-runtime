@@ -62,8 +62,9 @@ from runtime_contracts.graph import (
 from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.analysis import HumanConfirmation
 from runtime_contracts.graph.resolved import (ChainStep, ConditionState, EvidenceItem, EvidenceKind, EvidenceRole,
-                                              EvidenceText, FactStatus, SlotRef, VerificationState, item_content, step_content)
-from runtime_contracts.graph.typed_value import TypedValue
+                                              EvidenceText, FactStatus, SlotRef, VerificationState, item_content, raw_states_value,
+                                              step_content)
+from runtime_contracts.graph.typed_value import TypedValue, ValueKind
 
 from ..activation import admits_event
 from . import text as T
@@ -201,6 +202,7 @@ class FamilyData:
     coverage: List[CoverageRecord] = field(default_factory=list)
     partial: List[str] = field(default_factory=list)          # in-scope reasons a member was read in part
     membership: Dict[str, str] = field(default_factory=dict)  # instrument -> its membership evidence item ref
+    titles: Dict[str, str] = field(default_factory=dict)      # instrument -> its own heading item (what a revocation names it by)
     spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
     amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
     p5: bool = False                                          # every member besides the base was read with model assistance
@@ -307,6 +309,34 @@ def _kind_group(v: Optional[TypedValue]) -> Optional[str]:
         k = v.quantity.kind.value if v.quantity is not None else "rate"
     return None if k in ("none", "text") else k
 
+#: The period word a periodic money term carries ("Monthly Fee"), by rate period: a rate stated per exactly that period is the
+#: term's amount ("USD 20000 per month" for the Monthly Fee is USD 20000). Coordinator decision 2026-12-07 (G12).
+PERIOD_WORDS = {"month": "monthly", "week": "weekly", "day": "daily", "hour": "hourly", "year": "annual"}
+_PERIOD_TAIL = re.compile(r"\s*(?:per\s+(?:month|year|week|day|hour)|monthly|yearly|weekly|daily|hourly)\s*$", re.I)
+
+
+def periodic_amount(term: str, value: Optional[TypedValue]) -> Optional[TypedValue]:
+    """``value`` as the slot named ``term`` states it. A money rate whose period is exactly the one period word ``term`` carries
+    (a "Monthly Fee" of "USD 20000 per month") is that money amount, with the raw form its controlling text states without the
+    period ("USD 20000"). Any other value, period or term is returned unchanged (and the contract refuses a kind change)."""
+    if value is None or value.kind is not ValueKind.RATE or value.quantity is None or value.quantity.kind is not ValueKind.MONEY:
+        return value
+    words = set(T.norm(term or "").split())
+    carried = [p for p, w in PERIOD_WORDS.items() if w in words]
+    per = getattr(value.per, "value", value.per)
+    if carried != [per]:
+        return value
+    raw = _PERIOD_TAIL.sub("", value.raw)
+    if raw == value.raw:
+        return value
+    q = value.quantity
+    try:
+        out = TypedValue.money(q.major_amount, q.currency, raw=raw)
+    except Exception:                    # noqa: BLE001 - a raw form the strict parser refuses keeps the rate (refused)
+        return value
+    return out if raw_states_value(out) else value
+
+
 
 # ------------------------------------------------------------------------------------------------ timing
 @dataclass(frozen=True)
@@ -388,11 +418,16 @@ def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
 
 
 # ------------------------------------------------------------------------------------------------ the linker
+#: The analysis instant of a snapshot that read no recorded decision and was given no clock (resolution never reads the wall clock).
+ANALYSIS_EPOCH = "2000-01-01T00:00:00Z"
+
+
 class _Builder:
     def __init__(self, reader: X.ReaderScope, regs: Sequence[RegistrationFacts], policy: Optional[LinkPolicy],
                  proposer: Optional[RelationProposer], outcome_cache: Optional[OutcomeCache] = None,
-                 confirmations: Optional[ConfirmationStore] = None) -> None:
+                 confirmations: Optional[ConfirmationStore] = None, clock=None) -> None:
         self.reader, self.regs, self.policy, self.proposer = reader, regs, policy, proposer
+        self.clock = clock
         self.outcome_cache, self.confirmations = outcome_cache, confirmations
         self.p5: Optional[Tuple[Set[str], Set[str], List[SentenceOutcome], Dict[str, List[Candidate]]]] = None
         self.qual: Dict[str, Tuple[RegistrationFacts, Document]] = {}
@@ -446,7 +481,13 @@ class _Builder:
                 S.labels.setdefault(toks[0], []).append((toks, sid))
         for k in S.spans:
             S.spans[k].sort()
-        S.analysed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        # no wall clock: the analysis is a function of its inputs. Its instant is the clock's when one is injected, else the
+        # latest recorded decision it read (so a record it applied is never "after the analysis"), else a fixed epoch
+        if self.clock is not None:
+            S.analysed_at = self.clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        else:
+            times = sorted(c.at for c in (self.confirmations.all() if self.confirmations is not None else []))
+            S.analysed_at = times[-1] if times else ANALYSIS_EPOCH
         ex = getattr(self.proposer, "extractor", None)
         S.extractor_version = f"rules:{RULE_EXTRACTOR_VERSION}" + (f"+{ex.id}@{ex.version}" if ex is not None else "")
         if self.confirmations is not None:
@@ -463,6 +504,18 @@ class _Builder:
     def inst_ref(self, q: str) -> str:
         r, d = self.qual[q]
         return X.instrument_ref(r.registration_id, d.path, d.sha256)
+
+    def sentence(self, span: Span) -> Span:
+        """The whole sentence ``span`` lies in (a lifecycle step's controlling text is a whole sentence, which the
+        runtime-contracts lifecycle templates read in full)."""
+        text = self.docs[span.path].text
+        start = max(text.rfind(". ", 0, span.start) + 2 if text.rfind(". ", 0, span.start) >= 0 else 0,
+                    text.rfind("\n", 0, span.start) + 1)
+        stop = [i for i in (text.find(".", span.end), text.find("\n", span.end)) if i >= 0]
+        end = min(stop) + 1 if stop and text[min(stop)] == "." else (min(stop) if stop else len(text))
+        while start < span.start and text[start].isspace():
+            start += 1
+        return Span(span.path, span.sha256, start, end, text[start:end])
 
     def item(self, ref: str, span: Span, kind: str, *, value: Optional[TypedValue] = None, verified: bool = True,
              extractor: Extractor = RULE_EXTRACTOR, confirmation: Optional[HumanConfirmation] = None, note: str = "",
@@ -519,7 +572,8 @@ class _Builder:
                 until = [e for e in L.facts[q].effects if e.applies_to < 0 and e.kind == "until" and e.value is not None
                          and e.value.date == timing[q].expires]
                 if until:
-                    S.expiry[q] = (self.item(f"{self.inst_ref(q)}#until", until[0].span, "change"), timing[q].expires)
+                    S.expiry[q] = (self.item(f"{self.inst_ref(q)}#until", self.sentence(until[0].span), "change"),
+                                   timing[q].expires)
         established = {q for q, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")}
         verified_changes = {(c.path, c.index): c for c in changes if c.state == VERIFIED_RULE and c.path in established}
         refuted_changes = [c for c in changes if c.state != VERIFIED_RULE]
@@ -555,6 +609,8 @@ class _Builder:
                     if m.evidence == "dated" and f.instrument.title_span is not None and span.start == f.instrument.title_span.start:
                         kind = "heading"
                     F.membership[q] = self.item(f"{self.inst_ref(q)}#instrument_of", span, kind)
+                if f.instrument.title_span is not None and f.instrument.title_span.path == q:
+                    F.titles[q] = self.item(f"{self.inst_ref(q)}#title", f.instrument.title_span, "heading")
             for pl in L.precedences:
                 if pl.path not in members:
                     continue
@@ -584,12 +640,13 @@ class _Builder:
             inst = L.facts[q].instrument
             base = q == a.family and inst.kind == "base"
             kind = "definition" if asr.via == "term" else ("clause" if base else "restatement")
-            ref = self.item(f"{prov}#a{k}", asr.span, kind, value=asr.value)
+            value = periodic_amount(asr.label if asr.via == "term" else (sd.term or sd.label or sd.key), asr.value)
+            ref = self.item(f"{prov}#a{k}", asr.span, kind, value=value)
             t = timing[q]
             if asr.via == "term":
                 sd.term = asr.label
             sd.label = asr.label if sd.label == sd.key else sd.label
-            sd.events.append(Event(ref, "state" if base else "set", q, kind, asr.value, t.effective, t.earliest, t.expires,
+            sd.events.append(Event(ref, "state" if base else "set", q, kind, value, t.effective, t.earliest, t.expires,
                                    inst.executed or "", len(sd.events), condition=t.condition, satisfactions=self.sat_refs(t)))
             self.index(asr.span, sid, ref)
         # changes
@@ -619,7 +676,10 @@ class _Builder:
             fam = v.family
             t = _change_timing(L, q, idx, timing[q])
             inst = L.facts[q].instrument
-            ref = self.item(change_ref(q, idx), c.span, "change", value=c.value)
+            key = v.target_key if v.target_kind == "slot" else (slot_of_change(q, idx) if v.target_kind != "instrument" else None)
+            sd0 = S.slots.get((fam, key or "")) if key else None
+            cvalue = periodic_amount(sd0.term or sd0.label or sd0.key, c.value) if sd0 is not None else c.value
+            ref = self.item(change_ref(q, idx), c.span, "change", value=cvalue)
             if v.target_kind == "instrument":
                 if c.op == "revoke":
                     revokes.append((fam, q, idx, v.target_path, ref, t))
@@ -633,7 +693,7 @@ class _Builder:
                 continue
             target = change_ref(v.target_path, v.target_index) if v.target_kind == "change" else ""
             op = "patch" if v.target_kind == "change" else c.op
-            sd.events.append(Event(ref, op, q, "change", c.value, t.effective, t.earliest, t.expires, inst.executed or "", idx,
+            sd.events.append(Event(ref, op, q, "change", cvalue, t.effective, t.earliest, t.expires, inst.executed or "", idx,
                                    target=target, ref_slot=v.ref_key, condition=t.condition, satisfactions=self.sat_refs(t)))
             self.index(c.span, (fam, sd.key), ref)
         if self.p5 is not None:
@@ -857,7 +917,9 @@ class _Builder:
                                     extractor=o.proposal.proposer)
             applied, decision = accepted(self.confirmations, shown)
             S.confirmable.append((shown, decision != ""))
-        if applied is not None and admits_event(o.proposal.proposer.kind, verified=True, confirmed=True):
+        # confirmed only by an acceptance that applies under the current binding: signed and verified by the approvals layer
+        confirmed = applied is not None and self.confirmations is not None and self.confirmations.applies(applied)
+        if confirmed and admits_event(o.proposal.proposer.kind, verified=True, confirmed=confirmed):
             record = applied.record()
             ref = self.item(base_ref + "h", span, "change", value=ch.change.value, verified=True, extractor=o.proposal.proposer,
                             confirmation=record, confirmed_effective=when or "")
@@ -983,7 +1045,7 @@ class _Builder:
 def link_scope(reader_scope: X.ReaderScope, registrations: Iterable[RegistrationFacts], *,
                policy: Optional[LinkPolicy] = None, proposer: Optional[RelationProposer] = None,
                outcome_cache: Optional[OutcomeCache] = None,
-               confirmations: Optional[ConfirmationStore] = None) -> ScopeSnapshot:
+               confirmations: Optional[ConfirmationStore] = None, clock=None) -> ScopeSnapshot:
     """Link one reader's registrations and index every slot. Every registration must be a scope of ``reader_scope``; a scope
     of the reader scope with no registration given is reported unavailable (its facts are unknown, so every fact is
     incomplete)."""
@@ -999,7 +1061,7 @@ def link_scope(reader_scope: X.ReaderScope, registrations: Iterable[Registration
     for s in reader_scope.scopes:
         if s.key() not in keys:
             regs.append(RegistrationFacts.unavailable(s, content_hash({"unindexed": s.canonical_form()}), "not indexed"))
-    return _Builder(reader_scope, regs, policy, proposer, outcome_cache, confirmations).run()
+    return _Builder(reader_scope, regs, policy, proposer, outcome_cache, confirmations, clock).run()
 
 
 def registration_of(graph: ContractGraph, scope: ScopeRef, snapshot_id: str) -> RegistrationFacts:

@@ -80,7 +80,9 @@ A model proposal never sets a figure in force by itself. `confirm.pending(snapsh
 `confirm.Shown` record of exactly what the person is shown: the sentence span and its text, the document's content hash, the
 slot, the operation and value, the model id, revision, artifact and prompt version, the verifier version, and the content hash
 of every document of the family. `confirm.decide(store, shown, person, "accept" | "reject")` records the named person's
-decision with the time (append-only, `JsonlConfirmationStore`). Two things can be confirmed: a `verified_model` set or delete
+decision with the time (append-only, `JsonlConfirmationStore`, written under the platform's cross-process lock). A decision
+takes effect only when it is signed by the approvals layer and the store's `verify_record` callback verifies it
+(`ConfirmationStore.applies`): a store without the callback applies nothing, and an `unsigned:` record is never applied. Two things can be confirmed: a `verified_model` set or delete
 (its slot named by the sentence's own words), and a model's "no change" reading of a sentence (which then stops withholding
 the slots it could change).
 
@@ -90,6 +92,12 @@ the slot is withheld again with its candidate. An accepted change is an event of
 the `model` extractor, is `verified_human`, and carries the runtime-contracts `HumanConfirmation` record; effective dates,
 conditions, conflicts, precedence and the reader scope apply to it unchanged. A rejection keeps the slot withheld and says so.
 `ReaderScopeResolver` relinks when the store records a decision.
+
+A registration's graph writes the confirming person's edge only for an acceptance that applies now: the reading's latest decision
+is that acceptance, it was given under the current verifier, and every family document its binding names is the current
+version. A rejection of the same reading, a changed document or a new verifier leaves the edge inactive; the graph decides
+this again on every build, so after every decision and every document change. A DuckDB store refuses to write an active model
+edge, and refuses to activate one on review.
 
 Activation is decided in one place, `context_runtime.activation`: graph writing, traversal (the DuckDB provider), dependency
 closure, effective-state resolution and rendering all call it, and `tests/test_activation_guard.py` fails if a graph module
@@ -103,8 +111,11 @@ or wait for a person. The context carries the same per document for the families
 count or work bound, or value sentences never offered to the model), `timeout`, `not_processed` (an unavailable registration),
 `unread_candidates`, `model_negative` (only the model's "none" says a sentence leaves the slot alone), `unconfirmed` (a model
 proposal or "none" waiting for a person, counted once it could apply), `model_unavailable` and `model_not_used`. A value is
-shown only on a complete analysis, or one partial for `model_unavailable` / `model_not_used` with the disclosed limit in its
-gaps; the runtime-contracts constructor enforces it.
+shown only on a complete analysis (every reason withholds); the runtime-contracts constructor enforces it.
+
+The analysis instant (`analysed_at`) is never read from the wall clock: it is the clock passed to `link_scope(..., clock=...)`,
+else the latest decision recorded in the confirmation store, else a fixed epoch. Resolution depends only on `as_of`, the
+snapshot and the recorded decisions.
 
 ## Coverage
 
@@ -121,6 +132,33 @@ such value sentence counts (a table row or an unnumbered sentence restating a fi
 sentence can carry its own date. A registration of the reader scope whose facts are not available (not indexed yet, emptied by
 a failed re-index, a restart) makes every slot of the reader scope `incomplete`. Neither is ever read as "no amendments".
 
+## Lifecycle: revocation, expiry, withdrawal
+
+A revocation, an expiry or a void patch is applied only when its controlling sentence matches one of the runtime-contracts
+`LIFECYCLE_TEMPLATES` in full ("Amendment No. 1 dated 2023-01-01 is revoked.", "This Amendment ceases to apply on 2024-02-01.",
+"Paragraph 1 of Amendment No. 1 is withdrawn and of no effect."). An expiry's evidence is its whole sentence. The fact also
+carries the heading of every instrument a revocation or withdrawal names, which is what the contract resolves the title against.
+Any other lifecycle wording about a family instrument leaves the slot unresolved.
+
+## The source verifier
+
+`resolution_response` checks every answer against the stored documents before it is returned
+(`source_verify.verify_response_against_sources`), and a consumer or a conformance runner can run it again:
+
+* each evidence item's document, hash, offsets and value are read from the source;
+* each presenting fact is resolved again from the stored documents by the deterministic rules (extractor, linker, resolver;
+  no model, no confirmation). A different status or figure drops the fact. This covers a swapped value, a moved effective date,
+  a relabelled controlling change and a revocation target;
+* the fact's own decision must depend on every document of its family, as re-derived from the source;
+* each lifecycle step is read again with the same templates, and its title is resolved against the stored documents' own
+  headings;
+* when the documents cannot be re-derived (or the fact relies on a person's confirmation), a stored document the fact's
+  decision leaves out withholds the fact if one of its acting lifecycle sentences targets an instrument the fact relies on, or if
+  it names the base agreement and the slot's term;
+* precedence wording that is negated, excepted, scoped, time-limited or names more than one order is ambiguous: the extractor
+  does not read it, and the verifier refuses a clause with such words. A heading that states two signing dates gives no
+  signing date and marks its document partial.
+
 ## The resolved context
 
 Each `ResolvedFact` carries the slot, `as_of`, the status, the value (only `in_force` and `deleted`), every statement and
@@ -136,7 +174,10 @@ states it carries the slot's status for it, wherever it is written. Line annotat
 
 ## Snapshot binding
 
-A scope snapshot's id names the reader scope, the snapshot id of every member registration and the resolver version.
+A scope snapshot's id names the reader scope, the snapshot id of every member registration and the resolver version. Every
+decision's inputs name the linker and resolver versions (`LINKER_VERSION+RESOLVER_VERSION`): `RESOLVER_VERSION` is pinned to a
+hash of the resolver's own modules and the runtime-contracts rules it builds facts with
+(`tests/test_contracts_versions.py`), so a resolution made under other rules never matches.
 `ReaderScopeResolver.context` resolves on the current snapshot and checks the members did not move; if one did, it resolves
 once more on the new snapshot, and a second move raises `SnapshotChanged`. An answer never mixes snapshots.
 

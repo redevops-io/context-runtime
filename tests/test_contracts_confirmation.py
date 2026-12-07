@@ -14,8 +14,30 @@ from contracts_p5_util import MSA, Scripted, am, facts, fee_for, proposer_of, st
 from runtime_contracts.graph import ExtractorKind, ItemStatus, ScopeKind, ScopeRef  # noqa: E402
 
 from context_runtime.contracts import Document, build  # noqa: E402
-from context_runtime.contracts.confirm import (ConfirmationStore, JsonlConfirmationStore, binding_of, decide,  # noqa: E402
-                                               pending)
+from context_runtime.contracts import confirm as _confirm  # noqa: E402
+from context_runtime.contracts.confirm import binding_of, pending  # noqa: E402
+
+#: The approvals layer of these tests: it signs every decision it records and verifies exactly its own signatures (N6).
+TEST_SIGNATURE = "approvals:test-signature"
+
+
+def TEST_VERIFY(c):
+    return c.signature_ref == TEST_SIGNATURE
+
+
+class ConfirmationStore(_confirm.ConfirmationStore):
+    def __init__(self, verify_record=TEST_VERIFY):
+        super().__init__(verify_record)
+
+
+class JsonlConfirmationStore(_confirm.JsonlConfirmationStore):
+    def __init__(self, path, verify_record=TEST_VERIFY):
+        super().__init__(path, verify_record)
+
+
+def decide(*args, **kw):
+    kw.setdefault("signature_ref", TEST_SIGNATURE)
+    return _confirm.decide(*args, **kw)
 from context_runtime.contracts.context import DIAGNOSTICS  # noqa: E402
 
 LABELLED = "The Monthly Fees are USD 15,000."          # names its slot: verified_model
@@ -240,7 +262,11 @@ def _service(docs_ref, store, authorise=lambda person, shown, ref: person != "Ma
         return [registration("reg-1", docs_ref[0])]
     rs = ReaderScopeResolver(reader, regs, lambda: {r.scope.key(): r.snapshot_id for r in regs()}, proposer=p,
                              confirmations=store)
-    return ConfirmationService(rs, store, authorise), rs
+    class SignedService(ConfirmationService):
+        def submit(self, *a, **kw):
+            kw.setdefault("signature_ref", TEST_SIGNATURE)
+            return super().submit(*a, **kw)
+    return SignedService(rs, store, authorise), rs
 
 
 def test_service_refuses_unauthorised_and_stale_submissions():

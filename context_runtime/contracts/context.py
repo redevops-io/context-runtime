@@ -81,6 +81,11 @@ from runtime_contracts.graph.validate_resolved import response
 
 from ..activation import verification_state
 from .link import LINKER_VERSION
+
+#: The resolver's logic version (resolve, scope, context, confirm, relations, the source verifier, the wire forms, the graph
+#: writer and the pinned runtime-contracts rules): carried in every decision's inputs with the linker's version, so a
+#: resolution, a confirmation or a cache made under other resolver rules never matches (N4). Digit-free, pinned to a source hash.
+RESOLVER_VERSION = "resolver-qa"
 from .verify import VERIFIER_VERSION
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope, wire_slot
 from .wire import safe_text, wire_extractor, wire_locator, wire_value
@@ -181,7 +186,7 @@ def decisions_of(snapshot: ScopeSnapshot, ctx: ResolvedContext) -> List[FactDeci
         fam_docs = {sha for _r, _p, sha in snapshot.families[sid[0]].documents} if sid else set()
         docs = fam_docs | {e.source_version for e in f.evidence} | \
             ({x.source_version for x in f.analysis.documents} if f.analysis is not None else set())
-        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(snapshot.extractor_version), _wire_version(LINKER_VERSION),
+        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(snapshot.extractor_version), _wire_version(f"{LINKER_VERSION}+{RESOLVER_VERSION}"),
                                   VERIFIER_VERSION,
                                   tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
         d = decide(f, inputs)
@@ -205,7 +210,7 @@ def _decisions_from_context(ctx: ResolvedContext) -> List[FactDecision]:
         if f.analysis is not None:
             docs |= {x.source_version for x in f.analysis.documents}
         docs |= {d for e in f.evidence if e.confirmation is not None for d in e.confirmation.documents}
-        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(f"rules:{RULE_EXTRACTOR_VERSION}"), _wire_version(LINKER_VERSION),
+        inputs = ResolutionInputs(tuple(sorted(docs)), _wire_version(f"rules:{RULE_EXTRACTOR_VERSION}"), _wire_version(f"{LINKER_VERSION}+{RESOLVER_VERSION}"),
                                   VERIFIER_VERSION,
                                   tuple(sorted({e.confirmation.binding for e in f.evidence if e.confirmation is not None})))
         d = decide(f, inputs)
@@ -418,6 +423,10 @@ class _SlotResolver:
             return e.target
         return ""
 
+    def _inst_ref_of(self, instrument: str) -> str:
+        reg, path = self.S.instruments[instrument]
+        return X.instrument_ref(reg, path, self.S.documents[(reg, path)][0])
+
     def _scope_of(self, instrument: str) -> ScopeRef:
         return self.S.scopes[self.S.instruments[instrument][0]]
 
@@ -558,6 +567,18 @@ class _SlotResolver:
                 mref = F.membership.get(q)
                 if mref is not None:
                     add(self._ev(mref, EvidenceRole.MEMBERSHIP, FactStatus.NOT_STATED))
+            for s in out.chain:
+                # a revocation or a withdrawal names what it acts on by that instrument's title: the instrument's own heading is
+                # evidence (runtime-contracts lifecycle templates)
+                q = None
+                if s.op == "revoke":
+                    q = s.event.target
+                elif s.op == "patch" and s.event.value is None:
+                    inst = self._target(s).split("#", 1)[0]
+                    q = next((x for x in S.instruments if self._inst_ref_of(x) == inst), None)
+                tref = F.titles.get(q) if q is not None else None
+                if tref is not None and tref != F.membership.get(q):
+                    add(self._ev(tref, EvidenceRole.MEMBERSHIP, FactStatus.NOT_STATED))
             if out.reference is not None:
                 key, sub = out.reference
                 rc = sub.controlling[0]

@@ -421,9 +421,14 @@ class LocalModelProposer:
     max_tokens: int = 2048
     expected_root: str = ""
     calls: List[CallRecord] = field(default_factory=list)
+    test_transport: bool = False          # a scripted transport, for tests only (never with document data)
 
     def __post_init__(self) -> None:
         self.unavailable_reason = ""
+        approved = isinstance(self.transport, HttpTransport) and getattr(self.transport, "endpoint", None) is not None
+        if not (approved or self.transport is offline_transport or self.test_transport):
+            # only the approved local endpoint, or the replay of recorded answers; any other callable is refused
+            self.unavailable_reason = "the transport is neither an approved endpoint nor the recorded-answer replay"
         live = callable(getattr(self.transport, "models", None))
         ep = getattr(self.transport, "endpoint", None)
         if ep is not None:                                    # the approved endpoint names the model, its root and artifact

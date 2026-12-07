@@ -13,6 +13,8 @@ edges to every candidate, which a closure never follows. Coverage is recorded pe
 """
 from __future__ import annotations
 
+import unicodedata
+
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -87,13 +89,12 @@ class ContractGraph:
                           lambda q: content_hash({"text": self.documents[q].text}))
         if shown is None:
             return None
-        return next((c for c in self.confirmations.all() if c.decision == "accept" and same_reading(c.shown, shown)), None)
+        from .verify import VERIFIER_VERSION
+        return accepted_reading(self.confirmations, shown, {p: d.sha256 for p, d in self.documents.items()}, VERIFIER_VERSION)
 
     def confirmed(self, o: ProposalOutcome) -> bool:
-        """A person accepted this model proposal under its current binding (D-A7)."""
-        shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256),
-                          lambda q: content_hash({"text": self.documents[q].text}))
-        return shown is not None and accepted_reading(self.confirmations, shown)
+        """A person accepted this model proposal under its current binding (D-A7), as :meth:`confirmation_of` decides."""
+        return self.confirmation_of(o) is not None
 
     # -- views ----------------------------------------------------------------------------------------------------
     def verified_assertions(self) -> List[VerifiedAssertion]:
@@ -184,6 +185,9 @@ class _Builder:
     def node(self, ref: str, node_type: str, label: str, value: Optional[TypedValue] = None,
              status: ItemStatus = ACTIVE_RULE) -> str:
         if ref not in self.nodes:
+            # a node's label is display text: a document's tabs and newlines become single spaces (never a refusal)
+            label = " ".join("".join(" " if (ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")) else ch
+                                     for ch in label).split())
             n = Node(ref, node_type, self.scope, self.at, label[:500], status, value)
             X.check_node(n)
             self.nodes[ref] = n

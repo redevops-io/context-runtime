@@ -139,6 +139,8 @@ The rules leave these unread; model-assisted reading (below) reads them when it 
 
 ## Model-assisted reading (P5)
 
+The proposer calls only the approved local endpoint (an `HttpTransport` over an `ApprovedEndpoint`) or replays recorded answers (`offline_transport`); any other transport makes it unavailable. Tests pass `test_transport=True` for scripted transports.
+
 `relations.LocalModelProposer` reads, at index time, the value sentences no rule read: a sentence of an established member
 other than the base that states a typed value without change wording, or whose subject cannot be told. Each document's
 sentences go to the model in one request together with the family's slots (an opaque id, the label, and the sentence that

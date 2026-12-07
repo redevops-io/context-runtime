@@ -27,11 +27,11 @@ from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from runtime_contracts.canonical import content_hash
 from runtime_contracts.graph import x_contracts as X
-from runtime_contracts.graph.resolved import SIGN_WORDS, EvidenceItem, sign_word
+from runtime_contracts.graph.resolved import SIGN_SUFFIXES, SIGN_WORDS, EvidenceItem, sign_word
 from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
-from .extract import _PREC_ORDER, _PREC_RANKED, extract_document, typed
+from .extract import _PREC_ORDER, _PREC_RANKED, extract_document, precedence_ambiguous, typed
 from .model import Document
 
 __all__ = ["verify_response_against_sources", "fact_problems", "source_verifier"]
@@ -68,7 +68,9 @@ def value_problem(value: TypedValue, text: str) -> str:
     raw = _plain(value.raw)
     w = sign_word(raw)
     body, negative = raw, False
-    if w:
+    if w in SIGN_SUFFIXES:                                         # "50% adjustment (decreased)"
+        body, negative = raw[:-(len(w) + 1)], SIGN_SUFFIXES[w] < 0
+    elif w:
         body, negative = raw[len(w) + 1:], SIGN_WORDS[w] < 0
     if kind == "date":
         for _s, _e, iso in T.dates_in(text):
@@ -127,6 +129,8 @@ def _precedence_problem(fact: Dict[str, Any], items: Dict[str, EvidenceItem], do
         if clause is None or clause.text is None:
             return "the precedence clause is not among the evidence"
         words = clause.text.text
+        if precedence_ambiguous(words):
+            return "the precedence clause's words are qualified or name more than one order"
         order, ranked = _PREC_ORDER.search(words), _PREC_RANKED.search(words)
         if order is None and ranked is None:
             return "the precedence clause's words decide no order"
@@ -158,6 +162,8 @@ def _precedence_problem(fact: Dict[str, Any], items: Dict[str, EvidenceItem], do
 def _prevails_problem(e: EvidenceItem, doc: str, documents: Mapping[str, str]) -> str:
     """The clause's bound ``prevails`` is what its words say (a1), read again by the rule extractor."""
     words = e.text.text if e.text is not None else ""
+    if precedence_ambiguous(words):
+        return "the clause's words are qualified or name more than one order"
     order, ranked = _PREC_ORDER.search(words), _PREC_RANKED.search(words)
     if order is not None:
         want = "later_signed" if (order.group("w1") or order.group("w2") or "").lower() == "later" else "earlier_signed"
@@ -197,7 +203,10 @@ def fact_problems(fact: Dict[str, Any], documents: Mapping[str, str]) -> List[st
             if why:
                 out.append(f"{e.ref}: {why}")
         if e.kind.value in ("change", "clause", "restatement", "definition"):
-            executed = _instrument(e, doc).executed or ""
+            inst = _instrument(e, doc)
+            if inst.signing_ambiguous and e.signed:
+                out.append(f"{e.ref}: its document states two signing dates")
+            executed = inst.executed or ""
             if executed and e.signed != executed:
                 # the bound signing date decides which change prevails (owner decision S1): it is the document's own
                 out.append(f"{e.ref}: its signing date is not the one its document states")
@@ -229,7 +238,12 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     for f in facts:
         if isinstance(f, dict):
             listed |= {a.get("source_version") for a in (f.get("analysis") or {}).get("documents", []) if isinstance(a, dict)}
-    unaccounted = sorted(set(documents) - listed)
+    inputs: Dict[str, set] = {}
+    for d in response["decisions"]:
+        if isinstance(d, dict) and isinstance(d.get("inputs"), dict):
+            inputs.setdefault(d.get("fact_ref"), set()).update(x for x in d["inputs"].get("documents", []) if isinstance(x, str))
+    again = rederive(response, documents) if any(isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
+                                                 for f in facts) else {}
     keep, dropped = [], set()
     for f in facts:
         try:
@@ -237,7 +251,28 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
         except Exception:                                           # noqa: BLE001
             ref = None
         presents = isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
-        if ref is None or fact_problems(f, documents) or (unaccounted and presents):
+        if presents and ref is not None:
+            person = any(isinstance(w, dict) and w.get("verification") == "verified_human" for w in f.get("evidence", []))
+            if not person and ref in again and rederived_problem(f, again[ref]):
+                dropped.add(ref)            # the documents' own rules give another figure (or none)
+                continue
+            cited = {w.get("source_version") for w in f.get("evidence", []) if isinstance(w, dict)}
+            analysed = {a.get("source_version") for a in (f.get("analysis") or {}).get("documents", []) if isinstance(a, dict)}
+            if not cited <= analysed:
+                dropped.add(ref)            # a document the fact cites is not in the fact's own analysis
+                continue
+            if ref in again and not again[ref][2] <= (inputs.get(ref, set()) | cited):
+                dropped.add(ref)            # the fact's own decision does not depend on every document of its family (per fact)
+                continue
+            if (person or ref not in again) and _family_gap(f, inputs.get(ref, set()), documents):
+                # (a fact the documents' rules re-derive already depends on every stored document)
+                dropped.add(ref)            # a stored instrument of the agreement the fact's own analysis leaves out
+                continue
+            if lifecycle_problem(f, documents):
+                dropped.add(ref)
+                continue
+        if ref is None or fact_problems(f, documents):
+            # (family completeness is decided per fact above: re-derived from every stored document, or the source gap check)
             # a stored document of the answer the analysis does not account for (a revocation left out, say): no figure
             if ref is not None:
                 dropped.add(ref)
@@ -255,3 +290,259 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
 def source_verifier(documents: Mapping[str, str]):
     """``verify(response) -> response | None`` over fixed stored ``documents``."""
     return lambda response: verify_response_against_sources(response, documents)
+
+
+# ---------------------------------------------------------------------------------------------- re-derivation from the source
+#: The rederivations of recent document sets (an index of the stored documents is pure in its inputs).
+_REDERIVE_CACHE: "Dict[Any, Any]" = {}
+
+
+def _sources_of(response: Dict[str, Any], documents: Mapping[str, str]) -> Optional[Tuple[Any, Dict[str, Dict[str, str]]]]:
+    """Where each stored document sits (registration, path), from the answer's own refs and analysis; a stored document the
+    answer never names sits in the base's registration under a path of its own. None when the reader scope cannot be read."""
+    ctx = response["context"]
+    try:
+        reader = X.ReaderScope.from_dict(ctx["reader_scope"])
+    except Exception:                                               # noqa: BLE001
+        return None
+    where: Dict[str, Tuple[str, str]] = {}
+    for f in ctx.get("facts", []):
+        for w in f.get("evidence", []) if isinstance(f, dict) else []:
+            try:
+                reg, path, sha = X.parse_instrument_ref(str(w.get("ref", "")).split("#", 1)[0])
+            except Exception:                                       # noqa: BLE001
+                continue
+            where.setdefault(sha, (reg, path))
+        for a in (f.get("analysis") or {}).get("documents", []) if isinstance(f, dict) else []:
+            if isinstance(a, dict) and a.get("source_id"):
+                where.setdefault(a.get("source_version"), (a.get("source_id"), ""))
+    for a in ctx.get("analysis") or []:
+        if isinstance(a, dict) and a.get("source_id"):
+            where.setdefault(a.get("source_version"), (a.get("source_id"), ""))   # analysis paths are display text, not paths
+    regs = sorted({r for r, _p in where.values()})
+    if not regs:
+        return None
+    home = regs[0]
+    out: Dict[str, Dict[str, str]] = {}
+    for sha, text in documents.items():
+        reg, path = where.get(sha, (home, ""))
+        out.setdefault(reg, {})[path or f"unlisted-{sha[:16]}.txt"] = text
+    return reader, out
+
+
+def rederive(response: Dict[str, Any], documents: Mapping[str, str]) -> Dict[str, Any]:
+    """Each presenting fact of ``response`` resolved again from the stored ``documents`` by the deterministic rules (rule
+    extractor, linker, resolver and the runtime-contracts constructors; no model, no confirmation, and analysis completeness
+    not consulted: what the documents' rules say the figure is). ``{slot_ref: (status, wire value | None)}``; a slot the
+    documents do not yield is absent (the piecewise checks and family completeness then decide)."""
+    from runtime_contracts.graph import ScopeRef, compute_snapshot_id
+    from .context import _SlotResolver
+    from .graph import build
+    from .resolve import INCOMPLETE, resolve_events
+    from .scope import RegistrationFacts, link_scope
+    got = _sources_of(response, documents)
+    if got is None:
+        return {}
+    reader, regs = got
+    ctx = response["context"]
+    as_of = ctx.get("as_of", "")
+    key = (reader.digest, tuple(sorted((r, tuple(sorted((p, hashlib.sha256(t.encode("utf-8")).hexdigest()) for p, t in d.items())))
+                                       for r, d in regs.items())))
+    snap = _REDERIVE_CACHE.get(key)
+    if snap is None:
+        facts = []
+        for reg, docs in sorted(regs.items()):
+            scope = next((s for s in reader.scopes if s.subject == reg), None)
+            if scope is None:
+                return {}
+            g = build(reg, [Document(p, t) for p, t in sorted(docs.items())])
+            nodes, edges, cov = g.items(scope, recorded_at="1970-01-01T00:00:00Z")
+            facts.append(RegistrationFacts.from_graph(g, scope, compute_snapshot_id(scope, edges, cov, nodes)))
+        try:
+            snap = link_scope(reader, facts)
+        except Exception:                                           # noqa: BLE001 - the documents cannot be linked: no rederivation
+            return {}
+        if len(_REDERIVE_CACHE) > 32:
+            _REDERIVE_CACHE.clear()
+        _REDERIVE_CACHE[key] = snap
+
+    class _Rules(_SlotResolver):
+        """The resolver over the rules alone, with analysis completeness not consulted."""
+
+        def outcome(self, sid, depth=0):
+            if sid in self.outcomes:
+                return self.outcomes[sid]
+            S = self.S
+            sd, F = S.slots[sid], S.families[sid[0]]
+            if S.unavailable_registrations or S.unavailable:
+                out = resolve_events([], [], self.as_of)
+                out.status = INCOMPLETE
+            else:
+                def ref(k, d):
+                    return self.outcome((sid[0], k), d) if (sid[0], k) in S.slots else resolve_events([], [], self.as_of)
+                out = resolve_events(sd.events, F.rules, self.as_of, doubts=sd.doubts, resolve_ref=ref, depth=depth)
+            self.outcomes[sid] = out
+            return out
+    out: Dict[str, Any] = {}
+    R = _Rules(snap, reader, as_of)
+    for f in ctx.get("facts", []):
+        if not isinstance(f, dict) or f.get("status") not in ("in_force", "deleted"):
+            continue
+        try:
+            ref = X.slot_ref(f["slot"]["family"], f["slot"]["key"])
+        except Exception:                                           # noqa: BLE001
+            continue
+        sid = snap.slot_by_ref(ref)
+        if sid is None:
+            continue
+        family = frozenset(sha for _r, _p, sha in snap.families[sid[0]].documents)
+        try:
+            o = R.outcome(sid)
+        except Exception:                                           # noqa: BLE001
+            out[ref] = ("refused", None, family)
+            continue
+        out[ref] = (o.status, o.value, family)
+    return out
+
+
+def rederived_problem(fact: Dict[str, Any], again: Any) -> str:
+    """Why a presenting fact is not what the documents' rules give (``again``: :func:`rederive`'s entry), "" when it is."""
+    from .resolve import DELETED, IN_FORCE
+    status, value = again[0], again[1]
+    want = {"in_force": IN_FORCE, "deleted": DELETED}.get(fact.get("status"))
+    if status != want:
+        return f"the stored documents' rules give {status!r}, not {fact.get('status')!r}"
+    if want == IN_FORCE:
+        try:
+            v = TypedValue.from_dict(fact.get("value"))
+        except Exception:                                           # noqa: BLE001
+            return "its value cannot be read"
+        if value is None or v.value_key() != value.value_key():
+            return "the stored documents' rules give another value"
+    return ""
+
+
+def _base_titles(fact: Dict[str, Any], documents: Mapping[str, str]) -> set:
+    """The titles of the agreement a fact belongs to: every evidence document's own title and the titles it names as its base."""
+    out = set()
+    for w in fact.get("evidence", []):
+        doc = documents.get(w.get("source_version", "")) if isinstance(w, dict) else None
+        if doc is None:
+            continue
+        inst = extract_document(Document("evidence.txt", doc)).instrument
+        if not inst.base_refs and inst.title:
+            out.add(T.norm_title(inst.title))
+        out |= {T.norm_title(b.title) for b in inst.base_refs if b.title}
+    return out - {""}
+
+
+def _source_lifecycle(documents: Mapping[str, str]) -> List[Tuple[str, str]]:
+    """Every lifecycle sentence the stored documents state, read with the runtime-contracts templates and resolved against the
+    stored documents' own headings: ``(revoking document sha, target document sha)`` for each one that acts (a revocation
+    revoked by another that acts does not). A voiding cycle makes every one act (the gap check then fails closed)."""
+    import re as _re
+    from runtime_contracts.graph.resolved import match_lifecycle, resolve_title
+    heads = _source_heads(documents)
+    found: List[Tuple[str, str]] = []
+    for sha, doc in documents.items():
+        for sent in _re.split(r"(?<=\.)\s+|\n+", doc):
+            got = match_lifecycle(sent.strip())
+            if got is None:
+                continue
+            name, g = got
+            target = sha if name == "expiry" else resolve_title(g["t"], g.get("d", ""), heads)
+            if target is not None:
+                found.append((sha, target))
+    kills = {i: [k for k, (src, _t) in enumerate(found) if k != i and found[k][1] == found[i][0] and src != found[i][0]]
+             for i in range(len(found))}
+    memo: Dict[int, Optional[bool]] = {}
+
+    def acting(i: int, depth: int = 0) -> bool:
+        if depth > len(found):
+            return True                                             # a cycle: fail closed
+        if i not in memo:
+            memo[i] = not any(acting(k, depth + 1) for k in kills[i])
+        return bool(memo[i])
+    return [found[i] for i in range(len(found)) if acting(i)]
+
+
+def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str]) -> bool:
+    """Family membership derived from the SOURCE (Task 2), for a fact the documents' rules cannot re-derive: a stored document the
+    fact's own decision does not depend on withholds the fact when it could change the slot: a lifecycle sentence of it that acts
+    (a revocation, an expiry or a withdrawal, read with the lifecycle templates) targets an instrument the fact relies on, or it
+    identifies itself as an instrument of the fact's agreement (its heading or recital names the base) and names the slot's term."""
+    cited = {w.get("source_version") for w in fact.get("evidence", []) if isinstance(w, dict)}
+    named = inputs | cited
+    rest = [sha for sha in documents if sha not in named]
+    if not rest:
+        return False
+    for src, target in _source_lifecycle(documents):
+        if src in rest and target in cited:
+            return True
+    bases = _base_titles(fact, documents)
+    slot = fact.get("slot") or {}
+    words = {_plain(str(slot.get(k, ""))).lower() for k in ("key", "label", "term") if slot.get(k)}
+    for sha in rest:
+        doc = documents[sha]
+        inst = extract_document(Document("stored.txt", doc)).instrument
+        if not bases & ({T.norm_title(b.title) for b in inst.base_refs if b.title}):
+            continue
+        low = _plain(doc).lower()
+        if any(w and w in low for w in words):
+            return True
+    return False
+
+
+def _source_heads(documents: Mapping[str, str]) -> Dict[str, Tuple[str, str]]:
+    """Every stored document's own title and signing date, read from its text: what a lifecycle sentence may name."""
+    from runtime_contracts.graph.resolved import instrument_title
+    out = {}
+    for sha, doc in documents.items():
+        inst = extract_document(Document("stored.txt", doc)).instrument
+        if inst.title_source == "heading" and inst.title:
+            out[sha] = (instrument_title(inst.title), inst.executed or "")
+    return out
+
+
+def lifecycle_problem(fact: Dict[str, Any], documents: Mapping[str, str]) -> str:
+    """Every revocation, expiry and void step of a presenting fact re-read from the source with the runtime-contracts lifecycle
+    templates: the sentence (already the stored text at its offsets) matches a template in full, the instrument it names is
+    resolved against the stored documents' own headings (not the answer's), and it is the step's target, on the step's date."""
+    from runtime_contracts.graph.resolved import match_lifecycle, resolve_title
+    items = {w.get("ref"): w for w in fact.get("evidence", []) if isinstance(w, dict)}
+    heads = None
+    for st in fact.get("chain", []):
+        if not isinstance(st, dict):
+            continue
+        it = items.get(st.get("change"))
+        void = st.get("op") == "patch" and it is not None and it.get("value") is None
+        if st.get("op") != "revoke" and not void:
+            continue
+        got = match_lifecycle(((it or {}).get("text") or {}).get("text", ""))
+        if got is None:
+            return "a lifecycle step's sentence matches no template"
+        name, g = got
+        if g.get("e") and g["e"] != st.get("effective_from", ""):
+            return "a lifecycle step's date is not the one its sentence states"
+        if heads is None:
+            heads = _source_heads(documents)
+        target = st.get("target", "")
+        own = str(st.get("change", "")).split("#", 1)[0]
+        if name == "expiry":
+            if target != own:
+                return "an expiry ends its own instrument"
+            continue
+        named = resolve_title(g["t"], g.get("d", ""), heads)
+        if named is None:
+            return "the instrument a lifecycle sentence names is not exactly one stored document"
+        if name == "revocation" and not target.endswith("@" + named):
+            return "the revocation's target is not the instrument its sentence names"
+        if name == "void":
+            parts = target.split("#")
+            if len(parts) < 3 or not parts[0].endswith("@" + named) or parts[1] != g["n"]:
+                return "the void patch's target is not the paragraph its sentence names"
+        if name == "void_revocation" and not any(
+                isinstance(o, dict) and o.get("change") == target and o.get("op") == "revoke" and
+                str(o.get("target", "")).endswith("@" + named) for o in fact.get("chain", [])):
+            return "the withdrawn revocation is not the one its sentence names"
+    return ""
