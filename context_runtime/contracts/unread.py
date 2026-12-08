@@ -155,6 +155,42 @@ def never_executed(inst) -> bool:
     return not inst.is_executed and inst.title_source == "heading" and bool(_NOT_EXECUTED_HEADING.search(inst.title or ""))
 
 
+def names_base(doc_text: str, base_title: str, base_date: str, own_heading: Optional[Tuple[int, int]] = None) -> bool:
+    """The document names the base: its title, its initials or its signing date (the document's own heading left out when
+    ``own_heading`` is given: another agreement of the same kind is not this one)."""
+    if own_heading is not None:
+        doc_text = doc_text[:own_heading[0]] + " " + doc_text[own_heading[1]:]
+    w, dates, _refs = _doc_profile(doc_text)
+    bt = T.norm_title(base_title)
+    ini = initials(base_title)
+    return bool(bt and f" {bt} " in w) or bool(ini and len(ini) >= 2 and f" {ini} " in w) or bool(base_date and base_date in dates)
+
+
+def foreign_by_folder(doc_folder: str, base_folder: str, doc_text: str, inst, base_inst) -> bool:
+    """Decision S2's intent, kept with parties and the reader scope (I7/I11 need no folder restriction on links): a document in
+    another folder than the base's is another contract's, and never casts doubt on this family, only when it is about another
+    contract in substance:
+
+    * it does not name the base (title, initials, signing date; an executed agreement's own heading is not a reference to it),
+    * every party it states and every party of the base is a clean name (:func:`.link.clean_parties`: list numbers, roles, list
+      joiners, the agreement a recital is about and dotted company forms set aside; anything else unparsed fails the test), and
+    * each side has a party the other does not (a document between the same parties, a subset or a superset of them can be
+      this contract's: a party left out of a parse, a party joining by novation).
+
+    Anything else is read by :func:`could_belong` exactly as in the base's own folder (fail closed). Shared by the scope
+    builder and the source verifier."""
+    from .link import clean_parties
+    if doc_folder == base_folder:
+        return False
+    own = inst.title_span if is_other_base(inst, base_inst) else None
+    if names_base(doc_text, base_inst.title, base_inst.executed or "", (own.start, own.end) if own is not None else None):
+        return False
+    a, b = clean_parties(inst.parties), clean_parties(base_inst.parties)
+    if a is None or b is None:
+        return False
+    return bool(set(a) - set(b)) and bool(set(b) - set(a))
+
+
 def is_other_base(inst, base_inst) -> bool:
     """The document is itself the base of another contract (decision 2 of 2026-12-08): an executed agreement with its own heading
     naming a different agreement title, its own signing date and its own parties block, and no reference to any agreement it

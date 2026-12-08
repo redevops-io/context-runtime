@@ -296,10 +296,10 @@ class _Builder:
             self.edge(X.ASSERTS, ref, slot, asr.span, ex, st, conf)
             self.edge(X.MADE_BY, ref, prov, asr.span, ex, st, conf)
         # a derived figure depends on the slots its statement names (closure follows core.derived_from, forward)
-        for fam, key, inp, asr in derived_inputs(self.g.linked):
+        for fam, key, inp, span in derived_inputs(self.g.linked):
             info = self.g.linked.slots.get(fam, {})
             if key in info and inp in info:
-                self.edge("core.derived_from", self.slot(fam, key, key), self.slot(fam, inp, inp), asr.span)
+                self.edge("core.derived_from", self.slot(fam, key, key), self.slot(fam, inp, inp), span)
 
     def _changes(self) -> None:
         L = self.g.linked

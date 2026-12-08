@@ -219,6 +219,6 @@ def test_LOW1_a_fact_the_documents_cannot_re_derive_is_withheld(monkeypatch):
     full = {sha: t for (_r, _p), (sha, t) in snap.documents.items()}
     honest = verify_response_against_sources(copy.deepcopy(wire), full)
     assert honest is not None and [f["status"] for f in honest["context"]["facts"]] == ["in_force"]
-    monkeypatch.setattr(source_verify, "rederive", lambda response, documents: {})
+    monkeypatch.setattr(source_verify, "rederive", lambda response, documents, locations=None: {})
     out = verify_response_against_sources(copy.deepcopy(wire), full)
     assert out is None or all(f["status"] not in ("in_force", "deleted") for f in out["context"]["facts"])

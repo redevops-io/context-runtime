@@ -1,20 +1,36 @@
 """Fail unless the graph test run EXECUTED: no skips, no failures, at least ``floor`` tests.
 
-Usage: python scripts/assert_graph_tests_ran.py JUNIT_XML FLOOR
-Prints the real counts so the CI log carries them.
+Usage: python scripts/assert_graph_tests_ran.py JUNIT_XML FLOOR [TEST_FILE ...]
+
+With test files given, only the test cases of those files count (the report of a whole-suite run is read, so the graph tests
+need not run a second time); without, every test case of the report counts. Prints the real counts so the CI log carries them.
 """
 from __future__ import annotations
 
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import PurePosixPath
 
 
-def main(path: str, floor: int) -> int:
+def _module(path: str) -> str:
+    """``tests/test_x.py`` -> ``tests.test_x`` (the JUnit ``classname`` prefix pytest writes for that file)."""
+    p = PurePosixPath(path.replace("\\", "/"))
+    return ".".join(p.with_suffix("").parts)
+
+
+def main(path: str, floor: int, files: list[str]) -> int:
     root = ET.parse(path).getroot()
-    suites = [root] if root.tag == "testsuite" else list(root.iter("testsuite"))
-    tests = sum(int(s.get("tests", 0)) for s in suites)
-    skipped = sum(int(s.get("skipped", 0)) for s in suites)
-    failed = sum(int(s.get("failures", 0)) + int(s.get("errors", 0)) for s in suites)
+    modules = {_module(f) for f in files}
+    tests = skipped = failed = 0
+    for case in root.iter("testcase"):
+        cls = case.get("classname", "")
+        if modules and not any(cls == m or cls.startswith(m + ".") for m in modules):
+            continue
+        tests += 1
+        if case.find("skipped") is not None:
+            skipped += 1
+        elif case.find("failure") is not None or case.find("error") is not None:
+            failed += 1
     passed = tests - skipped - failed
     print(f"graph tests: {tests} collected, {passed} passed, {skipped} skipped, {failed} failed (floor {floor})")
     if skipped or failed or passed < floor:
@@ -24,4 +40,4 @@ def main(path: str, floor: int) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1], int(sys.argv[2])))
+    sys.exit(main(sys.argv[1], int(sys.argv[2]), sys.argv[3:]))
