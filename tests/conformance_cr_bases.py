@@ -91,7 +91,7 @@ def bases(seeds: Iterable[int] = SEEDS) -> Dict[str, Any]:
             raise AssertionError(f"scenario {name}: Context Runtime refuses its own answer")
         out[f"cr.{name}"] = b
     try:
-        head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True,
+        head = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", check=True,
                               cwd=pathlib.Path(__file__).parent).stdout.strip()
     except Exception:  # noqa: BLE001 - provenance only
         head = ""
