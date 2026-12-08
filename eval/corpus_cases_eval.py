@@ -75,7 +75,7 @@ def main(argv=None) -> int:
                               "gaps": list(f.gaps)[:6]})
             rows.append({"id": case["id"], "family": fam_dir.name, "as_of": case["as_of"], "facts": facts})
     a.out.write_text(json.dumps({"p5": a.p5, "cases": rows, "members": members,
-                                 "seconds": round(time.perf_counter() - t0, 2)}, indent=1, default=str))
+                                 "seconds": round(time.perf_counter() - t0, 2)}, indent=1, default=str), encoding="utf-8")
     print(json.dumps({"cases": len(rows), "with_in_force": sum(any(f["status"] in ("in_force", "deleted") for f in r["facts"])
                                                                for r in rows)}))
     return 0

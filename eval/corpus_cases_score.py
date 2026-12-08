@@ -42,9 +42,9 @@ def main(root, run):
     root = pathlib.Path(root)
     gold = {}
     for c in root.glob("families/*/cases/legal/*.json"):
-        d = json.loads(c.read_text())
+        d = json.loads(c.read_text(encoding="utf-8"))
         gold[d["id"]] = d["gold"]
-    data = json.loads(pathlib.Path(run).read_text())
+    data = json.loads(pathlib.Path(run).read_text(encoding="utf-8"))
     cnt, why, wrong_ids = collections.Counter(), collections.Counter(), []
     for row in data["cases"]:
         g = gold[row["id"]]
