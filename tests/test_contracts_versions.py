@@ -31,7 +31,7 @@ PINNED = {
     "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36",
                "linker-qc": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
     "resolver": {"resolver-qa": "23478a161230d83c88d507995c5faab7971774ffef9fddf7c75d415a89f6ee14",
-                 "resolver-qb": "51f55afc494dc35614629c7179b8fedc848e00fb225c18a68d3d0c841d01504c"},
+                 "resolver-qb": "1967769f3ecf650e821823b865d4d2f1c2fd361b77c5a0e4310080595e2085d5"},
 }
 
 

@@ -222,6 +222,39 @@ def party_key(name: str) -> str:
     return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in ws)
 
 
+#: How a party is written inside a parties block or a recital, around the name itself: a list number ("(1)", "2."), a role in
+#: brackets or quotes ("(the \"Supplier\")"), the list's own joiner ("; and", ", and"), the agreement the recital is about ("… to
+#: the Master Services Agreement dated …"), and a company form written with full stops ("L.L.C.", "N.V."). Each is a general
+#: drafting form; none is part of the name.
+_PARTY_ROLE = re.compile(r"\([^()]*\)|\"[^\"]*\"|\u201c[^\u201d]*\u201d")
+_PARTY_NUMBER = re.compile(r"^\s*(?:[0-9]{1,2}[.)]|[a-z][.)])\s+", re.I)
+_PARTY_ABOUT = re.compile(r"\s+(?:to|under|of|amending|supplementing|in\s+respect\s+of|relating\s+to)\s+(?:the|that|this|an?)\s+"
+                          r"[^;]*\b(?:agreement|contract|deed|lease|amendment|instrument)\b.*$", re.I | re.S)
+_PARTY_JOINER = re.compile(r"[\s,;.]*(?:\b(?:and|or)\b)?[\s,;]*$", re.I)
+_DOTTED_FORM = re.compile(r"\b(?:[A-Za-z]\.){2,}")
+#: What a cleanly parsed name never holds: a word of an agreement's text or a list's punctuation (the parse ran past the name).
+_NOT_A_NAME = re.compile(r"\b(?:agreement|contract|amendment|dated|between|hereto|hereinafter|hereby)\b|[0-9;:]", re.I)
+
+
+def clean_party_key(name: str) -> Optional[str]:
+    """The party's comparison key (:func:`party_key`) read from the name alone, or None when the written party is not a clean
+    name (the comparison then cannot tell two contracts apart, and nothing is decided on it)."""
+    s = _PARTY_NUMBER.sub("", _PARTY_ROLE.sub(" ", name))
+    s = _PARTY_JOINER.sub("", _PARTY_ABOUT.sub("", s))
+    s = _DOTTED_FORM.sub(lambda m: m.group(0).replace(".", ""), s).strip()
+    if not s or not s[0].isupper() or _NOT_A_NAME.search(s):
+        return None
+    return party_key(s) or None
+
+
+def clean_parties(names: Sequence[str]) -> Optional[Tuple[str, ...]]:
+    """Every party's clean key (:func:`clean_party_key`), or None when one is not clean or none is stated."""
+    keys = [clean_party_key(n) for n in names if T.norm(n)]
+    if not keys or any(k is None for k in keys):
+        return None
+    return tuple(sorted(set(keys)))  # type: ignore[arg-type]
+
+
 def _parties(names: Sequence[str]) -> Tuple[str, ...]:
     return tuple(sorted({party_key(n) for n in names if party_key(n)}))
 
@@ -769,28 +802,87 @@ def offer_view(L: Linked) -> Linked:
     return dataclasses.replace(L, memberships=ms)
 
 
-def derived_inputs(L: Linked) -> List[Tuple[str, str, str, "Assertion"]]:
-    """``(family, derived slot, input slot, statement)``: a statement of a slot in the base or a restatement whose sentence
-    also names another slot of the family by its term ("Monthly Fee USD 20,000, being 8 times the Day Rate"; "the Interest Rate
-    is the Reference Rate plus the Margin"). The figure may be computed from that slot, so a change to the input reaches the
-    derived figure through closure (``core.derived_from``). Only a figure recomputed by a registered transformation (a set by
-    reference, the resolver's setref) follows such a change; any other derived figure is withheld while an input changes."""
-    out = []
+#: Wording that computes one figure from others: "calculated as", "equal to", "8 times", "multiplied by", "plus", "less", "x",
+#: "per cent of" … (a general drafting form of a derived figure, wherever its sentence stands).
+_DERIVES = re.compile(r"\b(?:calculated|computed|determined|derived|equals?\s+to|equals|equivalent\s+to|times|multiplied|"
+                      r"plus|minus|less|x|per\s*cent\s+of|percent\s+of|percentage\s+of|aggregate\s+of|sum\s+of|product\s+of|"
+                      r"proportion\s+of|pro\s+rata)\b|[\u00d7%]", re.I)
+#: A sentence that derives "this amount" / "such fee" / "the foregoing" speaks of the figure its clause has just stated.
+_ANAPHOR = re.compile(r"^\W*(?:this|such|that|the\s+said|the\s+foregoing|the\s+above)\s*(?:amount|sum|fee|figure|rate|price|"
+                      r"charge|payment|value|percentage|number|quantity|period)?\b", re.I)
+
+
+#: A clause's own number and caption before its first sentence ("1.3 CALCULATION: ").
+_CLAUSE_LEAD = re.compile(r"\s*(?:[0-9]+(?:\.[0-9]+)*\.?\s+)?(?:[A-Z][A-Z0-9 &/'\-]*[:.\u2013\u2014-]\s+)?")
+
+
+def _named(w: str, keys: Sequence[str]) -> List[str]:
+    return [k for k in keys if f" {k} " in w]
+
+
+def derived_inputs(L: Linked) -> List[Tuple[str, str, str, Span]]:
+    """``(family, derived slot, input slot, statement span)``: a figure of the family may be computed from another slot, so a
+    change to the input reaches the derived figure through closure (``core.derived_from``). Two general drafting forms, read in
+    every member of the family:
+
+    * a statement of a slot whose own sentence also names another slot ("Monthly Fee USD 20,000, being 8 times the Day Rate";
+      "the Interest Rate is the Reference Rate plus the Margin");
+    * a derivation sentence anywhere in a clause (:data:`_DERIVES`): the slots it names before the derivation wording are
+      derived from the slots it names after it ("1.3 FEE CALCULATION: The Monthly Fee is calculated as 8 times the Day
+      Rate"), and a sentence that opens with "this amount", "such fee", "the foregoing" (:data:`_ANAPHOR`) derives the figures
+      its clause stated before it ("The Monthly Fee is USD 20,000. This amount is calculated as eight times the Day Rate").
+
+    Only a figure recomputed by a registered transformation (a set by reference, the resolver's setref) follows such a change;
+    any other derived figure is withheld while an input changes."""
+    out: List[Tuple[str, str, str, Span]] = []
+
+    def add(fam: str, derived: str, k: str, span: Span) -> None:
+        if k == derived or f" {k} " in f" {derived} ":
+            return            # the slot itself, or a word of its own name ("Fee" in "Monthly Fee")
+        out.append((fam, derived, k, span))
     for fam in sorted({m.family for m in L.memberships.values()}):
         keys = [k for k in L.slots.get(fam, {}) if "§" not in k]
+        if len(keys) < 2:
+            continue
         for q in L.members(fam):
-            if L.facts[q].instrument.kind not in ("base", "restatement"):
-                continue
-            for a in L.facts[q].assertions:
-                w = f" {T.norm(a.span.quote)} "
-                own = f" {a.key} "
-                for k in keys:
-                    if k == a.key or f" {k} " in own:
-                        continue          # the slot itself, or a word of its own name ("Fee" in "Monthly Fee")
-                    if f" {k} " in w and not f" {k} " in f" {T.norm(a.label)} ":
-                        out.append((fam, slot_of_assertion(L, q, a.key, a.clause), k, a))
+            f = L.facts[q]
+            if f.instrument.kind in ("base", "restatement"):
+                for a in f.assertions:
+                    w = f" {T.norm(a.span.quote)} "
+                    for k in _named(w, keys):
+                        if not f" {k} " in f" {T.norm(a.label)} ":
+                            add(fam, slot_of_assertion(L, q, a.key, a.clause), k, a.span)
+            for pr in f.provisions:
+                body = pr.span.quote
+                if not _DERIVES.search(body):
+                    continue
+                for s, e, sent in T.sentences(body, pr.span.start):
+                    m = _DERIVES.search(sent)
+                    if m is None:
+                        continue
+                    span = Span(pr.span.path, pr.span.sha256, s, e, sent)
+                    after = _named(f" {T.norm(sent[m.end():])} ", keys)
+                    if not after:
+                        continue
+                    if _ANAPHOR.match(sent[_CLAUSE_LEAD.match(sent).end():]):
+                        # the figures its clause stated before it; failing those, both the clause's own caption and the
+                        # figures of the nearest clause before it that stated one ("1.3 CALCULATION: Such fee equals …")
+                        derived = [slot_of_assertion(L, q, a.key, a.clause) for a in f.assertions
+                                   if a.clause == pr.clause and a.span.start < s]
+                        if not derived:
+                            cap = T.norm(pr.caption)
+                            before = [a for a in f.assertions if a.span.start < pr.span.start]
+                            last = max((a.span.start for a in before), default=None)
+                            near = next((a.clause for a in before if a.span.start == last), None)
+                            derived = [slot_of_assertion(L, q, a.key, a.clause) for a in before if a.clause == near] + \
+                                ([cap] if cap in keys else [])
+                    else:
+                        derived = _named(f" {T.norm(sent[:m.start()])} ", keys)
+                    for d in derived:
+                        for k in after:
+                            add(fam, d, k, span)
     seen, uniq = set(), []
-    for x in sorted(out, key=lambda x: (x[0], x[1], x[2], x[3].span.path, x[3].span.start)):
+    for x in sorted(out, key=lambda x: (x[0], x[1], x[2], x[3].path, x[3].start)):
         if (x[0], x[1], x[2]) not in seen:
             seen.add((x[0], x[1], x[2]))
             uniq.append(x)

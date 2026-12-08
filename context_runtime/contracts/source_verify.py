@@ -548,7 +548,7 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str],
         if U.never_executed(inst):
             continue
         if locations is not None and sha in locations and base_sha in locations and \
-                U.foreign_by_folder(locations[sha][0], locations[base_sha][0], inst.parties, base.instrument.parties):
+                U.foreign_by_folder(locations[sha][0], locations[base_sha][0], doc, inst, base.instrument):
             continue                                                 # the scope builder's own rule (S2 intent)
         own = inst.title_span
         ok, _keys = U.could_belong(doc, inst.parties, base.instrument.title, base.instrument.parties, base.instrument.executed or "",

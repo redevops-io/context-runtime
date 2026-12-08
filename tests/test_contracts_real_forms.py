@@ -113,16 +113,15 @@ def test_an_amendment_of_a_restatement_by_the_restated_title_counts_only_when_si
     assert member({"ar.txt": ar, "a1.txt": before}, "a1.txt") is None
 
 
-def test_a_dateless_document_of_another_folder_with_other_parties_neither_links_nor_casts_doubt_there():
+def test_a_dateless_document_of_another_folder_with_other_parties_never_links_and_is_read_as_in_the_base_folder():
     # S2 intent preserved by parties + reader scope (folder restriction removed to keep I7/I11): a title-only page in another
-    # folder that states other parties is another contract's: no link, and no doubt on this family's figures
+    # folder that states other parties never links. It names this base's title, so it is not set aside as another contract's:
+    # it is read exactly as in the base's own folder (the slot it names withheld, the others presented)
     other = ("AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 between Birch Data Ltd and Oak Freight Inc.\n\n"
              "1. The Notice Period is amended to 9 days.\n")
-    regs = {"a": {"msa.txt": MSA}, "b": {"x.txt": other}}
-    assert fact(None, "notice period", "2023-06-01", regs=regs) == ("in_force", "60 days")
-    assert fact(None, "day rate", "2023-06-01", regs=regs) == ("in_force", "USD 2,500")
-    # in the base's own folder the same page is still an unknown member, and so is a page with no parties in another folder
-    assert fact({"msa.txt": MSA, "x.txt": other}, "notice period", "2023-06-01")[1] is None
+    for regs in ({"a": {"msa.txt": MSA}, "b": {"x.txt": other}}, {"a": {"msa.txt": MSA, "x.txt": other}}):
+        assert fact(None, "notice period", "2023-06-01", regs=regs)[1] is None
+        assert fact(None, "day rate", "2023-06-01", regs=regs) == ("in_force", "USD 2,500")
     bare = other.replace(" between Birch Data Ltd and Oak Freight Inc.", ".")
     assert fact(None, "notice period", "2023-06-01", regs={"a": {"msa.txt": MSA}, "b": {"x.txt": bare}})[1] is None
 
@@ -300,3 +299,98 @@ def test_producer_and_verifier_decide_family_membership_identically_over_mixed_r
         mine = {f.slot.key for f in ctx.facts if f.status.value in ("in_force", "deleted")}
         kept = {f["slot"]["key"] for f in resolution_response(ctx, snap)["context"]["facts"] if f["status"] in ("in_force", "deleted")}
         assert mine == kept and mine
+
+
+# ------------------------------------------------------------------------------------------------ B2: party spelling across folders
+GENUINE_SPELLINGS = {
+    "numbered parties block": "AMENDMENT No. 1\nTO MASTER SERVICES AGREEMENT\n\nDate: 1 March 2023\n\nBETWEEN:\n(1) Alder Cloud LLC; and\n"
+                              "(2) Pine Logistics Co.\n\n1. The Notice Period is amended to 90 days.\n",
+    "dotted company forms": "AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 between Alder Cloud, L.L.C. and "
+                            "Pine Logistics Company\n\n1. The Notice Period is amended to 90 days.\n",
+    "parties with roles": "AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 between Alder Cloud LLC (the "
+                          "\"Supplier\") and Pine Logistics Co. (the \"Customer\")\n\n1. The Notice Period is amended to 90 days.\n",
+    "dated recital": "FIRST AMENDMENT\n\nThis First Amendment is made on March 1, 2023 between Alder Cloud L.L.C. and Pine Logistics "
+                     "Corporation to the Master Services Agreement dated January 15, 2022.\n\n1. The Notice Period is amended to 90 days.\n",
+}
+
+
+def test_clean_party_names_compare_through_list_numbers_roles_joiners_recitals_and_dotted_forms():
+    from context_runtime.contracts.link import clean_parties, clean_party_key, party_key
+    alder, pine = party_key("Alder Cloud LLC"), party_key("Pine Logistics Co.")
+    for written in ("(1) Alder Cloud LLC; and", "Alder Cloud, L.L.C.", "Alder Cloud LLC (the \"Supplier\")", "1. Alder Cloud LLC,"):
+        assert clean_party_key(written) == alder, written
+    for written in ("(2) Pine Logistics Co.", "Pine Logistics Company", "Pine Logistics Corporation to the Master Services Agreement"):
+        assert clean_party_key(written) == pine, written
+    # a parse that ran past the name is not a clean name: nothing is decided on it
+    for written in ("the Supplier under clause 3", "Pine Logistics Co. dated 1 March 2023", "Alder Cloud LLC and Pine: the parties"):
+        assert clean_party_key(written) is None, written
+    assert clean_parties(["Alder Cloud LLC", "the Supplier under clause 3"]) is None and clean_parties([]) is None
+
+
+def test_a_genuine_amendment_is_read_alike_in_any_folder_whatever_its_party_spelling():
+    # a genuine amendment written with another spelling of the same parties is never set aside as another contract's: in the
+    # base's folder or in another one, the producer and the verifier withhold or apply it alike, and the stale 60 days is never shown
+    for name, a1 in GENUINE_SPELLINGS.items():
+        same = _answered({"a": {"msa.txt": MSA, "a1.txt": a1}})
+        other = _answered({"a": {"msa.txt": MSA}, "b": {"a1.txt": a1}})
+        assert same[0] == other[0] and same[1] == other[1], name
+        for mine, kept, _snap in (same, other):
+            assert kept <= mine and ("notice period", "60 days") not in mine | kept, name
+
+
+def test_an_unrelated_document_in_another_folder_still_never_drops_a_figure_after_the_spelling_fix():
+    nda = ("MUTUAL NON-DISCLOSURE AGREEMENT\n\nThis Agreement is made on May 1, 2021 between Birch Data Ltd and Oak Freight Inc."
+           "\n\n1. TERM: The Term is 3 years.\n")
+    alone = _answered({"a": {"msa.txt": MSA}})
+    for folder in ({"nda.txt": nda}, {"notes.txt": "Meeting notes. Nothing here.\n"}, *OTHER_FOLDERS.values()):
+        mine, kept, _ = _answered({"a": {"msa.txt": MSA}, "b": folder})
+        assert {x for x in mine if x[0] != "term"} == alone[0] and {x for x in kept if x[0] != "term"} == alone[1]
+
+
+# ------------------------------------------------------------------------------------------------ B3: derivations in other sentences
+DAY_UP = ("AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 " + PARTIES + "\n\n"
+          "1. The Day Rate is amended to USD 3,000.\n")
+FEE_BASE = ("MASTER SERVICES AGREEMENT\n\nThis Master Services Agreement is made on January 15, 2022 " + PARTIES + "\n\n"
+            "1.1 DAY RATE: The Day Rate is USD 2,500.\n\n")
+
+
+def test_a_derivation_in_the_next_sentence_or_another_clause_withholds_the_derived_figure():
+    for fee in ("1.2 MONTHLY FEE: The Monthly Fee is USD 20,000. This amount is calculated as eight times the Day Rate.\n",
+                "1.2 MONTHLY FEE: The Monthly Fee is USD 20,000.\n\n1.3 FEE CALCULATION: The Monthly Fee is calculated as 8 "
+                "times the Day Rate.\n",
+                "1.2 MONTHLY FEE: The Monthly Fee is USD 20,000.\n\n1.3 CALCULATION: Such fee equals 8 x the Day Rate.\n"):
+        docs = {"msa.txt": FEE_BASE + fee, "a1.txt": DAY_UP}
+        assert fact(docs, "monthly fee", "2022-06-01") == ("in_force", "USD 20,000"), fee      # before the change
+        assert fact(docs, "day rate", "2023-06-01") == ("in_force", "USD 3,000"), fee
+        assert fact(docs, "monthly fee", "2023-06-01")[1] is None, fee                     # never the stale USD 20,000
+        mine, kept, _ = _answered({"a": docs})
+        assert not any(k == "monthly fee" for k, _v in mine | kept), fee
+
+
+def test_an_unrelated_sentence_with_derivation_wording_makes_no_dependency():
+    from context_runtime.contracts.link import derived_inputs
+    base = FEE_BASE + ("1.2 MONTHLY FEE: The Monthly Fee is USD 20,000.\n\n1.3 INVOICES: Invoices are calculated monthly in "
+                       "arrears.\n")
+    g = build("r", [Document("msa.txt", base)])
+    assert [(k, i) for _f, k, i, _s in derived_inputs(g.linked)] == []
+    docs = {"msa.txt": base, "a1.txt": DAY_UP}
+    assert fact(docs, "monthly fee", "2023-06-01") == ("in_force", "USD 20,000")
+
+
+def test_derivations_and_the_folder_rule_stay_fast_over_large_scopes():
+    import time
+    from context_runtime.contracts.link import derived_inputs
+    clauses = "".join(f"2.{n} ITEM {n} FEE: The Item {n} Fee is USD {1000 + n}. This amount is calculated as {n} times the "
+                      f"Day Rate plus the Item {n + 1} Fee.\n\n" for n in range(1, 301))
+    big = FEE_BASE + clauses
+    t0 = time.perf_counter()
+    g = build("r", [Document("msa.txt", big)])
+    pairs = derived_inputs(g.linked)
+    assert len(pairs) >= 300 and time.perf_counter() - t0 < 60
+    regs = {"a": {"msa.txt": MSA, "a1.txt": A1_DAY}}
+    for n in range(40):
+        regs[f"f{n:02d}"] = {f"nda{n}.txt": f"MUTUAL NON-DISCLOSURE AGREEMENT\n\nThis Agreement is made on May 1, 2021 between "
+                                            f"Birch Data {n} Ltd and Oak Freight Inc.\n\n1. TERM: The Term is {n + 1} years.\n"}
+    t0 = time.perf_counter()
+    mine, kept, _ = _answered(regs)
+    assert ("day rate", "USD 2,600") in kept and time.perf_counter() - t0 < 60

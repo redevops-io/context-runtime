@@ -1104,9 +1104,9 @@ class _Builder:
                 inst_q = L.facts[q].instrument
                 if U.never_executed(inst_q):
                     continue          # a draft or a form by its own heading: never an instrument of any contract
-                if U.foreign_by_folder(self.qual[q][0].registration_id, self.qual[F.base][0].registration_id, inst_q.parties,
-                                       base_inst.parties):
-                    continue          # another folder, other parties: another contract's (S2 intent)
+                if U.foreign_by_folder(self.qual[q][0].registration_id, self.qual[F.base][0].registration_id, self.docs[q].text,
+                                       inst_q, base_inst):
+                    continue          # another folder, about another contract in substance (S2 intent)
                 own = inst_q.title_span
                 ok, keys = U.could_belong(self.docs[q].text, inst_q.parties, base_inst.title, base_inst.parties,
                                           base_inst.executed or "", clauses, terms,
