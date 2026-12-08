@@ -12634,7 +12634,7 @@
        "key": "day rate",
        "label": "DAY RATE"
       },
-      "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
+      "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
       "status": "in_force",
       "uncertainty": [],
       "value": {
@@ -12649,71 +12649,14 @@
       "alternatives": [],
       "analysis": {
        "analysed_at": "2000-01-01T00:00:00Z",
-       "complete": false,
-       "documents": [],
-       "reasons": [],
-       "verifier_version": "verifier-qc"
-      },
-      "as_of": "2024-06-01",
-      "basis": [
-       {
-        "kind": "no_statement"
-       }
-      ],
-      "chain": [],
-      "completeness": {
-       "complete": true,
-       "coverage": [
-        {
-         "relation_type": "x-contracts.changes",
-         "source_id": "reg-1",
-         "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305",
-         "status": "complete"
-        },
-        {
-         "relation_type": "x-contracts.changes",
-         "source_id": "reg-1",
-         "source_version": "720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa",
-         "status": "complete"
-        }
-       ],
-       "exhaustive": true,
-       "unresolved_seeds": []
-      },
-      "evidence": [],
-      "gaps": [],
-      "reader_scope": {
-       "digest": "rcv1:3d2419b5c8d9bf4f3b729ca47784f2b258503c885884b74165eb0e4261743247",
-       "scopes": [
-        {
-         "kind": "session_document",
-         "subject": "reg-1",
-         "tenant": "t1"
-        }
-       ]
-      },
-      "schema": "aos.resolved-fact/v2",
-      "slot": {
-       "family": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b",
-       "key": "fee calculation",
-       "label": "fee calculation"
-      },
-      "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
-      "status": "not_stated",
-      "uncertainty": []
-     },
-     {
-      "alternatives": [],
-      "analysis": {
-       "analysed_at": "2000-01-01T00:00:00Z",
        "complete": true,
        "documents": [
         {
          "complete": true,
-         "path": "msa.txt",
+         "path": "...",
          "reasons": [],
          "source_id": "reg-1",
-         "source_version": "720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa"
+         "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305"
         }
        ],
        "reasons": [],
@@ -12722,7 +12665,7 @@
       "as_of": "2024-06-01",
       "basis": [
        {
-        "kind": "sole_statement"
+        "kind": "ambiguous_target"
        }
       ],
       "chain": [],
@@ -12747,8 +12690,158 @@
       },
       "evidence": [
        {
+        "content_hash": "rcv1:5eefab4c2e3e5325c671e2fccd306f44ea647598dc69e675148704c81e0b3b55",
+        "extractor": {
+         "id": "context_runtime.contracts.rules",
+         "kind": "rule",
+         "version": "extractor-qd"
+        },
+        "kind": "change",
+        "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+        "role": "candidate",
+        "scope": {
+         "kind": "session_document",
+         "subject": "reg-1",
+         "tenant": "t1"
+        },
+        "signed": "2023-03-01",
+        "source_id": "reg-1",
+        "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305",
+        "span": {
+         "locator": "span-dleglbfhmbfnlbod",
+         "quote_hash": "rcv1:8171993c2632e690676b9ccbf962041cb633fdf6d0bdb89fd0a77f45585e39a3"
+        },
+        "status": "unresolved",
+        "text": {
+         "end": 156,
+         "start": 119,
+         "text": "The Day Rate is amended to USD 3,000."
+        },
+        "value": {
+         "amount_minor": 300000,
+         "currency": "USD",
+         "kind": "money",
+         "minor_exponent": 2,
+         "raw": "USD 3,000"
+        },
+        "verification": "verified_rule"
+       }
+      ],
+      "gaps": [
+       "a change in ... may apply to this; it changes a figure this ... is derived from, and this figure is not recomputed"
+      ],
+      "reader_scope": {
+       "digest": "rcv1:3d2419b5c8d9bf4f3b729ca47784f2b258503c885884b74165eb0e4261743247",
+       "scopes": [
+        {
+         "kind": "session_document",
+         "subject": "reg-1",
+         "tenant": "t1"
+        }
+       ]
+      },
+      "schema": "aos.resolved-fact/v2",
+      "slot": {
+       "family": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b",
+       "key": "fee calculation",
+       "label": "fee calculation"
+      },
+      "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
+      "status": "unresolved",
+      "uncertainty": [
+       "ambiguous_target"
+      ]
+     },
+     {
+      "alternatives": [],
+      "analysis": {
+       "analysed_at": "2000-01-01T00:00:00Z",
+       "complete": true,
+       "documents": [
+        {
+         "complete": true,
+         "path": "...",
+         "reasons": [],
+         "source_id": "reg-1",
+         "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305"
+        },
+        {
+         "complete": true,
+         "path": "msa.txt",
+         "reasons": [],
+         "source_id": "reg-1",
+         "source_version": "720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa"
+        }
+       ],
+       "reasons": [],
+       "verifier_version": "verifier-qc"
+      },
+      "as_of": "2024-06-01",
+      "basis": [
+       {
+        "kind": "ambiguous_target"
+       }
+      ],
+      "chain": [],
+      "completeness": {
+       "complete": true,
+       "coverage": [
+        {
+         "relation_type": "x-contracts.changes",
+         "source_id": "reg-1",
+         "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305",
+         "status": "complete"
+        },
+        {
+         "relation_type": "x-contracts.changes",
+         "source_id": "reg-1",
+         "source_version": "720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa",
+         "status": "complete"
+        }
+       ],
+       "exhaustive": true,
+       "unresolved_seeds": []
+      },
+      "evidence": [
+       {
+        "content_hash": "rcv1:5eefab4c2e3e5325c671e2fccd306f44ea647598dc69e675148704c81e0b3b55",
+        "extractor": {
+         "id": "context_runtime.contracts.rules",
+         "kind": "rule",
+         "version": "extractor-qd"
+        },
+        "kind": "change",
+        "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+        "role": "candidate",
+        "scope": {
+         "kind": "session_document",
+         "subject": "reg-1",
+         "tenant": "t1"
+        },
+        "signed": "2023-03-01",
+        "source_id": "reg-1",
+        "source_version": "476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305",
+        "span": {
+         "locator": "span-dleglbfhmbfnlbod",
+         "quote_hash": "rcv1:8171993c2632e690676b9ccbf962041cb633fdf6d0bdb89fd0a77f45585e39a3"
+        },
+        "status": "unresolved",
+        "text": {
+         "end": 156,
+         "start": 119,
+         "text": "The Day Rate is amended to USD 3,000."
+        },
+        "value": {
+         "amount_minor": 300000,
+         "currency": "USD",
+         "kind": "money",
+         "minor_exponent": 2,
+         "raw": "USD 3,000"
+        },
+        "verification": "verified_rule"
+       },
+       {
         "content_hash": "rcv1:c9479c2d928ccd14f8ad53589d7ccfb473ead35de08996d7f8514411aab5b0ca",
-        "effective_from": "2022-01-15",
         "extractor": {
          "id": "context_runtime.contracts.rules",
          "kind": "rule",
@@ -12756,7 +12849,7 @@
         },
         "kind": "clause",
         "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.2#a1",
-        "role": "controlling",
+        "role": "context",
         "scope": {
          "kind": "session_document",
          "subject": "reg-1",
@@ -12769,7 +12862,7 @@
          "locator": "span-naoojdgpkijolfem",
          "quote_hash": "rcv1:3d4402aaefa024ee1febaaa58bce51bb7b76672c2c86d867eb0671f48a56fa36"
         },
-        "status": "in_force",
+        "status": "unresolved",
         "text": {
          "end": 223,
          "start": 176,
@@ -12783,38 +12876,11 @@
          "raw": "USD 20,000"
         },
         "verification": "verified_rule"
-       },
-       {
-        "content_hash": "rcv1:c9479c2d928ccd14f8ad53589d7ccfb473ead35de08996d7f8514411aab5b0ca",
-        "extractor": {
-         "id": "context_runtime.contracts.rules",
-         "kind": "rule",
-         "version": "extractor-qd"
-        },
-        "kind": "heading",
-        "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#instrument_of",
-        "role": "membership",
-        "scope": {
-         "kind": "session_document",
-         "subject": "reg-1",
-         "tenant": "t1"
-        },
-        "source_id": "reg-1",
-        "source_version": "720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa",
-        "span": {
-         "locator": "span-fapnlnloajfidahl",
-         "quote_hash": "rcv1:c3c7120a5dae30e7d2a0ab15a127c17524bf870315a44d8766e217334b17a00a"
-        },
-        "status": "not_stated",
-        "text": {
-         "end": 25,
-         "start": 0,
-         "text": "MASTER SERVICES AGREEMENT"
-        },
-        "verification": "verified_rule"
        }
       ],
-      "gaps": [],
+      "gaps": [
+       "a change in ... may apply to this; it changes a figure this ... is derived from, and this figure is not recomputed"
+      ],
       "reader_scope": {
        "digest": "rcv1:3d2419b5c8d9bf4f3b729ca47784f2b258503c885884b74165eb0e4261743247",
        "scopes": [
@@ -12831,16 +12897,11 @@
        "key": "monthly fee",
        "label": "MONTHLY FEE"
       },
-      "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
-      "status": "in_force",
-      "uncertainty": [],
-      "value": {
-       "amount_minor": 2000000,
-       "currency": "USD",
-       "kind": "money",
-       "minor_exponent": 2,
-       "raw": "USD 20,000"
-      }
+      "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
+      "status": "unresolved",
+      "uncertainty": [
+       "ambiguous_target"
+      ]
      },
      {
       "alternatives": [],
@@ -12970,7 +13031,7 @@
        "key": "notice period",
        "label": "NOTICE PERIOD"
       },
-      "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
+      "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
       "status": "in_force",
       "uncertainty": [],
       "value": {
@@ -12995,7 +13056,7 @@
      ]
     },
     "schema": "aos.resolved-context/v2",
-    "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633"
+    "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0"
    },
    "contract_version": "aos.resolution-contract/1",
    "decisions": [
@@ -13009,21 +13070,21 @@
        "kind": "citation",
        "label": "in_force",
        "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
-       "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee"
+       "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c"
       },
       {
        "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:day rate",
        "kind": "citation",
        "label": "not_stated",
        "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#instrument_of",
-       "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee"
+       "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c"
       },
       {
        "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:day rate",
        "kind": "citation",
        "label": "superseded",
        "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.1#a1",
-       "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee"
+       "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c"
       }
      ],
      "confirmations": [],
@@ -13035,7 +13096,7 @@
        "kind": "history",
        "label": "not_currently_applicable",
        "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.1#a1",
-       "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee",
+       "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c",
        "value": {
         "amount_minor": 250000,
         "currency": "USD",
@@ -13057,9 +13118,9 @@
      },
      "presentable_current": true,
      "reasons": [],
-     "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee",
+     "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c",
      "schema": "aos.fact-decision/v1",
-     "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
+     "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
      "status": "in_force",
      "value": {
       "amount_minor": 300000,
@@ -13070,10 +13131,33 @@
      }
     },
     {
-     "analysis_complete": false,
+     "analysis_complete": true,
      "as_of": "2024-06-01",
-     "candidates": [],
-     "citations": [],
+     "candidates": [
+      {
+       "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:fee calculation",
+       "kind": "candidate",
+       "label": "candidate",
+       "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+       "resolution_version": "6cdaecd9717b77c4fd96dd86c1c0dd02c6efe400aa9ec302179337252240a369",
+       "value": {
+        "amount_minor": 300000,
+        "currency": "USD",
+        "kind": "money",
+        "minor_exponent": 2,
+        "raw": "USD 3,000"
+       }
+      }
+     ],
+     "citations": [
+      {
+       "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:fee calculation",
+       "kind": "citation",
+       "label": "unresolved",
+       "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+       "resolution_version": "6cdaecd9717b77c4fd96dd86c1c0dd02c6efe400aa9ec302179337252240a369"
+      }
+     ],
      "confirmations": [],
      "contract_version": "aos.resolution-contract/1",
      "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:fee calculation",
@@ -13089,30 +13173,47 @@
       "verifier_version": "verifier-qc"
      },
      "presentable_current": false,
-     "reasons": [],
-     "resolution_version": "ac42e88c51393725966fdd23a70a76f6d94b90a6863f2c1568a133cbec27c059",
+     "reasons": [
+      "ambiguous_target"
+     ],
+     "resolution_version": "6cdaecd9717b77c4fd96dd86c1c0dd02c6efe400aa9ec302179337252240a369",
      "schema": "aos.fact-decision/v1",
-     "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
-     "status": "not_stated"
+     "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
+     "status": "unresolved"
     },
     {
      "analysis_complete": true,
      "as_of": "2024-06-01",
-     "candidates": [],
+     "candidates": [
+      {
+       "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:monthly fee",
+       "kind": "candidate",
+       "label": "candidate",
+       "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+       "resolution_version": "7e4bfa0e75d6bf3068b705f74c8fb08b14292822228b195ed9cdc6eab214679b",
+       "value": {
+        "amount_minor": 300000,
+        "currency": "USD",
+        "kind": "money",
+        "minor_exponent": 2,
+        "raw": "USD 3,000"
+       }
+      }
+     ],
      "citations": [
       {
        "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:monthly fee",
        "kind": "citation",
-       "label": "in_force",
-       "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.2#a1",
-       "resolution_version": "f87293e2fd3d87497c1dfc75d5d1666f3b62e8dc86c2b8036bfc0df61cd0d7f9"
+       "label": "unresolved",
+       "ref": "reg:reg-1/a1.txt@476cf5f1897647dd3ee443e387ce19a1fcd916493c4520b745881c6167c52305#1#c0",
+       "resolution_version": "7e4bfa0e75d6bf3068b705f74c8fb08b14292822228b195ed9cdc6eab214679b"
       },
       {
        "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:monthly fee",
        "kind": "citation",
-       "label": "not_stated",
-       "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#instrument_of",
-       "resolution_version": "f87293e2fd3d87497c1dfc75d5d1666f3b62e8dc86c2b8036bfc0df61cd0d7f9"
+       "label": "unresolved",
+       "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.2#a1",
+       "resolution_version": "7e4bfa0e75d6bf3068b705f74c8fb08b14292822228b195ed9cdc6eab214679b"
       }
      ],
      "confirmations": [],
@@ -13129,19 +13230,14 @@
       "linker_version": "linker-qc+resolver-qb",
       "verifier_version": "verifier-qc"
      },
-     "presentable_current": true,
-     "reasons": [],
-     "resolution_version": "f87293e2fd3d87497c1dfc75d5d1666f3b62e8dc86c2b8036bfc0df61cd0d7f9",
+     "presentable_current": false,
+     "reasons": [
+      "ambiguous_target"
+     ],
+     "resolution_version": "7e4bfa0e75d6bf3068b705f74c8fb08b14292822228b195ed9cdc6eab214679b",
      "schema": "aos.fact-decision/v1",
-     "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
-     "status": "in_force",
-     "value": {
-      "amount_minor": 2000000,
-      "currency": "USD",
-      "kind": "money",
-      "minor_exponent": 2,
-      "raw": "USD 20,000"
-     }
+     "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
+     "status": "unresolved"
     },
     {
      "analysis_complete": true,
@@ -13153,14 +13249,14 @@
        "kind": "citation",
        "label": "in_force",
        "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#1.4#a1",
-       "resolution_version": "31c356aa358c7e85857c80f76c910d50563c585f4c1d068c9efaa881eac8a090"
+       "resolution_version": "fe9ad4d359ce52c42f85d9d0c04b3af4a8ea541a7a01c936d8174b4931d26cee"
       },
       {
        "fact_ref": "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:notice period",
        "kind": "citation",
        "label": "not_stated",
        "ref": "reg:reg-1/msa.txt@720e21364844c0415ef066216dc82eba18aa168ded4318e2cb1a842ad5947dfa#instrument_of",
-       "resolution_version": "31c356aa358c7e85857c80f76c910d50563c585f4c1d068c9efaa881eac8a090"
+       "resolution_version": "fe9ad4d359ce52c42f85d9d0c04b3af4a8ea541a7a01c936d8174b4931d26cee"
       }
      ],
      "confirmations": [],
@@ -13179,9 +13275,9 @@
      },
      "presentable_current": true,
      "reasons": [],
-     "resolution_version": "31c356aa358c7e85857c80f76c910d50563c585f4c1d068c9efaa881eac8a090",
+     "resolution_version": "fe9ad4d359ce52c42f85d9d0c04b3af4a8ea541a7a01c936d8174b4931d26cee",
      "schema": "aos.fact-decision/v1",
-     "snapshot_id": "rcv1:a7caabda05d33248c3487e9f58a60acb905a16532b54740513af0d7244daa633",
+     "snapshot_id": "rcv1:eed684dc3f442bfcee54a891ff844b9616043dfa0f454df632dc05cc2f4f18e0",
      "status": "in_force",
      "value": {
       "amount": "60",
@@ -13202,6 +13298,13 @@
       "reasons": [],
       "source_id": "reg-1",
       "source_version": "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa"
+     },
+     {
+      "complete": true,
+      "path": "...",
+      "reasons": [],
+      "source_id": "reg-2",
+      "source_version": "e8e96a0a22e8fbbb9be634c97a84f88748b359036ffd95448bc69e842f9b57d7"
      }
     ],
     "as_of": "2024-06-01",
@@ -13210,7 +13313,7 @@
       "alternatives": [],
       "analysis": {
        "analysed_at": "2000-01-01T00:00:00Z",
-       "complete": true,
+       "complete": false,
        "documents": [
         {
          "complete": true,
@@ -13218,6 +13321,17 @@
          "reasons": [],
          "source_id": "reg-1",
          "source_version": "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa"
+        },
+        {
+         "complete": false,
+         "path": "...",
+         "reasons": [
+          "not_processed",
+          "unread_candidates"
+         ],
+         "source_id": "reg-2",
+         "source_version": "e8e96a0a22e8fbbb9be634c97a84f88748b359036ffd95448bc69e842f9b57d7",
+         "unresolved_candidates": 1
         }
        ],
        "reasons": [],
@@ -13226,7 +13340,7 @@
       "as_of": "2024-06-01",
       "basis": [
        {
-        "kind": "sole_statement"
+        "kind": "partial_coverage"
        }
       ],
       "chain": [],
@@ -13246,7 +13360,6 @@
       "evidence": [
        {
         "content_hash": "rcv1:52a7dd9b2a9aa044ab32e962496f6bdfb7ed00e4a954d6844a31da8b095acacb",
-        "effective_from": "2022-01-15",
         "extractor": {
          "id": "context_runtime.contracts.rules",
          "kind": "rule",
@@ -13254,7 +13367,7 @@
         },
         "kind": "clause",
         "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#1.1#a1",
-        "role": "controlling",
+        "role": "context",
         "scope": {
          "kind": "session_document",
          "subject": "reg-1",
@@ -13267,7 +13380,7 @@
          "locator": "span-kkhlipiajlpamihp",
          "quote_hash": "rcv1:481f0d05349174fb85753e93031592afe0b38208f3ac2c470398429eb265a2ab"
         },
-        "status": "in_force",
+        "status": "incomplete",
         "text": {
          "end": 174,
          "start": 134,
@@ -13281,38 +13394,11 @@
          "raw": "USD 2,500"
         },
         "verification": "verified_rule"
-       },
-       {
-        "content_hash": "rcv1:52a7dd9b2a9aa044ab32e962496f6bdfb7ed00e4a954d6844a31da8b095acacb",
-        "extractor": {
-         "id": "context_runtime.contracts.rules",
-         "kind": "rule",
-         "version": "extractor-qd"
-        },
-        "kind": "heading",
-        "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#instrument_of",
-        "role": "membership",
-        "scope": {
-         "kind": "session_document",
-         "subject": "reg-1",
-         "tenant": "t1"
-        },
-        "source_id": "reg-1",
-        "source_version": "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa",
-        "span": {
-         "locator": "span-fapnlnloajfidahl",
-         "quote_hash": "rcv1:c3c7120a5dae30e7d2a0ab15a127c17524bf870315a44d8766e217334b17a00a"
-        },
-        "status": "not_stated",
-        "text": {
-         "end": 25,
-         "start": 0,
-         "text": "MASTER SERVICES AGREEMENT"
-        },
-        "verification": "verified_rule"
        }
       ],
-      "gaps": [],
+      "gaps": [
+       "[unread] ... a document of the reader scope could belong to this contract and is not a member (unknown membership)"
+      ],
       "reader_scope": {
        "digest": "rcv1:c1f88f3115bf414d764f2d21e20322c54ae291066488d1eeac40094c3d26e138",
        "scopes": [
@@ -13335,21 +13421,16 @@
        "label": "DAY RATE"
       },
       "snapshot_id": "rcv1:d7a636ac4f7b55b9ae12a84183f919516296bc2181369d071dccabb275c7105e",
-      "status": "in_force",
-      "uncertainty": [],
-      "value": {
-       "amount_minor": 250000,
-       "currency": "USD",
-       "kind": "money",
-       "minor_exponent": 2,
-       "raw": "USD 2,500"
-      }
+      "status": "incomplete",
+      "uncertainty": [
+       "partial_coverage"
+      ]
      },
      {
       "alternatives": [],
       "analysis": {
        "analysed_at": "2000-01-01T00:00:00Z",
-       "complete": true,
+       "complete": false,
        "documents": [
         {
          "complete": true,
@@ -13357,6 +13438,17 @@
          "reasons": [],
          "source_id": "reg-1",
          "source_version": "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa"
+        },
+        {
+         "complete": false,
+         "path": "...",
+         "reasons": [
+          "not_processed",
+          "unread_candidates"
+         ],
+         "source_id": "reg-2",
+         "source_version": "e8e96a0a22e8fbbb9be634c97a84f88748b359036ffd95448bc69e842f9b57d7",
+         "unresolved_candidates": 1
         }
        ],
        "reasons": [],
@@ -13365,7 +13457,7 @@
       "as_of": "2024-06-01",
       "basis": [
        {
-        "kind": "sole_statement"
+        "kind": "partial_coverage"
        }
       ],
       "chain": [],
@@ -13385,7 +13477,6 @@
       "evidence": [
        {
         "content_hash": "rcv1:52a7dd9b2a9aa044ab32e962496f6bdfb7ed00e4a954d6844a31da8b095acacb",
-        "effective_from": "2022-01-15",
         "extractor": {
          "id": "context_runtime.contracts.rules",
          "kind": "rule",
@@ -13393,7 +13484,7 @@
         },
         "kind": "clause",
         "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#1.4#a1",
-        "role": "controlling",
+        "role": "context",
         "scope": {
          "kind": "session_document",
          "subject": "reg-1",
@@ -13406,7 +13497,7 @@
          "locator": "span-cecjdkmfmpgmkaha",
          "quote_hash": "rcv1:cbf8cef29c7413eb02ae1814d41c66ec3b9af8361e167443ba07fd63b2e8226d"
         },
-        "status": "in_force",
+        "status": "incomplete",
         "text": {
          "end": 240,
          "start": 176,
@@ -13419,38 +13510,11 @@
          "unit": "day"
         },
         "verification": "verified_rule"
-       },
-       {
-        "content_hash": "rcv1:52a7dd9b2a9aa044ab32e962496f6bdfb7ed00e4a954d6844a31da8b095acacb",
-        "extractor": {
-         "id": "context_runtime.contracts.rules",
-         "kind": "rule",
-         "version": "extractor-qd"
-        },
-        "kind": "heading",
-        "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#instrument_of",
-        "role": "membership",
-        "scope": {
-         "kind": "session_document",
-         "subject": "reg-1",
-         "tenant": "t1"
-        },
-        "source_id": "reg-1",
-        "source_version": "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa",
-        "span": {
-         "locator": "span-fapnlnloajfidahl",
-         "quote_hash": "rcv1:c3c7120a5dae30e7d2a0ab15a127c17524bf870315a44d8766e217334b17a00a"
-        },
-        "status": "not_stated",
-        "text": {
-         "end": 25,
-         "start": 0,
-         "text": "MASTER SERVICES AGREEMENT"
-        },
-        "verification": "verified_rule"
        }
       ],
-      "gaps": [],
+      "gaps": [
+       "[unread] ... a document of the reader scope could belong to this contract and is not a member (unknown membership)"
+      ],
       "reader_scope": {
        "digest": "rcv1:c1f88f3115bf414d764f2d21e20322c54ae291066488d1eeac40094c3d26e138",
        "scopes": [
@@ -13473,14 +13537,10 @@
        "label": "NOTICE PERIOD"
       },
       "snapshot_id": "rcv1:d7a636ac4f7b55b9ae12a84183f919516296bc2181369d071dccabb275c7105e",
-      "status": "in_force",
-      "uncertainty": [],
-      "value": {
-       "amount": "60",
-       "kind": "duration",
-       "raw": "60 days",
-       "unit": "day"
-      }
+      "status": "incomplete",
+      "uncertainty": [
+       "partial_coverage"
+      ]
      }
     ],
     "gaps": [],
@@ -13507,23 +13567,16 @@
    "contract_version": "aos.resolution-contract/1",
    "decisions": [
     {
-     "analysis_complete": true,
+     "analysis_complete": false,
      "as_of": "2024-06-01",
      "candidates": [],
      "citations": [
       {
        "fact_ref": "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:day rate",
        "kind": "citation",
-       "label": "in_force",
+       "label": "incomplete",
        "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#1.1#a1",
-       "resolution_version": "b291af8f72fb9a467512abf98a1f6cc6f8a8d3da04d5a8631b351d1c6a498d9a"
-      },
-      {
-       "fact_ref": "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:day rate",
-       "kind": "citation",
-       "label": "not_stated",
-       "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#instrument_of",
-       "resolution_version": "b291af8f72fb9a467512abf98a1f6cc6f8a8d3da04d5a8631b351d1c6a498d9a"
+       "resolution_version": "5e25788780784d1e1dd31581d6f6bf4f5c76616a893cabb0953db4fc04213089"
       }
      ],
      "confirmations": [],
@@ -13533,44 +13586,35 @@
      "inputs": {
       "confirmations": [],
       "documents": [
-       "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa"
+       "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa",
+       "e8e96a0a22e8fbbb9be634c97a84f88748b359036ffd95448bc69e842f9b57d7"
       ],
       "extractor_version": "rules:extractor-qd",
       "linker_version": "linker-qc+resolver-qb",
       "verifier_version": "verifier-qc"
      },
-     "presentable_current": true,
-     "reasons": [],
-     "resolution_version": "b291af8f72fb9a467512abf98a1f6cc6f8a8d3da04d5a8631b351d1c6a498d9a",
+     "presentable_current": false,
+     "reasons": [
+      "not_processed",
+      "partial_coverage",
+      "unread_candidates"
+     ],
+     "resolution_version": "5e25788780784d1e1dd31581d6f6bf4f5c76616a893cabb0953db4fc04213089",
      "schema": "aos.fact-decision/v1",
      "snapshot_id": "rcv1:d7a636ac4f7b55b9ae12a84183f919516296bc2181369d071dccabb275c7105e",
-     "status": "in_force",
-     "value": {
-      "amount_minor": 250000,
-      "currency": "USD",
-      "kind": "money",
-      "minor_exponent": 2,
-      "raw": "USD 2,500"
-     }
+     "status": "incomplete"
     },
     {
-     "analysis_complete": true,
+     "analysis_complete": false,
      "as_of": "2024-06-01",
      "candidates": [],
      "citations": [
       {
        "fact_ref": "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:notice period",
        "kind": "citation",
-       "label": "in_force",
+       "label": "incomplete",
        "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#1.4#a1",
-       "resolution_version": "87e7350fe1293e0749e6c38be1888fe4b4fff5cff4cb8c6a6854adcce949556b"
-      },
-      {
-       "fact_ref": "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:notice period",
-       "kind": "citation",
-       "label": "not_stated",
-       "ref": "reg:reg-1/msa.txt@3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa#instrument_of",
-       "resolution_version": "87e7350fe1293e0749e6c38be1888fe4b4fff5cff4cb8c6a6854adcce949556b"
+       "resolution_version": "a552b3fe0cd7652c508eb62285b7ff5571f6852fabc89e97b1b5e2ad5f320b21"
       }
      ],
      "confirmations": [],
@@ -13580,24 +13624,23 @@
      "inputs": {
       "confirmations": [],
       "documents": [
-       "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa"
+       "3918024d4dbe53cc08e3663939d6bbc18c280c483a9262d39e78400ea4718afa",
+       "e8e96a0a22e8fbbb9be634c97a84f88748b359036ffd95448bc69e842f9b57d7"
       ],
       "extractor_version": "rules:extractor-qd",
       "linker_version": "linker-qc+resolver-qb",
       "verifier_version": "verifier-qc"
      },
-     "presentable_current": true,
-     "reasons": [],
-     "resolution_version": "87e7350fe1293e0749e6c38be1888fe4b4fff5cff4cb8c6a6854adcce949556b",
+     "presentable_current": false,
+     "reasons": [
+      "not_processed",
+      "partial_coverage",
+      "unread_candidates"
+     ],
+     "resolution_version": "a552b3fe0cd7652c508eb62285b7ff5571f6852fabc89e97b1b5e2ad5f320b21",
      "schema": "aos.fact-decision/v1",
      "snapshot_id": "rcv1:d7a636ac4f7b55b9ae12a84183f919516296bc2181369d071dccabb275c7105e",
-     "status": "in_force",
-     "value": {
-      "amount": "60",
-      "kind": "duration",
-      "raw": "60 days",
-      "unit": "day"
-     }
+     "status": "incomplete"
     }
    ],
    "schema": "aos.resolution-response/v1"
@@ -156797,7 +156840,9 @@
      },
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:monthly fee": {
       "presentable_current": false,
-      "reasons_include": [],
+      "reasons_include": [
+       "ambiguous_target"
+      ],
       "value": null
      },
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:notice period": {
@@ -156825,22 +156870,26 @@
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:day rate": {
       "presentable": true,
       "reasons": [],
-      "resolution_version": "b3a066cd0c8731521c727a697fa401d120a6b6b5a076dce952d09063ba708bee"
+      "resolution_version": "5229cc46907b78177ee973ed07ba14adef9c746e6a0435366922616b4ea4eb6c"
      },
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:fee calculation": {
       "presentable": false,
-      "reasons": [],
-      "resolution_version": "ac42e88c51393725966fdd23a70a76f6d94b90a6863f2c1568a133cbec27c059"
+      "reasons": [
+       "ambiguous_target"
+      ],
+      "resolution_version": "6cdaecd9717b77c4fd96dd86c1c0dd02c6efe400aa9ec302179337252240a369"
      },
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:monthly fee": {
-      "presentable": true,
-      "reasons": [],
-      "resolution_version": "f87293e2fd3d87497c1dfc75d5d1666f3b62e8dc86c2b8036bfc0df61cd0d7f9"
+      "presentable": false,
+      "reasons": [
+       "ambiguous_target"
+      ],
+      "resolution_version": "7e4bfa0e75d6bf3068b705f74c8fb08b14292822228b195ed9cdc6eab214679b"
      },
      "fam:38ac7bb8806586f27402223e09be6c1ee38cd9e3c0f607bca31b55907148484b#slot:notice period": {
       "presentable": true,
       "reasons": [],
-      "resolution_version": "31c356aa358c7e85857c80f76c910d50563c585f4c1d068c9efaa881eac8a090"
+      "resolution_version": "fe9ad4d359ce52c42f85d9d0c04b3af4a8ea541a7a01c936d8174b4931d26cee"
      }
     },
     "withheld_all": null
@@ -156859,19 +156908,17 @@
     "absent": [],
     "facts": {
      "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:day rate": {
-      "presentable_current": true,
+      "presentable_current": false,
       "reasons_include": [],
-      "value": {
-       "amount_minor": 250000,
-       "currency": "USD",
-       "kind": "money",
-       "minor_exponent": 2,
-       "raw": "USD 2,500"
-      }
+      "value": null
      },
      "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:notice period": {
       "presentable_current": false,
-      "reasons_include": [],
+      "reasons_include": [
+       "not_processed",
+       "partial_coverage",
+       "unread_candidates"
+      ],
       "value": null
      }
     },
@@ -156887,14 +156934,22 @@
    "verdict": {
     "facts": {
      "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:day rate": {
-      "presentable": true,
-      "reasons": [],
-      "resolution_version": "b291af8f72fb9a467512abf98a1f6cc6f8a8d3da04d5a8631b351d1c6a498d9a"
+      "presentable": false,
+      "reasons": [
+       "not_processed",
+       "partial_coverage",
+       "unread_candidates"
+      ],
+      "resolution_version": "5e25788780784d1e1dd31581d6f6bf4f5c76616a893cabb0953db4fc04213089"
      },
      "fam:c3b9fb0c327c952936ea1d815fce4250a0a3c6101d877c33d37d27b479fa6915#slot:notice period": {
-      "presentable": true,
-      "reasons": [],
-      "resolution_version": "87e7350fe1293e0749e6c38be1888fe4b4fff5cff4cb8c6a6854adcce949556b"
+      "presentable": false,
+      "reasons": [
+       "not_processed",
+       "partial_coverage",
+       "unread_candidates"
+      ],
+      "resolution_version": "a552b3fe0cd7652c508eb62285b7ff5571f6852fabc89e97b1b5e2ad5f320b21"
      }
     },
     "withheld_all": null

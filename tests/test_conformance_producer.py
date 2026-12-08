@@ -92,8 +92,6 @@ def test_the_source_verifier_catches_every_source_only_lie():
 
 @needs_decisions
 @pytest.mark.skipif(cp.source_verifier() is None, reason="context_runtime.contracts.verify_response_against_sources not present")
-@pytest.mark.xfail(strict=True, reason="review blockers B2 (an amendment in another folder with a party-name variant) and B3 (a "
-                                       "derived formula in a separate sentence) are being fixed in #117")
 def test_the_review_scenarios_never_present_the_stale_figure():
     """Each review scenario (a named document set): Context Runtime's answer through its source verifier never presents the
     figure a reader gets by missing the scenario's point, and keeps every other figure."""
