@@ -32,7 +32,7 @@ jobs:
         # duckdb (duckdb + sqlglot for the analytical retriever); numpy+pillow for the multimodal/multivector tests.
         # NOT installed (tests that need them are not run or skip): litellm, graphiti/hipporag,
         # redevops-rag (git extra), boto3, dagster, GPU/OCR/ASR stacks. runtime-contracts is installed by the next step, at a pinned revision.
-        run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
+        run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow pytest-timeout
       - name: Install runtime-contracts (graph contracts) at the pinned revision
         run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
       - name: Optional vector stack (fastembed, turbovec)
@@ -65,7 +65,7 @@ jobs:
           # Download and run a small real ONNX embedding model in the vector-parity test (second network use).
           CR_TEST_PARITY_MODEL: "1"
           HF_HUB_DISABLE_SYMLINKS_WARNING: "1"
-        run: python -X warn_default_encoding -m pytest tests -q -rs --junitxml="${{ runner.temp }}/context-runtime-tests.xml"
+        run: python -X warn_default_encoding -m pytest tests -v -rs --durations=30 --timeout=120 --timeout-method=thread --junitxml="${{ runner.temp }}/context-runtime-tests.xml"
       - name: Report the run to the QA portfolio dashboard
         # the default branch only (the dashboard shows its state, not every pull request's); failures are reported too; a dashboard
         # outage never fails the build, and with no token (a fork) nothing is reported
