@@ -167,10 +167,13 @@ def test_b4_title_and_parties_do_not_establish_membership_by_default():
     assert g_of(("msa.txt", BASE), ("a1.txt", RENEWAL_AM), policy=LinkPolicy(parties=True)).linked.memberships["a1.txt"].evidence == "parties"
 
 
-def test_b4_a_mutual_title_reference_does_not_establish_membership_by_default():
+def test_b4_a_schedule_issued_under_the_agreement_is_a_part_that_never_sets_a_figure():
+    # P5c task 2: a schedule "issued under" the agreement is a member with the role of a part of the base. It changes only the
+    # slots it names, and its figures are never facts by themselves: its USD 99,000 is not the Monthly Fee, which is withheld
     base = BASE + "\n8.1 SERVICE CREDITS: Service credits are set out in the Pricing Schedule.\n"
     g = g_of(("msa.txt", base), ("sched.txt", FOREIGN_SCHEDULE))
-    assert "sched.txt" not in g.linked.memberships and verified_assertions(g, "sched.txt") == []
+    m = g.linked.memberships["sched.txt"]
+    assert (m.evidence, m.role) == ("titled", "part") and verified_assertions(g, "sched.txt") == []
     assert LinkPolicy() == LinkPolicy(parties=False, mutual=False, title_only=False)
 
 

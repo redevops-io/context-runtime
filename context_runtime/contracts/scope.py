@@ -68,8 +68,9 @@ from runtime_contracts.graph.typed_value import TypedValue, ValueKind
 
 from ..activation import admits_event
 from . import text as T
+from .extract import one_dollar, reading_dollar
 from .graph import RULE_EXTRACTOR, ContractGraph
-from .link import ESTABLISHED, ROLE_LIMITED, Linked, LinkPolicy, link, slot_of_assertion, title_matches
+from .link import ESTABLISHED, ROLE_LIMITED, Linked, offer_view, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
                         could_change, slot_kinds,
@@ -470,7 +471,8 @@ class _Builder:
                 S.documents[(r.registration_id, d.path)] = (d.sha256, d.text)
                 S.instruments[q] = (r.registration_id, d.path)
         L = link(facts, self.policy)
-        assertions, changes = verify_linked(self.docs, L)
+        with reading_dollar(one_dollar(L.facts.values())):
+            assertions, changes = verify_linked(self.docs, L)
         self.L, self.S = L, S
         self.applied_confirmations: List[str] = []
         proposals = []
@@ -478,9 +480,11 @@ class _Builder:
             self.p5 = self._read_candidates(L)
             S.sentence_outcomes = [o for o in self.p5[2] if o.verdict not in ("model_not_used",)]
         else:
-            proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], L), self.docs, L)
+            V = offer_view(L)
+            proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], V), self.docs, V)
         self._families(assertions, changes, proposals)
         self._fail_closed_reading()
+        self._derived_closure()
         for sid, sd in S.slots.items():
             S.by_ref[X.slot_ref(sd.family_ref, sd.key)] = sid
             if "§" in sd.key:
@@ -795,6 +799,7 @@ class _Builder:
         not read) each sentence keeps every slot it could change withheld (owner decision 2026-12-06): ``model_not_used`` or
         ``model_unavailable``. Returns the members (all established non-base members), the members the proposer could not read,
         the outcomes and the candidates by document."""
+        L = offer_view(L)                # what the proposer and its verifier read (:func:`.link.offer_view`)
         cands = candidates_of(L, self.docs)
         flat = [c for fam in sorted(cands) for c in cands[fam]]
         outcomes: List[SentenceOutcome] = []
@@ -1023,9 +1028,15 @@ class _Builder:
         from . import unread as U
         S, L = self.S, self.L
         notices = {c.notice for c in L.conditions} | {r.path for r in getattr(L, "registers", [])}
+        from .link import dollar_conflicts
+        dollar_bad = set(dollar_conflicts(L))
         for fam, F in S.families.items():
             slots = {sid[1]: sd for sid, sd in S.slots.items() if sid[0] == fam}
             if not slots:
+                continue
+            if fam in dollar_bad:
+                for sd in slots.values():
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} a bare $ was read as a currency this contract does not name as its only one")
                 continue
             terms = {k: tuple({T.norm(k), T.norm(sd.label)} - {""}) for k, sd in slots.items()}
             members = list(F.members)
@@ -1107,6 +1118,49 @@ class _Builder:
                     listed += 1
                     withhold(q, keys, "a document of the reader scope could belong to this contract and is not a member "
                                       "(unknown membership)", "not_processed")
+
+    def _derived_closure(self) -> None:
+        """Safety for derived figures (task 5): a slot whose statement names other slots of its family (``core.derived_from``,
+        :func:`.link.derived_inputs`) depends on them, transitively, through the existing closure (:func:`all_dependencies`, the
+        dependency map oriented by the runtime-contracts x-contracts orientation table). Every change of an input (taking
+        effect by the answer's date), every doubt about an input and every reason an input is read in part makes the derived
+        figure unresolved or incomplete in the same way, unless the figure is recomputed from that input by a registered
+        transformation (a set by reference: the resolver recomputes it). Nothing is ever recomputed here; this only withholds."""
+        from ..context_planning.closure import all_dependencies
+        from .link import derived_inputs
+        S, L = self.S, self.L
+        orient = X.CLOSURE_ORIENTATION["core.derived_from"]
+        deps: Dict[str, List[str]] = {}
+        for fam, key, inp, _a in derived_inputs(L):
+            if (fam, key) not in S.slots or (fam, inp) not in S.slots:
+                continue
+            a, b = (X.slot_ref(S.slots[(fam, key)].family_ref, key), X.slot_ref(S.slots[(fam, inp)].family_ref, inp))
+            src, dst = (a, b) if orient == "forward" else (b, a)
+            deps.setdefault(src, [])
+            if dst not in deps[src]:
+                deps[src].append(dst)
+        if not deps:
+            return
+        by_ref = {X.slot_ref(sd.family_ref, sd.key): sid for sid, sd in S.slots.items()}
+        for src in sorted(deps):
+            sid = by_ref[src]
+            sd = S.slots[sid]
+            recomputed = {e.ref_slot for e in sd.events if e.op == "setref"}
+            for dref in all_dependencies(src, deps, hops=None):
+                yid = by_ref.get(dref)
+                if yid is None or yid == sid or yid[1] in recomputed:
+                    continue
+                y = S.slots[yid]
+                for e in y.events:
+                    if e.op != "state":
+                        sd.doubts.append(Doubt(e.ref, e.instrument, "derived_input_changed", e.effective, e.earliest))
+                for d in y.doubts:
+                    sd.doubts.append(Doubt(d.ref, d.instrument, "derived_input_changed", d.effective, d.earliest))
+                for why in y.partial:
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} a figure it is derived from ({y.key}) may change: "
+                                      f"{why.replace(FAIL_CLOSED_TAG, '').strip()}"[:480])
+                sd.partial_records |= y.partial_records
+                sd.notes.extend(y.notes)
 
     def _unknown_candidates(self, q: str) -> List[str]:
         """Families an instrument of unknown membership may belong to: its words name a member instrument by title, and no date

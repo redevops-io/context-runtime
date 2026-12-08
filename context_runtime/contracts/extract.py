@@ -13,6 +13,7 @@ the ``TypedValue`` constructors on digit forms, so words for numbers, ambiguous 
 """
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import replace
 from time import monotonic as _monotonic
@@ -83,7 +84,7 @@ _SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|
                      r"(?:effective\s+)?as\s+of\s+(?:this\s+)?|effective\s+(?:on\s+)?)?", re.I)
 _PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?:the\s+parties\s+)?(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|"
                               r"\bto\s+be\b|\beffective\b|\bhereby\b|\n|$))", re.I)
-_PARTIES_BY = re.compile(r"\b(?:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
+_PARTIES_BY = re.compile(r"\b(?i:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
 _PARTIES_SLASH = re.compile(r"\((?P<a>[^()/\n]{3,80}?)\s*/\s*(?P<b>[^()/\n]{3,80}?)\)")
 #: Party blocks in their usual drafting forms: "Parties: X and Y", a numbered list "(1) X … (2) Y", a letter's "From X to Y" or
 #: sender line followed by "To: Y", and role lines naming each party ("Owner: X", "Supplier: X. Customer: Y.").
@@ -375,11 +376,42 @@ def _mentions(doc: Document, sha: str) -> List[BaseRef]:
 
 
 # ------------------------------------------------------------------------------------------------ values
-def typed(vm: T.ValueMatch) -> Optional[TypedValue]:
-    """The strict typed value of a value match (``None`` when the strict parser refuses it). ``raw`` is the verbatim text."""
+#: The currency a bare ``$`` stands for while one document is read: the one currency its contract family states (set by
+#: :func:`extract_document`'s ``dollar``; :func:`.graph.build` decides it from the family's own documents). Unset: a bare ``$``
+#: amount has no typed value.
+_DOLLAR: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("contracts_dollar", default=None)
+
+
+class reading_dollar:
+    """Read bare ``$`` amounts as ``currency`` inside the ``with`` block (a verifier re-reading values of a set whose documents
+    were read with that one currency). ``None``: unchanged."""
+
+    def __init__(self, currency: Optional[str]) -> None:
+        self.currency, self.tok = currency, None
+
+    def __enter__(self) -> None:
+        if self.currency:
+            self.tok = _DOLLAR.set(self.currency)
+
+    def __exit__(self, *exc) -> None:
+        if self.tok is not None:
+            _DOLLAR.reset(self.tok)
+
+
+def one_dollar(facts) -> Optional[str]:
+    """The one currency the documents' bare ``$`` amounts were read as, or ``None`` (none, or several: a value read as one
+    dollar is then not confirmed when re-read, so it is withheld)."""
+    used = {f.dollar for f in facts if f.dollar}
+    return next(iter(used)) if len(used) == 1 else None
+
+
+def typed(vm: T.ValueMatch, dollar: Optional[str] = None) -> Optional[TypedValue]:
+    """The strict typed value of a value match (``None`` when the strict parser refuses it). ``raw`` is the verbatim text.
+    ``dollar``: the currency a bare ``$`` stands for (else the one of the document being read, else none)."""
+    dollar = dollar or _DOLLAR.get()
     try:
         if vm.kind == "money":
-            v = parse_money(vm.canonical)
+            v = parse_money(vm.canonical, dollar=dollar)
             return TypedValue.money(v.major_amount, v.currency, raw=vm.raw)
         if vm.kind == "percent":
             return TypedValue.percent(parse_percent(vm.canonical).amount, raw=vm.raw)
@@ -390,7 +422,7 @@ def typed(vm: T.ValueMatch) -> Optional[TypedValue]:
             return TypedValue.count(int(vm.canonical), raw=vm.raw)
         if vm.kind == "rate":
             inner = vm.canonical
-            q = parse_money(inner) if re.search(r"[A-Z]{3}|[€£$₹₩]", inner) else parse_percent(inner)
+            q = parse_money(inner, dollar=dollar) if re.search(r"[A-Z]{3}|[€£$₹₩]", inner) else parse_percent(inner)
             return TypedValue.rate(q, vm.per, raw=vm.raw)
     except (TypedValueError, ValueError):
         return None
@@ -464,6 +496,27 @@ def _asserting(sentence: str, defined: str = "", key: str = "") -> bool:
     return not _NON_ASSERTING.search(s) and not re.search(r"[\"“”]", s)
 
 
+#: A slot whose name says it is a date ("Expiry Date", "Maturity Date", "Commencement Date", "Termination Date", "End Date",
+#: "Completion Deadline"): a calendar date is its value. The general drafting form of a defined date.
+_DATE_TERM = re.compile(r"\b(?:date|deadline|expiry|expiration|maturity)\b", re.I)
+
+
+def _date_value(doc: Document, sha: str, start: int, end: int) -> Tuple[Optional[TypedValue], Optional[Span]]:
+    """The one calendar date written in ``text[start:end]`` when no other typed value is (a date slot's value), in a form the
+    runtime-contracts date check reads ("30 April 2026", "April 30, 2026", ISO); else nothing."""
+    text = doc.text[start:end]
+    if T.value_matches(text):
+        return None, None
+    ds = T.dates_in(text)
+    if len(ds) != 1:
+        return None, None
+    s, e, iso = ds[0]
+    raw = text[s:e]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{1,2} [A-Za-z]+ \d{4}|[A-Za-z]+ \d{1,2}, \d{4}", " ".join(raw.split())):
+        return None, None
+    return TypedValue.of_date(iso, raw=raw), _span(doc, sha, start + s, start + e)
+
+
 def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Unit,
                 terms: List[Term], out: List[Assertion], kind: str = "", refs: Optional[List[Change]] = None,
                 statement: bool = False) -> None:
@@ -482,9 +535,20 @@ def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Uni
             term = m.group("t").strip()
             terms.append(Term(prov.clause, term, _span(doc, sha, s, e)))
             v, vspan, n = one_value(doc, sha, s + m.end(), e)
+            if v is None and n == 0 and _DATE_TERM.search(m.group("t")):
+                v, vspan = _date_value(doc, sha, s + m.end(), e)
             if v is not None and not T.change_signals(T.BOILERPLATE.sub(" ", sent)) and _asserting(sent, m.group("t"), T.slot_key_of(m.group("t"))):
                 out.append(Assertion(prov.clause, T.slot_key_of(term), term, "term", v, vspan, _span(doc, sha, s, e)))
                 return
+    if not vals and prov.caption and _DATE_TERM.search(prov.caption):
+        dv, dspan = _date_value(doc, sha, body_start, u.end)
+        if dv is not None:
+            sent = next(((s, e) for s, e, _ in T.sentences(doc.text[u.start:u.end], u.start) if s <= dspan.start < e), None)
+            if sent is not None and not T.change_signals(doc.text[sent[0]:sent[1]]) and \
+                    _asserting(doc.text[sent[0]:sent[1]], key=T.slot_key_of(prov.caption)):
+                out.append(Assertion(prov.clause, T.slot_key_of(prov.caption), prov.caption, "caption" if prov.numbered else "label",
+                                     dv, dspan, _span(doc, sha, *sent)))
+            return
     if not vals:
         if refs is not None and prov.caption and prov.numbered and kind in ("base", "restatement"):
             _caption_ref(doc, sha, prov, body_start, u, refs)
@@ -1128,8 +1192,20 @@ _REGISTER_ROW = re.compile(rf"^(?P<id>[A-Z]{{2,6}}-[0-9A-Fa-f]{{3,12}}|[A-Z][\w 
 
 
 # ------------------------------------------------------------------------------------------------ the document
-def extract_document(doc: Document) -> DocumentFacts:
-    """Everything one document says, read by rules only. Deterministic; no other document is consulted."""
+def extract_document(doc: Document, *, dollar: Optional[str] = None) -> DocumentFacts:
+    """Everything one document says, read by rules only. Deterministic; no other document is consulted. ``dollar``: the currency a
+    bare ``$`` stands for (the one its contract family states, decided by :func:`.graph.build`); without it a bare ``$`` amount
+    has no value."""
+    tok = _DOLLAR.set(dollar)
+    try:
+        f = _extract_document(doc)
+    finally:
+        _DOLLAR.reset(tok)
+    cur, bare = T.stated_currencies(doc.text)
+    return replace(f, currencies=cur, bare_dollar=bare, dollar=dollar or "")
+
+
+def _extract_document(doc: Document) -> DocumentFacts:
     sha = doc.sha256
     partial: List[str] = []
     if len(doc.text) > T.MAX_DOCUMENT_CHARS:
@@ -1235,7 +1311,14 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
     unread when the subject names a slot of the family. The heading unit, identity sentences ("WHEREAS ...", "Except as
     expressly modified ...") and every sentence a read item overlaps are left out."""
     spans: List[Tuple[int, int]] = []
+    timing: List[Tuple[int, int]] = []
     for x in items:
+        if isinstance(x, (Effect, Condition)):
+            # an effect or condition phrase reads when a change applies, not the change: the rest of its sentence is unread
+            # unless another rule read it ("Effective July 1, 2025, the monthly fee … shall be $24,100.")
+            if isinstance(x.span, Span):
+                timing.append((x.span.start, x.span.end))
+            continue
         for name in ("span", "value_span", "date_span"):
             sp = getattr(x, name, None)
             if isinstance(sp, Span):
@@ -1257,7 +1340,7 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
                 continue
             if any(a < e and s < b for a, b in spans):
                 continue
-            vals = T.value_matches(sent)
+            vals = [vm for vm in T.value_matches(sent) if not any(a <= s + vm.start and s + vm.end <= b for a, b in timing)]
             if not vals:
                 continue
             body = re.sub(r"^\s*(?:(?:Section|Clause|Paragraph)\s+)?\d+(?:\.\d+)*[.)]?\s+", "", sent)

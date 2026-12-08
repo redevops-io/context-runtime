@@ -26,8 +26,8 @@ from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
-from .extract import extract_document
-from .link import LinkPolicy, Linked, link, slot_of_assertion
+from .extract import extract_document, one_dollar, reading_dollar
+from .link import LinkPolicy, Linked, derived_inputs, family_dollars, link, offer_view, slot_of_assertion
 from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from ..activation import contract_item_status, is_active_status
 from .confirm import ConfirmationStore, accepted_reading, same_reading, shown_for
@@ -50,16 +50,18 @@ class FactsCache:
         self.limit = limit
         self.extracted: List[str] = []           # paths extracted (not served from the cache) by the last ``facts`` call
 
-    def facts(self, docs: Sequence[Document]) -> List[DocumentFacts]:
+    def facts(self, docs: Sequence[Document], dollars: Optional[Dict[str, str]] = None) -> List[DocumentFacts]:
+        """``dollars``: per path, the currency its bare ``$`` stands for (:func:`.link.family_dollars`)."""
         self.extracted = []
         out = []
         live = set()
         for d in docs:
-            k = (d.path, d.sha256)
+            cur = (dollars or {}).get(d.path)
+            k = (d.path, d.sha256) if cur is None else (d.path, d.sha256, cur)
             live.add(k)
             f = self._d.get(k)
             if f is None:
-                f = extract_document(d)
+                f = extract_document(d, dollar=cur)
                 self.extracted.append(d.path)
                 if f.cacheable:                # a result cut by the wall-clock watchdog is never kept
                     self._d[k] = f
@@ -153,21 +155,29 @@ def build(registration_id: str, documents: Iterable[Document], *, proposer: Opti
             continue
         docs[d.path] = d
     ordered = [docs[p] for p in sorted(docs)]
-    facts = (cache or FactsCache()).facts(ordered)
+    cache = cache or FactsCache()
+    facts = cache.facts(ordered)
     L = link(facts, policy)
-    a, c = verify_linked(docs, L)
+    dollars = family_dollars(L)
+    if dollars:
+        # a bare "$" is read as the one dollar currency its family states; the family is linked again with those values
+        facts = cache.facts(ordered, dollars)
+        L = link(facts, policy)
+    with reading_dollar(one_dollar(L.facts.values())):
+        a, c = verify_linked(docs, L)
     outcomes: List[ProposalOutcome] = []
     sentence_outcomes: List[SentenceOutcome] = []
+    V = offer_view(L)                    # what the proposer and its verifier read (:func:`.link.offer_view`)
     if proposer is not None and callable(getattr(proposer, "read", None)):
-        cands = candidates_of(L, docs)
+        cands = candidates_of(V, docs)
         flat = [x for fam in sorted(cands) for x in cands[fam]]
-        slots = {fam: slot_options(L, fam) for fam in cands}
+        slots = {fam: slot_options(V, fam) for fam in cands}
         titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
         readings = list(proposer.read(docs, flat, slots, titles)) if flat else []
-        sentence_outcomes = classify(flat, readings, docs, L)
+        sentence_outcomes = classify(flat, readings, docs, V)
         outcomes = [o for so in sentence_outcomes if so.verdict == "mapped" for o in so.verified]
     elif proposer is not None:
-        outcomes = admit(proposer.propose(ordered, L), docs, L)
+        outcomes = admit(proposer.propose(ordered, V), docs, V)
     return ContractGraph(registration_id, docs, L, a, c, outcomes, skipped, sentence_outcomes, confirmations)
 
 
@@ -285,6 +295,11 @@ class _Builder:
             slot = self.slot(a.family, a.key, asr.label, st)
             self.edge(X.ASSERTS, ref, slot, asr.span, ex, st, conf)
             self.edge(X.MADE_BY, ref, prov, asr.span, ex, st, conf)
+        # a derived figure depends on the slots its statement names (closure follows core.derived_from, forward)
+        for fam, key, inp, asr in derived_inputs(self.g.linked):
+            info = self.g.linked.slots.get(fam, {})
+            if key in info and inp in info:
+                self.edge("core.derived_from", self.slot(fam, key, key), self.slot(fam, inp, inp), asr.span)
 
     def _changes(self) -> None:
         L = self.g.linked

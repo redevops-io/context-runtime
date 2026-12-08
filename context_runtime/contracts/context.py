@@ -85,7 +85,7 @@ from .link import LINKER_VERSION
 #: The resolver's logic version (resolve, scope, context, confirm, relations, the source verifier, the wire forms, the graph
 #: writer and the pinned runtime-contracts rules): carried in every decision's inputs with the linker's version, so a
 #: resolution, a confirmation or a cache made under other resolver rules never matches (N4). Digit-free, pinned to a source hash.
-RESOLVER_VERSION = "resolver-qa"
+RESOLVER_VERSION = "resolver-qb"
 from .verify import VERIFIER_VERSION
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope, wire_slot
 from .wire import safe_text, wire_extractor, wire_locator, wire_value
@@ -671,7 +671,9 @@ class _SlotResolver:
             return f"a change in {it.path} may apply to this; {it.note}"[:480]
         why = {"ambiguous_target": "which provision it changes cannot be told",
                "membership_not_established": "whether that document belongs to this contract cannot be told",
-               "proposed_only": "it was proposed by a model and is not verified"}.get(d.reason, "it could not be read")
+               "proposed_only": "it was proposed by a model and is not verified",
+               "derived_input_changed": "it changes a figure this one is derived from, and this figure is not recomputed"
+               }.get(d.reason, "it could not be read")
         return f"a change in {it.path} may apply to this; {why}"[:480]
 
 

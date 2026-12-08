@@ -159,7 +159,7 @@ def add_days(iso: str, n: int) -> str:
 
 
 # ------------------------------------------------------------------------------------------------ values
-_CUR = r"(?:[A-Z]{3}|€|£|US\$|A\$|C\$|NZ\$|HK\$|S\$|₹|₩)"
+_CUR = r"(?:[A-Z]{3}|€|£|US\$|A\$|C\$|NZ\$|HK\$|S\$|₹|₩|\$)"   # a bare $ is read; which dollar it is, the family decides
 _AMT = r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?"
 _WORDNUM = r"(?:[A-Za-z]+(?:[- ][A-Za-z]+)?\s+)?"
 MONEY_RE = re.compile(rf"(?<![\w.])(?:(?P<c1>{_CUR})\s?(?P<a1>{_AMT})|(?P<a2>{_AMT})\s?(?P<c2>[A-Z]{{3}}))(?![\w])")
@@ -212,6 +212,38 @@ def value_matches(text: str) -> List[ValueMatch]:
                 continue
         rated.append(v)
     return rated
+
+
+# ------------------------------------------------------------------------------------------------ stated currencies
+_CURRENCY_NAMES = (
+    (r"(?:united\s+states|u\.\s?s\.|us)\s+dollars?", "USD"), (r"australian\s+dollars?", "AUD"), (r"canadian\s+dollars?", "CAD"),
+    (r"new\s+zealand\s+dollars?", "NZD"), (r"hong\s+kong\s+dollars?", "HKD"), (r"singapore\s+dollars?", "SGD"),
+    (r"euros?", "EUR"), (r"pounds?\s+sterling|sterling", "GBP"), (r"swiss\s+francs?", "CHF"))
+_CURRENCY_NAME_RE = re.compile(r"\b(?:" + "|".join(f"(?P<c{i}>{p})" for i, (p, _c) in enumerate(_CURRENCY_NAMES)) + r")\b", re.I)
+_SYMBOL_CURRENCY = {"€": "EUR", "£": "GBP", "US$": "USD", "A$": "AUD", "C$": "CAD", "NZ$": "NZD", "HK$": "HKD", "S$": "SGD",
+                    "₹": "INR", "₩": "KRW"}
+
+
+def stated_currencies(text: str) -> Tuple[Tuple[str, ...], bool]:
+    """(the currencies a document names explicitly, whether it writes a bare ``$`` amount). Explicit: an ISO code written with an
+    amount ("USD 18,400", "1,250 EUR"), a symbol that names one currency ("€", "US$"), or a currency's name ("United States
+    dollars", "pounds sterling"). A bare ``$`` names no currency."""
+    text = text[:MAX_DOCUMENT_CHARS]
+    from runtime_contracts.graph.typed_value import CURRENCY_EXPONENTS, TWO_DECIMAL_CURRENCIES
+    codes = set(CURRENCY_EXPONENTS) | set(TWO_DECIMAL_CURRENCIES)
+    out = set()
+    bare = False
+    for m in MONEY_RE.finditer(text):
+        c = m.group("c1") or m.group("c2")
+        if c == "$":
+            bare = True
+        elif c in _SYMBOL_CURRENCY:
+            out.add(_SYMBOL_CURRENCY[c])
+        elif c in codes:
+            out.add(c)
+    for m in _CURRENCY_NAME_RE.finditer(text):
+        out.add(next(_CURRENCY_NAMES[int(k[1:])][1] for k, v in m.groupdict().items() if v))
+    return tuple(sorted(out)), bare
 
 
 # ------------------------------------------------------------------------------------------------ change words (from #1060)

@@ -34,7 +34,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from runtime_contracts.graph.typed_value import Comparison, TypedValue, compare
 
 from . import text as T
-from .model import Change, DocumentFacts, Instrument, Span
+from .model import Assertion, Change, DocumentFacts, Instrument, Span
 
 MAX_CHAIN = 8
 #: Roles whose instruments change only the slots they name (a part of the base, a subsidiary instrument, a notice): their value
@@ -43,7 +43,7 @@ ROLE_LIMITED = ("part", "subsidiary", "notice")
 #: Membership evidence that establishes an instrument as a member (the others are measurement-only policy rules).
 ESTABLISHED = ("heading", "dated", "contract_id", "titled")
 #: The version of the linking rules (family membership, slots, targets). Cached P5 outcomes are keyed by it.
-LINKER_VERSION = "linker-qb"   # "1", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
+LINKER_VERSION = "linker-qc"   # "2", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
 
 @dataclass(frozen=True)
@@ -365,11 +365,16 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
         return None                       # parties it states for itself are another contract's
     if m.evidence == "titled" and not fam_parties:
         return None                       # a dateless reference needs a base that states its parties
+    role = role_of(i, False)
+    if m.evidence == "titled" and role not in ROLE_LIMITED and not _parties(i.parties):
+        # an instrument that may change any slot (an amendment, a letter) and names its agreement by title alone must also
+        # state its own parties, and they must be the agreement's (an unsigned-looking page naming the title is not enough)
+        return None
+
     da, db = i.executed, facts[m.family].instrument.executed
     if m.evidence == "titled" and da and db and da < db:
         return None                       # signed before the agreement it names: another agreement of that title
-    return Membership(p, m.family, m.evidence, m.span if m.span is not None else (i.title_span or i.executed_span), m.named,
-                      role_of(i, False))
+    return Membership(p, m.family, m.evidence, m.span if m.span is not None else (i.title_span or i.executed_span), m.named, role)
 
 
 def _named_back(L: Linked, family: str, inst: Instrument) -> bool:
@@ -747,6 +752,82 @@ def _registers(L: Linked) -> None:
                                                             or title_matches(e.listed, L.facts[q].instrument)))
             if len(hits) == 1 and L.facts[hits[0]].instrument.executed == e.date:
                 L.registers.append(RegisterLink(p, i, hits[0]))
+
+
+def offer_view(L: Linked) -> Linked:
+    """The family view the sentence proposer and its verifier (:mod:`.proposals`) read: a member by a dateless title (``titled``)
+    is an established member like a dated one, and a member with a limited role (a part, a subsidiary instrument, a notice) is
+    left out: it changes only the slots it names, which the scope's fail-closed reading withholds, so none of its sentences is
+    offered as a possible change of every slot of the same kind."""
+    import dataclasses
+    ms: Dict[str, Membership] = {}
+    for p, m in L.memberships.items():
+        if m.family != p and m.evidence in ESTABLISHED and m.role in ROLE_LIMITED:
+            continue
+        ms[p] = dataclasses.replace(m, evidence="dated") if m.evidence == "titled" else m
+    return dataclasses.replace(L, memberships=ms)
+
+
+def derived_inputs(L: Linked) -> List[Tuple[str, str, str, "Assertion"]]:
+    """``(family, derived slot, input slot, statement)``: a statement of a slot in the base or a restatement whose sentence
+    also names another slot of the family by its term ("Monthly Fee USD 20,000, being 8 times the Day Rate"; "the Interest Rate
+    is the Reference Rate plus the Margin"). The figure may be computed from that slot, so a change to the input reaches the
+    derived figure through closure (``core.derived_from``). Only a figure recomputed by a registered transformation (a set by
+    reference, the resolver's setref) follows such a change; any other derived figure is withheld while an input changes."""
+    out = []
+    for fam in sorted({m.family for m in L.memberships.values()}):
+        keys = [k for k in L.slots.get(fam, {}) if "§" not in k]
+        for q in L.members(fam):
+            if L.facts[q].instrument.kind not in ("base", "restatement"):
+                continue
+            for a in L.facts[q].assertions:
+                w = f" {T.norm(a.span.quote)} "
+                own = f" {a.key} "
+                for k in keys:
+                    if k == a.key or f" {k} " in own:
+                        continue          # the slot itself, or a word of its own name ("Fee" in "Monthly Fee")
+                    if f" {k} " in w and not f" {k} " in f" {T.norm(a.label)} ":
+                        out.append((fam, slot_of_assertion(L, q, a.key, a.clause), k, a))
+    seen, uniq = set(), []
+    for x in sorted(out, key=lambda x: (x[0], x[1], x[2], x[3].span.path, x[3].span.start)):
+        if (x[0], x[1], x[2]) not in seen:
+            seen.add((x[0], x[1], x[2]))
+            uniq.append(x)
+    return uniq
+
+
+def family_dollars(L: Linked) -> Dict[str, str]:
+    """Per member path that writes a bare ``$``: the currency it stands for, when the family's documents name exactly one currency
+    and that currency is written with a bare ``$`` (USD, AUD, CAD, …). Any other family (none named, several, or one that is
+    not a dollar) gets nothing, so its bare ``$`` amounts stay without a value (task 4: the family's stated currency, or
+    withheld)."""
+    from runtime_contracts.graph.typed_value import DOLLAR_CURRENCIES
+    out: Dict[str, str] = {}
+    for fam in sorted({m.family for m in L.memberships.values()}):
+        members = L.members(fam)
+        named = {c for q in members for c in L.facts[q].currencies}
+        if len(named) != 1:
+            continue
+        cur = next(iter(named))
+        if cur not in DOLLAR_CURRENCIES:
+            continue
+        for q in members:
+            if L.facts[q].bare_dollar:
+                out[q] = cur
+    return out
+
+
+def dollar_conflicts(L: Linked) -> List[str]:
+    """Families whose bare ``$`` was read as a currency the family, as linked now, does not name as its only currency (a reader
+    scope can join documents that were read in another set): every figure of such a family is withheld."""
+    bad = []
+    for fam in sorted({m.family for m in L.memberships.values()}):
+        members = L.members(fam)
+        used = {L.facts[q].dollar for q in members if L.facts[q].dollar}
+        named = {c for q in members for c in L.facts[q].currencies}
+        if used and (len(used) > 1 or named != used):
+            bad.append(fam)
+    return bad
 
 
 def link(facts: Sequence[DocumentFacts], policy: Optional[LinkPolicy] = None) -> Linked:

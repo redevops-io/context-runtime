@@ -26,9 +26,12 @@ from runtime_contracts.graph import validate_resolved as rc_validate  # noqa: E4
 PINNED = {
     "verifier": {"verifier-qc": "e7f6c9f3d3a8d258b5167504c487ecbdf9f8ab1f500e455d8d80e07719092000"},
     "extractor": {"extractor-qb": "afc5815689b98fcead965cf953717f91fcfe4897003c5cb558940f6149993719",
-                  "extractor-qc": "48ab30c90b15125518b18b7fd1256722abc10c99f655e022572cfd6c08018143"},
-    "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
-    "resolver": {"resolver-qa": "23478a161230d83c88d507995c5faab7971774ffef9fddf7c75d415a89f6ee14"},
+                  "extractor-qc": "48ab30c90b15125518b18b7fd1256722abc10c99f655e022572cfd6c08018143",
+                  "extractor-qd": "610d20d2c6cbef9c8daab8cd2e8810071401975eab849234174bd319b95e2f38"},
+    "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36",
+               "linker-qc": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
+    "resolver": {"resolver-qa": "23478a161230d83c88d507995c5faab7971774ffef9fddf7c75d415a89f6ee14",
+                 "resolver-qb": "31061272c4ffedddc1b65522032a09d3d5bf9e49f79f4f5ba0238e8e56e1ce5c"},
 }
 
 

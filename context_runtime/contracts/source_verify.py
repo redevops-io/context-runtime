@@ -94,7 +94,8 @@ def value_problem(value: TypedValue, text: str) -> str:
         if minus:
             span = _plain(span.replace("-", "", 1))
         whole = [m for m in T.value_matches(span) if m.start == 0 and m.end == len(span)]
-        got = typed(whole[0]) if len(whole) == 1 else None          # the span, read again on its own, is exactly one value
+        # a bare "$" is read as the dollar currency the value names: which dollar the family states is checked by rederive()
+        got = typed(whole[0], value.currency if value.kind.value == "money" else None) if len(whole) == 1 else None
         if got is None:
             continue
         g = _without_raw(got)
