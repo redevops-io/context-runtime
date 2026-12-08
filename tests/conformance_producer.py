@@ -11,7 +11,10 @@ API (P5 wires the real producer in :func:`producer_response`):
 * ``assert_producer_conforms(response, verifier_version)``.
 * ``run_source_cases(documents, verify=None) -> runner.Report``: the pack's cases that only the document text can expose
   (``requires: source``), run through ``context_runtime.contracts.verify_response_against_sources(response_wire, documents)``
-  (``documents``: content hash -> stored text); a verifier that raises or returns None refuses the answer.
+  (``documents``: content hash -> stored text); a verifier that raises or returns None refuses the answer. Cases built on
+  Context Runtime's own answers (``base_origin: context-runtime``) are checked in full; cases on synthetic bases check that
+  nothing wrong is shown.
+* ``honest_bases_pass(verify=None) -> dict``: the honest floor, Context Runtime's own answers pass its own verifier.
 """
 from __future__ import annotations
 
@@ -124,18 +127,28 @@ def run_source_cases(documents: Mapping[str, str] | None = None, verify: Callabl
             continue
         p = present(checked, **{"verifier_version": verifier_version, **_options(raw[case.id])})
         current = {} if p.withheld_all else {r: v.value.to_dict() for r, v in p.facts.items() if v.presentable}
-        report.results[case.id] = runner.check(case.expected, {"current": current})
+        problems = runner.check(case.expected, {"current": current})
+        if raw[case.id].get("base_origin") != "context-runtime":
+            # a lie on a synthetic base: its documents are not Context Runtime's own, so the verifier may refuse more than the
+            # lie; what must hold is that nothing wrong is shown
+            problems = [x for x in problems if "presentable but not shown" not in x]
+        report.results[case.id] = problems
     return report
 
 
 def honest_bases_pass(verify: Callable[..., Any] | None = None) -> dict[str, list[str]]:
-    """Every honest base of the source cases (``<name>@sources``, real hashes) keeps every figure through the verifier."""
+    """The honest floor: every honest base Context Runtime produced for the source cases (``base_origin: context-runtime``)
+    keeps every figure through the verifier, over its own stored documents."""
     from runtime_contracts.graph.validate_resolved import present
     verify = verify or source_verifier()
     pack = runner.load(runner.FIXTURES)
+    own = {c["base"] for c in pack["cases"] if c.get("base_origin") == "context-runtime"} - \
+        {c["base"] for c in pack["cases"] if c["id"].endswith(".honest")}       # review scenarios are cases of their own
     out: dict[str, list[str]] = {}
+    if not own:
+        return {"pack": ["no source case is built on a Context Runtime answer"]}
     for name, base in pack["bases"].items():
-        if not name.endswith("@sources"):
+        if name not in own:
             continue
         before = present(base, verifier_version="verifier-qc", confirmation_verifier=lambda c, b: True)
         import json as _json

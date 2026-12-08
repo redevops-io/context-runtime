@@ -73,8 +73,9 @@ def test_the_source_cases_need_the_document_text():
     report = cp.run_source_cases(verify=_text_at_offsets)
     assert report.results
     # what needs more than the texts: a clause's words (precedence direction), the instruments' dated headings (signing
-    # order) and the family's stored documents as a whole (a revocation left out)
-    needs_more = ("precedence_moved", "lifecycle.signing.", "lifecycle.undated.", "of_revocation_dropped")
+    # order) and the family's stored documents as a whole (a revocation left out; the review scenarios, which only a reading
+    # of the whole family settles)
+    needs_more = ("precedence_moved", "lifecycle.signing.", "lifecycle.undated.", "of_revocation_dropped", ".honest")
     assert all(any(x in k for x in needs_more) for k in report.failures), report.summary()
 
 
@@ -84,5 +85,18 @@ def test_the_source_verifier_catches_every_source_only_lie():
     """Every source-only lie (self-consistent value lies, a confirmation recomputed over altered evidence, the precedence
     direction of a1-rule) is withheld after verify_response_against_sources; every honest figure beside it stays."""
     report = cp.run_source_cases()
-    assert report.results and not report.failures, report.summary()
+    lies = {k: v for k, v in report.failures.items() if not k.endswith(".honest")}
+    assert report.results and not lies, lies
     assert cp.honest_bases_pass() == {}
+
+
+@needs_decisions
+@pytest.mark.skipif(cp.source_verifier() is None, reason="context_runtime.contracts.verify_response_against_sources not present")
+@pytest.mark.xfail(strict=True, reason="review blockers B2 (an amendment in another folder with a party-name variant) and B3 (a "
+                                       "derived formula in a separate sentence) are being fixed in #117")
+def test_the_review_scenarios_never_present_the_stale_figure():
+    """Each review scenario (a named document set): Context Runtime's answer through its source verifier never presents the
+    figure a reader gets by missing the scenario's point, and keeps every other figure."""
+    report = cp.run_source_cases()
+    scenarios = {k: v for k, v in report.results.items() if k.endswith(".honest")}
+    assert scenarios and not any(scenarios.values()), scenarios
