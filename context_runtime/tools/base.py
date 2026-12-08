@@ -12,7 +12,20 @@ is :mod:`context_runtime.tools.authz`.
 """
 from __future__ import annotations
 
-from agent_harness.tools import (  # noqa: F401  (re-exports)
+try:
+    import agent_harness.tools  # noqa: F401
+except ModuleNotFoundError as exc:                           # the `agents` extra is not installed
+    if exc.name != "agent_harness" and not (exc.name or "").startswith("agent_harness."):
+        raise
+    # Still a ModuleNotFoundError named agent_harness, so a caller that guards this import with `except ImportError` (or reads
+    # `exc.name`) behaves as before; only the message says what to install. contract facts (context_runtime.contracts) and the
+    # source verifier never import this module.
+    raise ModuleNotFoundError(
+        "context_runtime.tools needs agent-harness, which is not installed: it is the optional `agents` extra "
+        "(pip install 'context-runtime[agents]'). Contract facts (context_runtime.contracts) do not need it.",
+        name="agent_harness") from exc
+
+from agent_harness.tools import (  # noqa: F401, E402  (re-exports)
     ACTIONS,
     ApprovalPolicy,
     Approver,

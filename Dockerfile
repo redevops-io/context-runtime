@@ -10,8 +10,8 @@ WORKDIR /app
 COPY pyproject.toml README.md ./
 COPY context_runtime ./context_runtime
 RUN pip install --no-cache-dir "fastapi>=0.110" "uvicorn>=0.29" "httpx>=0.27" "pyyaml>=6.0"
-# agent-harness is a base dependency of context_runtime (tools/base.py re-exports its tool contract), so the
-# application does not import without it. Pinned to the same commit as pyproject.toml, from the commit's
+# agent-harness is the `agents` extra of context_runtime (tools/base.py re-exports its tool contract), and the
+# control plane does not import without it. Pinned to the same commit as pyproject.toml, from the commit's
 # source archive (no git in this image) and verified against the archive's sha256.
 # tests/test_container.py checks that this commit equals the one in pyproject.toml.
 ARG AGENT_HARNESS_COMMIT=1259d1b338e80414b32b863bcc97a0db93db8cd2

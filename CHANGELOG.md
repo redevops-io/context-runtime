@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+## 0.7.1 — 2026-12-08
+
+Notes: [docs/release-0.7.1.md](docs/release-0.7.1.md).
+
+### Changed
+- agent-harness is the optional `agents` extra instead of a base dependency. The base install needs only pyyaml; contract
+  facts (`context_runtime.contracts`, with the `graph` extra) and the source verifier import and resolve without agent-harness.
+  The `test`, `dev` and `control-plane` extras carry the same agent-harness pin, so those installs are unchanged.
+- Without agent-harness, importing `context_runtime.tools` (and every module built on it: `integrations.*`,
+  `compression.transcript`, `control_plane`) raises `ModuleNotFoundError` naming the `agents` extra; `exc.name` is still
+  `agent_harness`.
+### Added
+- A CI job, "contracts (no agent-harness)", installs `.[graph]` only and runs `tests/test_contracts_without_agent_harness.py`.
+
 ## 0.7.0 — 2026-12-08
 
 Notes: [docs/release-0.7.0.md](docs/release-0.7.0.md).

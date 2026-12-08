@@ -242,3 +242,26 @@ jobs:
           platform: macos-26-arm64
           url: ${{ vars.QA_DASHBOARD_URL }}
           token: ${{ secrets.QA_DASHBOARD_TOKEN }}
+
+  # The install an embedding application ships (the agentic-os desktop sidecar): the base dependencies and the `graph` extra, WITHOUT
+  # the `agents` extra (agent-harness). Contract facts and the source verifier must import and resolve here; the tool layer must name
+  # the extra it needs. --noconftest: the suite's conftest installs a tool authorizer, which needs agent-harness.
+  contracts-without-agent-harness:
+    name: "contracts (no agent-harness)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065  # v5
+        with:
+          python-version: "3.12"
+      - name: Install (base + graph extra, no agents extra)
+        run: python -m pip install -e ".[graph]" pytest
+      - name: agent-harness is not installed
+        run: python -c "import importlib.util as u, sys; sys.exit('agent-harness is installed' if u.find_spec('agent_harness') else 0)"
+      - name: pip check
+        run: python -m pip check
+      - name: Test
+        env:
+          CR_REQUIRE_NO_AGENT_HARNESS: "1"
+        run: python -X warn_default_encoding -m pytest tests/test_contracts_without_agent_harness.py --noconftest -p no:cacheprovider -v -rs
