@@ -148,6 +148,7 @@ mission-runtime line has since shipped — the v6 mission cockpit is live at dem
 
 ```bash
 pip install -e .                 # core (offline stub path, zero heavy deps)
+pip install -e ".[agents]"       # the tool layer (context_runtime.tools, integrations, control plane): agent-harness
 pip install -e ".[litellm]"      # real models across 100+ providers
 pip install -e ".[rag]"          # redevops-rag — single-hop hybrid retrieval
 pip install -e ".[hipporag]"     # HippoRAG — multi-hop graph retrieval (the planner picks per query)

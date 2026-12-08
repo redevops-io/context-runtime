@@ -1,28 +1,34 @@
 [project]
 name = "context-runtime"
-version = "0.7.0"
+version = "0.7.1"
 description = "Context Runtime — a database query planner for LLM context. The runtime decides what a model sees before it answers."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "AGPL-3.0-or-later WITH Commons-Clause" }
-# v0.1 core runs fully offline with the stub plugins. agent-harness (tool contract, approval gate) is
-# standard-library only, so it adds no transitive dependencies. Pinned to a commit; bump deliberately.
-# The floor is the commit that puts the risk class on the registration: the integrations pass action= to
-# ToolSpec and call registry.classification()/validate(), and tools/authz.py hands the registry a plane built
+# v0.1 core runs fully offline with the stub plugins. The base install needs only pyyaml: contract-fact extraction and
+# resolution (context_runtime.contracts, with the `graph` extra) and the source verifier import nothing else, and that is the
+# set an embedding application such as the agentic-os desktop sidecar ships.
+dependencies = [
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+# The tool layer: context_runtime.tools (contract, registry, approval gate, re-exported from agent-harness), every module built
+# on it (integrations.*, compression.transcript, control_plane) and the agent-harness integration. agent-harness is standard-
+# library only, so it adds no transitive dependencies. Without this extra those modules raise ImportError naming it.
+# Pinned to a commit; bump deliberately. The floor is the commit that puts the risk class on the registration: the integrations
+# pass action= to ToolSpec and call registry.classification()/validate(), and tools/authz.py hands the registry a plane built
 # from Authorization/PolicyReason — all of which arrive with the authz line (C1 fail-closed, C2 risk class).
 # It then has to reach the commit that adds engine_authorizer_of: a tenant that names no authorizer inherits
 # the process default, and below that commit the registry reads a platform plane's "allowed" as silence and
 # denies the call it was just granted. The pin is one commit past the last thing this repository calls,
 # because what it depends on now is what the engine does with what it was handed.
-dependencies = [
-    "pyyaml>=6.0",
-    "agent-harness @ git+https://github.com/redevops-io/agent-harness.git@1259d1b338e80414b32b863bcc97a0db93db8cd2",
-]
-
-[project.optional-dependencies]
+# The same pin is repeated in `test`, `dev` and `control-plane`, which need the tool layer too.
+agents = ["agent-harness @ git+https://github.com/redevops-io/agent-harness.git@1259d1b338e80414b32b863bcc97a0db93db8cd2"]
 # What the test suite needs beyond the base install: pytest, numpy (vector / multimodal / video tests) and httpx (the MCP client).
 # Tests that need a dependency skip when it is absent; CI installs this extra so none of them is skipped there.
-test = ["pytest>=8", "numpy>=1.24", "httpx>=0.27"]
+test = ["pytest>=8", "numpy>=1.24", "httpx>=0.27",
+        "agent-harness @ git+https://github.com/redevops-io/agent-harness.git@1259d1b338e80414b32b863bcc97a0db93db8cd2"]
 # The MCP client (context_runtime.tools.mcp) talks HTTP through httpx.
 mcp = ["httpx>=0.27"]
 # Real model transport across 100+ providers (the ModelPlugin binding).
@@ -100,8 +106,9 @@ aws = ["boto3>=1.34", "sqlglot>=25,<31"]
 otel = ["opentelemetry-sdk>=1.20"]
 langfuse = ["langfuse>=2.0"]
 # The control plane (fleet dashboard + API over the ModuleTenant fleet).
-control-plane = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27"]
-dev = ["pytest>=8.0", "ruff>=0.7"]
+control-plane = ["fastapi>=0.110", "uvicorn>=0.29", "httpx>=0.27",
+                 "agent-harness @ git+https://github.com/redevops-io/agent-harness.git@1259d1b338e80414b32b863bcc97a0db93db8cd2"]
+dev = ["pytest>=8.0", "ruff>=0.7", "agent-harness @ git+https://github.com/redevops-io/agent-harness.git@1259d1b338e80414b32b863bcc97a0db93db8cd2"]
 
 [project.scripts]
 context-runtime = "context_runtime.runtime.cli:main"
