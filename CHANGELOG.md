@@ -2,6 +2,37 @@
 
 ## Unreleased
 
+## 0.7.0 — 2026-12-08
+
+Notes: [docs/release-0.7.0.md](docs/release-0.7.0.md).
+
+### Added
+- Contracts: model-assisted reading (P5). A local model maps value sentences no rule read to contract slots at index time;
+  every proposal is verified deterministically and sets a value only after a named person's signed, verified confirmation.
+- Contracts: answers are checked against the stored documents before they are returned; each presenting fact is re-derived
+  from the documents by the rules, and its decision must name every document of its family.
+### Changed
+- Contracts: amendments, statements of work, exhibits, schedules and notices are linked to their agreement from the forms
+  real documents use (heading "… TO <agreement>", recitals described in words with a date, initials, contract ids in words);
+  a reference that does not resolve to exactly one base keeps the document an unknown member and its figures withheld.
+- Contracts: a part, subsidiary instrument or notice changes only the slots it names; another agreement between the same
+  parties is left out only when it never refers to this one or its terms.
+- Contracts: a bare "$" takes the family's one stated dollar currency or is withheld; date-named slots take date values.
+- Contracts: a derived figure is withheld while an input it names changes, unless it is recomputed by reference.
+- Contracts: revocation, expiry and withdrawal are read only from whole-sentence templates (runtime-contracts v0.3.20);
+  precedence wording with a negation, exception, scope or time limit, and a heading with two signing dates, are withheld.
+- Contracts: resolution never reads the wall clock; `link_scope(..., clock=...)` injects one.
+- Contracts: a sentence no rule read that refers to an instrument of the contract, and a document of the reader scope that
+  could belong to the contract but is not a member, withhold the slots they could change (fail closed).
+- The `graph` and `context-state` extras pin runtime-contracts v0.3.20.
+### Fixed
+- Contracts: an effect phrase no longer makes the rest of its sentence count as read.
+- Contracts: a document in another folder no longer makes the verifier drop every figure.
+- Contracts: a genuine amendment in another folder is no longer set aside because its parties are spelled differently.
+- Contracts: a derivation stated in another sentence or clause ("This amount is calculated as …") withholds the derived figure
+  while an input changes.
+- CI: the graph tests run once and are checked from the suite's report.
+
 ## 0.6.0 — 2026-12-06
 
 Notes: [docs/release-0.6.0.md](docs/release-0.6.0.md).
