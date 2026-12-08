@@ -155,6 +155,15 @@ def never_executed(inst) -> bool:
     return not inst.is_executed and inst.title_source == "heading" and bool(_NOT_EXECUTED_HEADING.search(inst.title or ""))
 
 
+def foreign_by_folder(doc_folder: str, base_folder: str, doc_parties: Sequence[str], base_parties: Sequence[str]) -> bool:
+    """Decision S2's intent, kept with parties and the reader scope (I7/I11 need no folder restriction on links): a document in
+    another folder than the base's that states its own parties, other than the base's, is another contract's. It never casts
+    doubt on this family. In the base's own folder, or stating no parties, it is still read by :func:`could_belong`. Shared by
+    the scope builder and the source verifier."""
+    from .link import _parties
+    return bool(doc_folder != base_folder and _parties(doc_parties) and _parties(doc_parties) != _parties(base_parties))
+
+
 def is_other_base(inst, base_inst) -> bool:
     """The document is itself the base of another contract (decision 2 of 2026-12-08): an executed agreement with its own heading
     naming a different agreement title, its own signing date and its own parties block, and no reference to any agreement it

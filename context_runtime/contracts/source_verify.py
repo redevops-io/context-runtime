@@ -231,9 +231,14 @@ def fact_problems(fact: Dict[str, Any], documents: Mapping[str, str]) -> List[st
     return out
 
 
-def verify_response_against_sources(response: Any, documents: Mapping[str, str]) -> Optional[Dict[str, Any]]:
+def verify_response_against_sources(response: Any, documents: Mapping[str, str],
+                                    locations: Optional[Mapping[str, Tuple[str, str]]] = None) -> Optional[Dict[str, Any]]:
     """``response`` (an ``aos.resolution-response/v1`` wire) with every fact whose evidence does not hold against the stored
     ``documents`` (content sha256 -> text) dropped, with its decision and quoted lines; None when the response cannot be read.
+    ``locations`` (content sha256 -> (registration, path)), when the caller knows them, places every stored document in its own
+    folder, so membership is decided exactly as the producer decided it (the shared rules of :mod:`.unread` and :mod:`.link`).
+    Without it a document the answer never names is placed in the base's folder and a folder with no placed document is not
+    available (fail closed).
     Context Runtime runs it on every answer it emits (:func:`.context.resolve_response`); a consumer or a conformance runner
     can run it again."""
     if not isinstance(response, dict) or not isinstance(response.get("context"), dict):
@@ -246,7 +251,7 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
     for d in response["decisions"]:
         if isinstance(d, dict) and isinstance(d.get("inputs"), dict):
             inputs.setdefault(d.get("fact_ref"), set()).update(x for x in d["inputs"].get("documents", []) if isinstance(x, str))
-    again = rederive(response, documents) if any(isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
+    again = rederive(response, documents, locations) if any(isinstance(f, dict) and f.get("status") in ("in_force", "deleted")
                                                  for f in facts) else {}
     keep, dropped = [], set()
     for f in facts:
@@ -278,7 +283,7 @@ def verify_response_against_sources(response: Any, documents: Mapping[str, str])
             if ref in again and not again[ref][2] <= (inputs.get(ref, set()) | cited):
                 dropped.add(ref)            # the fact's own decision does not depend on every document of its family (per fact)
                 continue
-            if _family_gap(f, inputs.get(ref, set()), documents):
+            if _family_gap(f, inputs.get(ref, set()), documents, locations):
                 dropped.add(ref)            # a stored document that could belong to the agreement and that the fact leaves out
                 continue
             if lifecycle_problem(f, documents):
@@ -310,7 +315,8 @@ def source_verifier(documents: Mapping[str, str]):
 _REDERIVE_CACHE: "Dict[Any, Any]" = {}
 
 
-def _sources_of(response: Dict[str, Any], documents: Mapping[str, str]) -> Optional[Tuple[Any, Dict[str, Dict[str, str]]]]:
+def _sources_of(response: Dict[str, Any], documents: Mapping[str, str],
+                locations: Optional[Mapping[str, Tuple[str, str]]] = None) -> Optional[Tuple[Any, Dict[str, Dict[str, str]]]]:
     """Where each stored document sits (registration, path), from the answer's own refs and analysis; a stored document the
     answer never names sits in the base's registration under a path of its own. None when the reader scope cannot be read."""
     ctx = response["context"]
@@ -337,13 +343,20 @@ def _sources_of(response: Dict[str, Any], documents: Mapping[str, str]) -> Optio
         return None
     home = regs[0]
     out: Dict[str, Dict[str, str]] = {}
+    if locations is not None:
+        # every stored document in the folder it is registered in; a folder of the reader scope holding none is empty, not unknown
+        for s in reader.scopes:
+            out.setdefault(s.subject, {})
     for sha, text in documents.items():
-        reg, path = where.get(sha, (home, ""))
+        reg, path = (locations or {}).get(sha) or where.get(sha, (home, ""))
+        if locations is not None and sha in locations and reg not in out:
+            continue                                                # a document of a folder outside the reader scope
         out.setdefault(reg, {})[path or f"unlisted-{sha[:16]}.txt"] = text
     return reader, out
 
 
-def rederive(response: Dict[str, Any], documents: Mapping[str, str]) -> Dict[str, Any]:
+def rederive(response: Dict[str, Any], documents: Mapping[str, str],
+             locations: Optional[Mapping[str, Tuple[str, str]]] = None) -> Dict[str, Any]:
     """Each presenting fact of ``response`` resolved again from the stored ``documents`` by the deterministic rules (rule
     extractor, linker, resolver and the runtime-contracts constructors; no model, no confirmation, and analysis completeness
     not consulted: what the documents' rules say the figure is). ``{slot_ref: (status, wire value | None)}``; a slot the
@@ -353,7 +366,7 @@ def rederive(response: Dict[str, Any], documents: Mapping[str, str]) -> Dict[str
     from .graph import build
     from .resolve import INCOMPLETE, resolve_events
     from .scope import RegistrationFacts, link_scope
-    got = _sources_of(response, documents)
+    got = _sources_of(response, documents, locations)
     if got is None:
         return {}
     reader, regs = got
@@ -498,7 +511,8 @@ def __source_lifecycle_uncached(documents: Mapping[str, str]) -> List[Tuple[str,
     return [found[i] for i in range(len(found)) if acting(i)]
 
 
-def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str]) -> bool:
+def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str],
+                locations: Optional[Mapping[str, Tuple[str, str]]] = None) -> bool:
     """Family membership from the SOURCE, for every fact (third #117 review HIGH-2, the A07 rule): a stored document the fact's
     own decision does not depend on withholds the fact when an acting lifecycle sentence of it (read with the templates) targets an
     instrument the fact relies on, or when it could belong to the fact's agreement (:func:`.unread.could_belong`: the same
@@ -513,14 +527,14 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
     for src, target in _source_lifecycle(documents):
         if src in rest and target in cited:
             return True
-    base = None
+    base, base_sha = None, ""
     for sha in sorted(cited):
         doc = documents.get(sha)
         if doc is None:
             continue
         fx = _extract(doc)
         if not [b for b in fx.instrument.base_refs if b.evidence != "mention"]:
-            base = fx
+            base, base_sha = fx, sha
             break
     if base is None:
         return True                                                  # the base cannot be told: nothing is proved unrelated
@@ -533,6 +547,9 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
         inst = _extract(doc).instrument
         if U.never_executed(inst):
             continue
+        if locations is not None and sha in locations and base_sha in locations and \
+                U.foreign_by_folder(locations[sha][0], locations[base_sha][0], inst.parties, base.instrument.parties):
+            continue                                                 # the scope builder's own rule (S2 intent)
         own = inst.title_span
         ok, _keys = U.could_belong(doc, inst.parties, base.instrument.title, base.instrument.parties, base.instrument.executed or "",
                                    clauses, terms, (own.start, own.end) if own is not None else None,

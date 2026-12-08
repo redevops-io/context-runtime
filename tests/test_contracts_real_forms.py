@@ -233,3 +233,70 @@ def test_a_mention_below_the_heading_never_demotes_a_base():
     base = MSA.replace("1.1 DAY RATE:", "Subject to the Data Processing Schedule, Supplier stores data in the chosen region.\n\n"
                                         "Customer data stays in the region.\n\n1.1 DAY RATE:")
     assert member({"msa.txt": base}, "msa.txt").role == "base"
+
+
+# ------------------------------------------------------------------------------------------------ release blocker: other folders
+A1_DAY = ("AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 " + PARTIES + "\n\n"
+          "1. The Day Rate is amended to USD 2,600.\n")
+OTHER_FOLDERS = {
+    "letter": {"letter.txt": "Dear team, the office will be closed on Friday.\n"},
+    "other_amendment": {"x.txt": "AMENDMENT No. 1 TO SUPPLY AGREEMENT\n\nMade on March 1, 2023 between Birch Data Ltd and Oak "
+                                 "Freight Inc.\n\n1. The Price is amended to USD 9.\n"},
+    "note": {"note.txt": "Remember to file the invoices before the end of the month.\n"},
+}
+
+
+def _answered(regs, as_of="2023-06-01"):
+    """(what the producer resolves as presentable, what survives the source verifier) over a reader scope of folders."""
+    from runtime_contracts.graph.validate_resolved import response
+    snap, rs = snap_of(None, regs)
+    refs = [X.slot_ref(sd.family_ref, sd.key) for sd in snap.slots.values() if "§" not in sd.key]
+    ctx = resolve_context(refs, rs, as_of, snap)
+    mine = {(f.slot.key, f.value.raw if f.value is not None else None) for f in ctx.facts if f.status.value in ("in_force", "deleted")}
+    out = resolution_response(ctx, snap)
+    kept = {(f["slot"]["key"], (f.get("value") or {}).get("raw")) for f in out["context"]["facts"]
+            if f["status"] in ("in_force", "deleted")}
+    return mine, kept, snap
+
+
+def test_an_unrelated_folder_never_changes_or_withholds_a_figure():
+    alone_mine, alone_kept, _ = _answered({"a": {"msa.txt": MSA, "a1.txt": A1_DAY}})
+    assert alone_mine == alone_kept and ("day rate", "USD 2,600") in alone_kept
+    for name, folder in OTHER_FOLDERS.items():
+        mine, kept, _ = _answered({"a": {"msa.txt": MSA, "a1.txt": A1_DAY}, "b": folder})
+        assert mine == kept == alone_kept, name
+
+
+def test_a_genuine_unlinked_family_document_still_withholds_in_both_paths():
+    # an addendum between the same parties that names no agreement (the A07 form): it could belong, so the slot it names is
+    # withheld by the producer, and the verifier never presents it either
+    addendum = ("PRICING ADDENDUM No. 1\n\nDated 30 January 2025 " + PARTIES + "\n\n"
+                "1. The Day Rate is USD 2,900 for orders above 100 days.\n")
+    for regs in ({"a": {"msa.txt": MSA, "add.txt": addendum}}, {"a": {"msa.txt": MSA}, "b": {"add.txt": addendum}}):
+        mine, kept, _ = _answered(regs)
+        assert not any(k == "day rate" for k, _v in mine | kept)
+        assert kept <= mine
+
+
+def test_producer_and_verifier_decide_family_membership_identically_over_mixed_reader_scopes():
+    from context_runtime.contracts.source_verify import rederive
+    from runtime_contracts.graph.validate_resolved import response
+    sow = "STATEMENT OF WORK No. 1 under the Master Services Agreement\n\nThe Notice Period for this project is 10 days.\n"
+    scopes = [{"a": {"msa.txt": MSA, "a1.txt": A1_DAY, "sow.txt": sow}, **{k: v for k, v in OTHER_FOLDERS.items()}},
+              {"a": {"msa.txt": MSA, "sla.txt": SLA}, "b": {"a1.txt": A1_DAY}},
+              {"a": {"msa.txt": MSA}, "b": {"a1.txt": A1_DAY, "sow.txt": sow}, "c": OTHER_FOLDERS["other_amendment"]}]
+    for regs in scopes:
+        snap, rs = snap_of(None, regs)
+        refs = [X.slot_ref(sd.family_ref, sd.key) for sd in snap.slots.values() if "§" not in sd.key]
+        ctx = resolve_context(refs, rs, "2023-06-01", snap)
+        wire = response(ctx, decisions_of(snap, ctx))
+        documents = {sha: text for (_r, _p), (sha, text) in snap.documents.items()}
+        locations = {sha: (r, p) for (r, p), (sha, _t) in snap.documents.items()}
+        again = rederive(wire, documents, locations)
+        for sid, sd in snap.slots.items():
+            ref = X.slot_ref(sd.family_ref, sd.key)
+            if ref in again:
+                assert again[ref][2] == frozenset(sha for _r, _p, sha in snap.families[sid[0]].documents), (regs.keys(), sd.key)
+        mine = {f.slot.key for f in ctx.facts if f.status.value in ("in_force", "deleted")}
+        kept = {f["slot"]["key"] for f in resolution_response(ctx, snap)["context"]["facts"] if f["status"] in ("in_force", "deleted")}
+        assert mine == kept and mine

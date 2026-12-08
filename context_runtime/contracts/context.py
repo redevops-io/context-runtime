@@ -226,13 +226,16 @@ def resolution_response(ctx: ResolvedContext, snapshot: Optional[ScopeSnapshot] 
     documents (:func:`.source_verify.verify_response_against_sources`; ``documents``, content sha256 -> text, may be given
     instead) before it is returned: a fact whose evidence does not hold is dropped, never presented."""
     wire = response(ctx, decisions_of(snapshot, ctx) if snapshot is not None else _decisions_from_context(ctx))
+    locations = None
     if documents is None and snapshot is not None:
-        # the WHOLE reader scope's stored documents, not only the producer's family: the verifier decides membership itself
+        # the WHOLE reader scope's stored documents, not only the producer's family: the verifier decides membership itself,
+        # with the folder each document is registered in (the same reader scope the producer linked)
         documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items()}
+        locations = {sha: (reg, path) for (reg, path), (sha, _text) in snapshot.documents.items()}
     if documents is None:
         return wire
     from .source_verify import verify_response_against_sources
-    return verify_response_against_sources(wire, documents)
+    return verify_response_against_sources(wire, documents, locations)
 
 
 def resolve_response(question_or_slots: SlotSelector, reader_scope: X.ReaderScope, as_of: str, snapshot: ScopeSnapshot,
