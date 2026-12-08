@@ -530,9 +530,12 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
     for sha in rest:
         doc = documents[sha]
         inst = _extract(doc).instrument
+        if U.never_executed(inst):
+            continue
         own = inst.title_span
         ok, _keys = U.could_belong(doc, inst.parties, base.instrument.title, base.instrument.parties, base.instrument.executed or "",
-                                   clauses, terms, (own.start, own.end) if own is not None else None)
+                                   clauses, terms, (own.start, own.end) if own is not None else None,
+                                   U.is_other_base(inst, base.instrument))
         if ok:
             return True
     return False

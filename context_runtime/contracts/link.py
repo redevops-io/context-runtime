@@ -7,6 +7,12 @@ Membership (who belongs to which contract family) is established only by the ins
   made on January 15, 2022"), and exactly one instrument has that title and date;
 * ``parties``: it names the instrument by title together with that instrument's parties, all of them;
 * ``contract_id``: it carries the contract identifier the base declares for itself;
+* ``titled``: its heading or an opening recital names the agreement it belongs to without a date ("AMENDMENT No. 1 TO RIG CHARTER
+  AGREEMENT", "STATEMENT OF WORK No. 1 under the MSA", "This SLA forms part of the Master Services Agreement"), by its title, the
+  title's initials or the title of a restated agreement, and exactly one family base of the set answers to it. A dated reference
+  described in words ("a testing services agreement dated 9 January 2024", "the Agreement dated …") is ``dated`` when exactly
+  one base of the set was signed on that date and its title carries the reference's kind word. Any other number of candidates
+  leaves the instrument an unknown member (its figures withheld);
 * ``mutual``: it names the instrument by title only, exactly one instrument of the set has that title, **and** an instrument
   already in that family names this one by its title (an exhibit the base cites, a notice the amendment waits for).
 
@@ -21,6 +27,7 @@ amender signed before its target is refused. Nothing is related by shared values
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Sequence, Tuple
 
@@ -30,6 +37,11 @@ from . import text as T
 from .model import Change, DocumentFacts, Instrument, Span
 
 MAX_CHAIN = 8
+#: Roles whose instruments change only the slots they name (a part of the base, a subsidiary instrument, a notice): their value
+#: sentences are not read as possible changes of every slot of the same kind, only of the slots whose terms they name.
+ROLE_LIMITED = ("part", "subsidiary", "notice")
+#: Membership evidence that establishes an instrument as a member (the others are measurement-only policy rules).
+ESTABLISHED = ("heading", "dated", "contract_id", "titled")
 #: The version of the linking rules (family membership, slots, targets). Cached P5 outcomes are keyed by it.
 LINKER_VERSION = "linker-qb"   # "1", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
@@ -41,6 +53,7 @@ class Membership:
     evidence: str               # heading | dated | contract_id; with a policy flag: parties | mutual | title_only
     span: Optional[Span]
     named: str = ""             # the instrument its own words named (the base, a restatement, another member)
+    role: str = ""              # base | amending | part | subsidiary | notice | other (by the instrument's kind, :func:`role_of`)
 
 
 @dataclass(frozen=True)
@@ -148,8 +161,69 @@ def title_matches(ref_title: str, inst: Instrument) -> bool:
     return a == b or (len(short.split()) >= 2 and long_.startswith(short + " "))
 
 
+def _initials(title: str) -> str:
+    ws = [w for w in T.norm_title(title).split() if w not in ("of", "and", "the", "for", "to", "a", "an")]
+    return "".join(w[0] for w in ws) if len(ws) >= 2 else ""
+
+
+def names_base(ref_title: str, inst: Instrument) -> bool:
+    """A reference names a family base: its title (:func:`title_matches`); the title's initials written as one capitalised word
+    ("the MSA" for MASTER SERVICES AGREEMENT); or the title of the agreement a restatement restates ("the Management Services
+    Agreement" for AMENDED AND RESTATED MANAGEMENT SERVICES AGREEMENT). General drafting forms of a short name."""
+    if title_matches(ref_title, inst):
+        return True
+    r = ref_title.strip()
+    if re.fullmatch(r"[A-Z]{2,6}", r) and _initials(inst.title) == r.lower():
+        return True
+    b = T.norm_title(inst.title)
+    m = re.match(r"amended and restated (.+)$", b)
+    return bool(m and len(m.group(1).split()) >= 2 and T.norm_title(ref_title) == m.group(1))
+
+
+#: Words that make a reference generic: it names a kind of instrument, never one instrument ("the Agreement", "the Contract").
+_GENERIC = {"agreement", "contract", "letter", "licence", "license", "lease", "note", "terms", "charter", "deed", "instrument",
+            "document"}
+
+
+def _kind_word(ref_title: str) -> str:
+    ws = T.norm_title(ref_title).split()
+    return ws[-1] if ws else ""
+
+
+_SUBSIDIARY = re.compile(r"\b(?:statement\s+of\s+work|sow|work\s+order|order\s+form|purchase\s+order|task\s+order|service\s+order)\b", re.I)
+
+
+def role_of(inst: Instrument, is_base: bool) -> str:
+    """The role of a member by its kind: the base; an amending instrument (amendment, restatement); a part of the base (an
+    exhibit, schedule, annex, appendix or rate card); a subsidiary instrument (a statement of work or order: it changes only the
+    slots it names); a notice (a condition or satisfaction where it says so); other."""
+    if is_base:
+        return "base"
+    if inst.kind in ("amendment", "restatement"):
+        return "amending"
+    if inst.kind == "exhibit":
+        return "part"
+    if inst.kind == "notice":
+        return "notice"
+    if _SUBSIDIARY.search(inst.title or ""):
+        return "subsidiary"
+    return "other"
+
+
+#: Company-form words and leading articles that one party's name carries in one instrument and not in another ("Acme Corp." /
+#: "Acme Corporation", "the parties Acme Inc."); names compare without them.
+_COMPANY_FORMS = {"inc", "incorporated", "llc", "l", "ltd", "limited", "plc", "corp", "corporation", "co", "company", "lp", "llp",
+                  "gmbh", "ag", "ab", "as", "asa", "bv", "nv", "sa", "sas", "srl", "pty", "pte", "the", "parties", "party", "group"}
+
+
+def party_key(name: str) -> str:
+    ws = [w for w in T.norm(re.sub(r"\([^()]*\)", " ", name)).split() if w not in _COMPANY_FORMS]
+    # a plural and a singular spelling of one word name the same party ("Life Science Corp." / "Life Sciences Corp.")
+    return " ".join(w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w for w in ws)
+
+
 def _parties(names: Sequence[str]) -> Tuple[str, ...]:
-    return tuple(sorted({T.norm(n) for n in names if T.norm(n)}))
+    return tuple(sorted({party_key(n) for n in names if party_key(n)}))
 
 
 def _executed(f: DocumentFacts) -> bool:
@@ -182,8 +256,8 @@ def _same_type(a: TypedValue, b: TypedValue) -> bool:
 def _membership(L: Linked) -> None:
     facts = L.facts
     for p, f in sorted(facts.items()):
-        if _is_base(f) and not f.instrument.base_refs:
-            L.memberships[p] = Membership(p, p, "heading", f.instrument.title_span or f.instrument.executed_span)
+        if _is_base(f) and not f.instrument.base_refs or _is_root_restatement(facts, p, f):
+            L.memberships[p] = Membership(p, p, "heading", f.instrument.title_span or f.instrument.executed_span, role="base")
     for _round in range(MAX_CHAIN):
         changed = False
         for p, f in sorted(facts.items()):
@@ -209,6 +283,32 @@ def _membership(L: Linked) -> None:
             L.unknown_memberships.append(UnknownMembership(p, tuple(cands), "ambiguous" if len(cands) > 1 else "not_established"))
 
 
+def _is_root_restatement(facts: Dict[str, DocumentFacts], p: str, f: DocumentFacts) -> bool:
+    """An executed restatement with its parties whose own words name no instrument of the set: the agreement it restates is not
+    in the set, so the restatement is the family's base (it states every term)."""
+    i = f.instrument
+    if i.kind != "restatement" or not i.is_executed or not i.executed or not _parties(i.parties):
+        return False
+    return not any(q != p and names_base(b.title, facts[q].instrument) for b in i.base_refs for q in facts)
+
+
+def _roots_named(L: Linked, p: str, title: str, date: str = "") -> List[str]:
+    """Family bases of the set (other than ``p``) that a reference names by title, initials or restated title (and date)."""
+    return sorted(q for q, m in L.memberships.items() if m.family == q and q != p and names_base(title, L.facts[q].instrument)
+                  and (not date or L.facts[q].instrument.executed == date))
+
+
+def _roots_dated(L: Linked, p: str, title: str, date: str) -> List[str]:
+    """Family bases signed on ``date`` whose title carries the reference's kind word ("a testing services agreement dated 9
+    January 2024" names the AGREEMENT signed that day). Only a reference that states a date resolves this way."""
+    kw = _kind_word(title)
+    if not date or kw not in _GENERIC:
+        return []
+    return sorted(q for q, m in L.memberships.items() if m.family == q and q != p and L.facts[q].instrument.executed == date
+                  and (kw in T.norm_title(L.facts[q].instrument.title).split()
+                       or kw in ("licence", "license") and {"licence", "license"} & set(T.norm_title(L.facts[q].instrument.title).split())))
+
+
 def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
     facts, i = L.facts, f.instrument
     if not i.is_executed or i.kind in ("base",) and not i.base_refs:
@@ -218,6 +318,18 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
         if b.evidence in ("heading", "recital") and b.date:
             hits = [q for q in _instruments_titled(facts, b.title, b.date) if q != p]
             kind = "dated"
+            if not hits:
+                hits = _roots_named(L, p, b.title, b.date) or _roots_dated(L, p, b.title, b.date)
+        elif b.evidence in ("heading", "recital") and not b.parties and not b.contract_id and \
+                (len(T.norm_title(b.title).split()) >= 2 or re.fullmatch(r"[A-Z]{2,6}", b.title.strip())) and \
+                T.norm_title(b.title) not in _GENERIC:
+            # a dateless reference in the heading or an opening recital: the base it names, if exactly one base of the set
+            hits = _roots_named(L, p, b.title)
+            kind = "titled"
+            # a reference that names a restatement only by the title it restates ("TO EMPLOYMENT AGREEMENT" for the AMENDED AND
+            # RESTATED EMPLOYMENT AGREEMENT) may amend the original instead: it counts only when signed after the restatement
+            hits = [q for q in hits if title_matches(b.title, facts[q].instrument) or _initials(facts[q].instrument.title) ==
+                    b.title.strip().lower() or (i.executed and facts[q].instrument.executed and i.executed > facts[q].instrument.executed)]
         elif b.parties and L.policy.parties:
             hits = [q for q in _instruments_titled(facts, b.title) if q != p
                     and _parties(facts[q].instrument.parties) == _parties(b.parties)]
@@ -249,11 +361,15 @@ def _membership_of(L: Linked, p: str, f: DocumentFacts) -> Optional[Membership]:
         return None
     m = next(iter(found.values()))
     fam_parties = _parties(facts[m.family].instrument.parties)
-    if i.parties and _parties(i.parties) != fam_parties:
-        return None
-    if m.span is None:
-        m = Membership(p, m.family, m.evidence, i.title_span or i.executed_span, m.named)
-    return m
+    if i.parties and fam_parties and _parties(i.parties) != fam_parties:
+        return None                       # parties it states for itself are another contract's
+    if m.evidence == "titled" and not fam_parties:
+        return None                       # a dateless reference needs a base that states its parties
+    da, db = i.executed, facts[m.family].instrument.executed
+    if m.evidence == "titled" and da and db and da < db:
+        return None                       # signed before the agreement it names: another agreement of that title
+    return Membership(p, m.family, m.evidence, m.span if m.span is not None else (i.title_span or i.executed_span), m.named,
+                      role_of(i, False))
 
 
 def _named_back(L: Linked, family: str, inst: Instrument) -> bool:

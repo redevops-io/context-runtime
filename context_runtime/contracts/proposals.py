@@ -71,7 +71,7 @@ from .verify import PROPOSED, REFUTED, VERIFIED_MODEL, VERIFIER_VERSION, Verifie
 
 PROPOSAL_OPS = ("set", "relative", "delete")
 #: Membership evidence that establishes an instrument as a family member (the linker's own words for it).
-ESTABLISHED = ("heading", "dated", "contract_id")
+from .link import ESTABLISHED, ROLE_LIMITED  # noqa: E402  (one list of establishing evidence)
 #: Instrument kinds that never carry a change of the family.
 NOT_AMENDING = ("base", "register")
 MAX_CANDIDATES_PER_DOCUMENT = 200
@@ -216,8 +216,9 @@ def candidates_of(L: Linked, documents: Mapping[str, Document]) -> Dict[str, Lis
     for p in sorted(L.memberships):
         fam = L.memberships[p].family
         f = L.facts[p]
-        if p == fam or not _established(L, p) or f.instrument.kind in NOT_AMENDING or p not in documents:
-            continue
+        if p == fam or not _established(L, p) or f.instrument.kind in NOT_AMENDING or p not in documents or \
+                L.memberships[p].role in ROLE_LIMITED:
+            continue                 # a part, subsidiary instrument or notice changes only the slots it names (scope's fail-closed reading)
         seen: Set[Tuple[int, int]] = set()
         rows: List[Candidate] = []
         hostile = addresses_a_reader(documents[p].text)

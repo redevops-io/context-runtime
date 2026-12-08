@@ -145,11 +145,36 @@ def _doc_profile(text: str) -> Tuple[str, frozenset, frozenset]:
     return _words(text), frozenset(iso for _s, _e, iso in T.dates_in(text)), refs
 
 
+#: A heading that says the document was never executed ("DRAFT …", "FORM OF …", "… (NOT EXECUTED)", "SPECIMEN …"): the general form
+#: of an unsigned draft or a form, which has no effect on any contract. Only the heading's own words count.
+_NOT_EXECUTED_HEADING = re.compile(r"\b(?:draft|form\s+of|not\s+executed|not\s+for\s+signature|specimen|template)\b", re.I)
+
+
+def never_executed(inst) -> bool:
+    """The document's own heading says it is a draft or a form that was never executed."""
+    return not inst.is_executed and inst.title_source == "heading" and bool(_NOT_EXECUTED_HEADING.search(inst.title or ""))
+
+
+def is_other_base(inst, base_inst) -> bool:
+    """The document is itself the base of another contract (decision 2 of 2026-12-08): an executed agreement with its own heading
+    naming a different agreement title, its own signing date and its own parties block, and no reference to any agreement it
+    belongs to."""
+    if inst.kind != "base" or not inst.is_executed or not inst.executed or inst.title_source != "heading" or inst.base_refs:
+        return False
+    if not [p for p in inst.parties if T.norm(p)]:
+        return False
+    return T.norm_title(inst.title) != T.norm_title(base_inst.title)
+
+
 def could_belong(doc_text: str, doc_parties: Sequence[str], base_title: str, base_parties: Sequence[str], base_date: str,
                  base_clauses: Iterable[str], terms: Dict[str, Sequence[str]],
-                 own_heading: Optional[Tuple[int, int]] = None) -> Tuple[bool, Optional[List[str]]]:
+                 own_heading: Optional[Tuple[int, int]] = None, other_base: bool = False) -> Tuple[bool, Optional[List[str]]]:
     """Whether a non-member document could belong to a family, and the slot keys it names (None: every slot). The document's own
-    heading (``own_heading``: its title span) is not a reference: another agreement of the same kind is not this one."""
+    heading (``own_heading``: its title span) is not a reference: another agreement of the same kind is not this one.
+
+    ``other_base`` (:func:`is_other_base`): the document is itself the base of another contract. It is left out only when it
+    contains no reference to this family's base (its title, initials or signing date) and none of this family's slot terms; the
+    same parties never decide either way, and neither do its own clause numbers (decision 2 of 2026-12-08)."""
     if own_heading is not None:
         doc_text = doc_text[:own_heading[0]] + " " + doc_text[own_heading[1]:]
     w, dates, refs = _doc_profile(doc_text)
@@ -162,6 +187,8 @@ def could_belong(doc_text: str, doc_parties: Sequence[str], base_title: str, bas
         bool(base_date and base_date in dates)
     clause_refs = bool(refs & {c for c in base_clauses if c})
     keys = sorted(k for k, forms in terms.items() if any(f and f" {f} " in w for f in forms))
+    if other_base:
+        same_parties = clause_refs = False
     if not (same_parties or names_base or clause_refs or keys):
         return False, []
     return True, (keys or None) if not (same_parties or names_base or clause_refs) else None

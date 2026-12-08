@@ -69,7 +69,7 @@ from runtime_contracts.graph.typed_value import TypedValue, ValueKind
 from ..activation import admits_event
 from . import text as T
 from .graph import RULE_EXTRACTOR, ContractGraph
-from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
+from .link import ESTABLISHED, ROLE_LIMITED, Linked, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
                         could_change, slot_kinds,
@@ -583,7 +583,7 @@ class _Builder:
                 if until:
                     S.expiry[q] = (self.item(f"{self.inst_ref(q)}#until", self.sentence(until[0].span), "change"),
                                    timing[q].expires)
-        established = {q for q, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")}
+        established = {q for q, m in L.memberships.items() if m.evidence in ESTABLISHED}
         verified_changes = {(c.path, c.index): c for c in changes if c.state == VERIFIED_RULE and c.path in established}
         refuted_changes = [c for c in changes if c.state != VERIFIED_RULE]
         resolved = {(r.path, r.index): r for r in L.resolved}
@@ -612,10 +612,11 @@ class _Builder:
                 if partial:
                     F.partial.append(f"{d.path} was read in part: {'; '.join(why)}"[:480])
                 m = L.memberships[q]
-                kind = {"heading": "heading", "dated": "recital", "contract_id": "contract_id"}.get(m.evidence, "")
+                kind = {"heading": "heading", "dated": "recital", "titled": "recital", "contract_id": "contract_id"}.get(m.evidence, "")
                 span = m.span if m.span is not None and m.span.path == q else (f.instrument.title_span or f.instrument.executed_span)
                 if kind and span is not None:
-                    if m.evidence == "dated" and f.instrument.title_span is not None and span.start == f.instrument.title_span.start:
+                    ts = f.instrument.title_span
+                    if m.evidence in ("dated", "titled") and ts is not None and ts.start <= span.start < ts.end:
                         kind = "heading"
                     F.membership[q] = self.item(f"{self.inst_ref(q)}#instrument_of", span, kind)
                 if f.instrument.title_span is not None and f.instrument.title_span.path == q:
@@ -763,7 +764,7 @@ class _Builder:
             self._doubt(v.family, [key] if key else None, Doubt(ref, v.path, "ambiguous_target", t.effective, t.earliest,
                                                                  _new_value(v.change)), v.change.span)
         for q, m in sorted(L.memberships.items()):
-            if m.evidence in ("heading", "dated", "contract_id"):
+            if m.evidence in ESTABLISHED:
                 continue
             # membership by a measurement-only policy rule: the instrument's changes never apply, they make their slots doubtful
             self._unestablished(q, [m.family], timing[q], change_ref)
@@ -813,11 +814,15 @@ class _Builder:
                 o = SentenceOutcome(o.candidate, unread, blocked=could_change(o.candidate, kinds), detail=o.detail)
             fixed.append(o)
         unavailable = {o.candidate.path for o in fixed if o.verdict == "model_unavailable"}
-        covered = {p for p, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id") and p != m.family}
+        covered = {p for p, m in L.memberships.items() if m.evidence in ESTABLISHED and p != m.family}
         by_path: Dict[str, List[Candidate]] = {}
         for c in flat:
             by_path.setdefault(c.path, []).append(c)
         return covered, unavailable, fixed, by_path
+
+    def _role_limited(self, q: str) -> bool:
+        m = self.L.memberships.get(q)
+        return m is not None and m.family != q and m.evidence in ESTABLISHED and m.role in ROLE_LIMITED
 
     def _bounds(self, q: str) -> List[Tuple[str, str, int]]:
         """The extractor's own bounds that cut the reading of ``q``: (text, analysis reason, count)."""
@@ -833,6 +838,8 @@ class _Builder:
         L = self.L
         f = L.facts[q]
         out = self._bounds(q)
+        if self._role_limited(q):
+            return out               # its unread sentences withhold the slots they name (_fail_closed_reading)
         if f.unresolved:
             out.append((f"{len(f.unresolved)} sentence(s) with change wording were not read", "unread_candidates", len(f.unresolved)))
         unread = [k for (p, _i, k) in L.unread_statements if p == q]
@@ -845,6 +852,8 @@ class _Builder:
         structure no rule reads, and value sentences that were never offered (too many of them). The value sentences offered
         are decided per slot."""
         f = self.L.facts[q]
+        if self._role_limited(q):
+            return self._bounds(q)   # its unread sentences withhold the slots they name (_fail_closed_reading)
         offered = {(c.start, c.end) for c in self.p5[3].get(q, [])}
         rest = [u for u in f.unresolved if not (u.reason == "unread_value" and (u.span.start, u.span.end) in offered)]
         out = self._bounds(q)
@@ -1037,6 +1046,25 @@ class _Builder:
                 f = L.facts[q]
                 if self._bounds(q):
                     continue          # the extractor's bounds cut its reading: every slot of the family is withheld for it (I13)
+                if self._role_limited(q):
+                    # a part of the base, a subsidiary instrument or a notice changes only the slots it names. Every sentence of it
+                    # that no rule applied (unread, unparsed change wording, a value statement) withholds the slots whose terms it
+                    # names, and all of them when it refers to another instrument of the contract (an amendment, a variation);
+                    # the agreement it belongs to and its own kind are its membership words, not such a reference
+                    own = {T.norm_title(f.instrument.title), T.norm_title(L.facts[F.base].instrument.title)}
+                    others = [t for t, m in zip(titles, members) if t not in own and m != F.base]
+                    text = self.docs[q].text
+                    sents = [sent for _s, _e, sent in U.unread_sentences(text, U.covered_spans(f, text))]
+                    sents += [x.span.quote for x in (*f.unresolved, *f.statements)]
+                    for sent in sents:
+                        if U.refers(sent, others, base_self=True):
+                            withhold(q, None, "a sentence no rule read refers to another instrument of the contract",
+                                     "unread_candidates")
+                            continue
+                        keys = U.names_terms(sent, terms)
+                        if keys:
+                            withhold(q, keys, "a sentence no rule read names this term", "unread_candidates")
+                    continue
                 base = q == F.base
                 covered = U.covered_spans(f, self.docs[q].text)
                 for s0, e0, sent in U.unread_sentences(self.docs[q].text, covered):
@@ -1062,10 +1090,13 @@ class _Builder:
             for q in sorted(self.docs):
                 if q in members or q in notices or q not in L.facts:
                     continue
-                own = L.facts[q].instrument.title_span
-                ok, keys = U.could_belong(self.docs[q].text, L.facts[q].instrument.parties, base_inst.title, base_inst.parties,
+                inst_q = L.facts[q].instrument
+                if U.never_executed(inst_q):
+                    continue          # a draft or a form by its own heading: never an instrument of any contract
+                own = inst_q.title_span
+                ok, keys = U.could_belong(self.docs[q].text, inst_q.parties, base_inst.title, base_inst.parties,
                                           base_inst.executed or "", clauses, terms,
-                                          (own.start, own.end) if own is not None else None)
+                                          (own.start, own.end) if own is not None else None, U.is_other_base(inst_q, base_inst))
                 if ok and listed >= MAX_UNKNOWN_LISTED:
                     # more could belong than one answer lists: every slot of the family is withheld, and an answer's analysis
                     # stays bounded by the family, not by the reader scope (question time must not grow with the corpus)

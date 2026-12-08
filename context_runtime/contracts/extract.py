@@ -70,23 +70,44 @@ _KIND_WORDS = (
     ("restatement", r"\bamended\s+and\s+restated\b|\brestated\b"),
     ("register", r"\bregister\b"),
     ("notice", r"\bnotice\b"),
-    ("exhibit", r"^(?:exhibit|schedule|appendix|annex)\b"),
-    ("amendment", r"\b(?:amendment|variation|side\s+letter|change\s+order|supplemental|supplement|addendum|deed\s+of\s+variation)\b"),
-    ("base", r"\b(?:agreement|licen[cs]e|lease|contract|terms\s+and\s+conditions|charter|deed)\b"),
+    ("exhibit", r"^(?:exhibit|schedule|appendix|annex|rate\s+card|price\s+list|pricing\s+schedule)\b"),
+    ("amendment", r"\b(?:amendment|variation|side\s+letter|change\s+order|supplemental|supplement|addendum|deed\s+of\s+variation|"
+                  r"(?:deed|letter|notice)\s+of\s+revocation|deed\s+reinstating)\b"),
+    ("base", r"\b(?:agreement|licen[cs]e|lease|contract|terms\s+and\s+conditions|charter|deed|promissory\s+note|facility\s+letter|"
+             r"(?:master|general|standard)\s+(?:\w+\s+){0,2}terms)\b"),
 )
 _NOT_EXECUTED = re.compile(r"\b(?:form\s+of|draft|not\s+executed|unsigned|not\s+for\s+signature|proposal|template|specimen)\b", re.I)
-_TITLE_STOP = re.compile(r"\s+(?:between|made|dated|executed|signed|relating\s+to|to\s+the|under\s+the|for\s+the|issued|entered)\b|"
+_TITLE_STOP = re.compile(r"\s+(?:between|made|dated|executed|signed|relating\s+to|to\s+the|under\s+the|for\s+the|issued|entered|with|is|are|by\s+and)\b|"
                          r"\s*\((?=[^)]*(?:/|\band\b|\"))|\s*[,;:]|(?<!\bNo)(?<!\bLtd)(?<!\bInc)(?<!\bCo)\.\s|\.$|\s+[-–—]\s+", re.I)
-_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|issued|date)\b[\s:*]*(?:on\s+|as\s+of\s+)?", re.I)
-_PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|\n|$))", re.I)
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|issued|date)\b[\s:*]*(?:on\s+|as\s+of\s+|"
+                     r"(?:effective\s+)?as\s+of\s+(?:this\s+)?|effective\s+(?:on\s+)?)?", re.I)
+_PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?:the\s+parties\s+)?(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|"
+                              r"\bto\s+be\b|\beffective\b|\bhereby\b|\n|$))", re.I)
 _PARTIES_BY = re.compile(r"\b(?:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
 _PARTIES_SLASH = re.compile(r"\((?P<a>[^()/\n]{3,80}?)\s*/\s*(?P<b>[^()/\n]{3,80}?)\)")
+#: Party blocks in their usual drafting forms: "Parties: X and Y", a numbered list "(1) X … (2) Y", a letter's "From X to Y" or
+#: sender line followed by "To: Y", and role lines naming each party ("Owner: X", "Supplier: X. Customer: Y.").
+_PARTIES_COLON = re.compile(r"\bParties\s*:\s*(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:\.\s|\.$|\n|$|;))")
+_PARTIES_LIST = re.compile(r"(?:^|\n)\s*\((?:1|i|a)\)\s+(?P<a>[^\n]{3,120})\n\s*\((?:2|ii|b)\)\s+(?P<b>[^\n]{3,120})")
+_PARTIES_LETTER = re.compile(r"\bFrom:?\s+(?P<a>[A-Z][^\n:]{2,80}?)\s*(?:\n\s*|\s+)[Tt]o:?\s+(?P<b>[A-Z][^\n]{2,80}?)(?=\s*(?:\n|$))")
+_PARTIES_SENDER = re.compile(r"^\s*(?P<a>[A-Z][^\n:]{2,80}?)\s*\n\s*To:?\s+(?P<b>[A-Z][^\n]{2,80}?)(?=\s*(?:\n|$))")
+_ROLE_WORDS = (r"(?:Owner|Charterer|Supplier|Customer|Client|Service\s+Provider|Provider|Contractor|Employer|Employee|Consultant|Company|"
+               r"Lender|Borrower|Licensor|Licensee|Landlord|Tenant|Lessor|Lessee|Hirer|Buyer|Seller|Vendor|Purchaser|Franchisor|"
+               r"Franchisee|Maker|Payee|Executive|Concessionaire|Grantor|Grantee|Laboratory|Reseller|Distributor|Manager)")
+_PARTIES_ROLES = re.compile(rf"(?:^|\n|\.\s+)\s*{_ROLE_WORDS}\s*:\s*(?P<n>[A-Z][^\n:]{{2,80}}?)(?=\s*(?:\.\s|\.$|\n|$|;))")
 _ROLE = re.compile(r"\s*\((?:[\"“]?(?:the\s+)?[\w\- ]{1,30}[\"”]?)\)\s*$|\s*,\s*(?:as\s+)?[\w ]{1,20}$")
 _CONTRACT_ID = re.compile(r"\b(?:contract|agreement|reference|ref\.?)\s*(?:no\.?|number|id)?\s*[:#]\s*(?P<id>[A-Z0-9][A-Z0-9\-/]{3,40})", re.I)
+#: An identifier written after the word contract or agreement without a colon: letters, a hyphen or slash, and a digit
+#: ("Contract reference MPS-2291", "Agreement no. LTR-5520"); a bare year or number is never an identifier.
+_CONTRACT_ID_WORDS = re.compile(r"\b(?i:contract|agreement)\s+(?:(?i:reference|ref\.?|no\.?|number)\s*)?"
+                                r"(?P<id>[A-Z]{2,}[A-Z0-9]*[\-/][A-Z0-9\-/]*\d[A-Z0-9\-/]*)\b")
 
 
 def _kind_of(title: str) -> str:
     low = title.casefold()
+    if re.search(r"\b(?:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|modification)\b[^,;]*?\s+(?:to|of)\s+"
+                 r"(?:the\s+)?amended\s+and\s+restated\b", low):
+        return "amendment"        # "FIRST AMENDMENT TO AMENDED AND RESTATED …" amends the restatement, it does not restate
     for kind, rx in _KIND_WORDS:
         if re.search(rx, low):
             return kind
@@ -105,41 +126,91 @@ def _filename_title(path: str) -> str:
     return " ".join(base.replace("_", " ").split())
 
 
+#: An appositive that describes a party rather than naming it ("…, a Nevada corporation", "…, an individual resident of …"):
+#: the general form of a party description in a parties clause.
+_APPOSITIVE = re.compile(r",\s*(?:an?|the)\s+(?:[A-Za-z][\w\-]*\s+){0,6}(?:corporation|company|partnership|individual|entity|"
+                         r"association|trust|bank|limited\s+liability\s+company|resident\b)[^,]*.*$", re.I)
+
+
 def _clean_party(p: str) -> str:
     p = re.sub(r"\s+", " ", p).strip(" ,;\"“”")
+    p = _APPOSITIVE.sub("", p).strip(" ,;")
     for _ in range(2):
         p = _ROLE.sub("", p).strip(" ,;")
     return p
 
 
+#: The lines a securities filing wraps around an exhibit before the instrument's own heading: the exhibit type ("EX-10.27"), its
+#: sequence number, its file name and the "EXHIBIT 10.27 (…)" caption. They are the filing's, not the instrument's (a general
+#: filing form).
+_WRAPPER_LINE = re.compile(r"^\s*(?:EX-\d+(?:\.\d+)*[A-Z]?|\d{1,3}|[\w\-.]+\.html?|EXHIBIT\s+\d+(?:\.\d+)*[A-Z]?(?:\s*\(.*\))?|"
+                           r"Exhibit\s+\d+(?:\.\d+)*[A-Z]?|(?i:execution\s+(?:version|copy)|final(?:\s+version)?|confidential))\s*$")
+#: A heading line that ends in a linking word continues on the next heading line ("FIRST AMENDMENT TO" / "CONSULTING AGREEMENT").
+_HEAD_CONTINUES = re.compile(r"\b(?:TO|OF|AND|FOR|UNDER)\s*$")
+
+
+def _heading_lines(text: str, units: Sequence[T.Unit]) -> Tuple[int, int]:
+    """(start, end) of the instrument's heading: the first line that is not a filing wrapper line, joined with the next heading
+    line when it ends in a linking word. Offsets into the document."""
+    for u in units[:8]:
+        pos = u.start
+        for ln in u.text.split("\n"):
+            a, b = pos, pos + len(ln)
+            pos = b + 1
+            if not ln.strip() or _WRAPPER_LINE.match(ln):
+                continue
+            if _HEAD_CONTINUES.search(ln) and ln.strip().isupper():
+                m = re.match(r"\s*\n(?:\s*\n)*\s*([^\n]{3,80})", text[b:b + 200])
+                if m and m.group(1).strip().isupper() and not _WRAPPER_LINE.match(m.group(1)):
+                    return a, b + m.end(1)
+            return a, b
+    return (units[0].start, units[0].end) if units else (0, 0)
+
+
 def _title_of_head(head: str) -> Tuple[str, int, int]:
-    """(title, start, end) from the first line of a document."""
-    first = head.split("\n", 1)[0]
+    """(title, start, end) from the heading of a document (a heading over two lines reads as one)."""
+    first = re.sub(r"\s*\n\s*", " ", head) if "\n" in head and head.split("\n", 1)[0].strip().isupper() and \
+        _HEAD_CONTINUES.search(head.split("\n", 1)[0]) else head.split("\n", 1)[0]
     lead = len(first) - len(first.lstrip(" #*\t"))
     body = first[lead:]
     m = _TITLE_STOP.search(body)
     title = body[:m.start()] if m else body
     title = title.rstrip(" .*#")
-    return title, lead, lead + len(title)
+    t = re.match(r"(?i:this|the)\s+", title)
+    if t and len(title.split()) >= 2:
+        # "THIS AGREEMENT is dated …": the instrument's own words for itself; its title is what follows the article
+        lead, title = lead + t.end(), title[t.end():]
+    if "\n" not in head or first == head.split("\n", 1)[0]:
+        return title, lead, lead + len(title)
+    # a two-line heading: the title's end in the original text (line breaks between its words kept verbatim)
+    words, pos, end = title.split(), lead, lead
+    for w in words:
+        i = head.find(w, pos)
+        if i < 0:
+            break
+        pos = end = i + len(w)
+    return title, lead, end
 
 
 def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
     text = doc.text
-    head_end = units[min(2, len(units) - 1)].end if units else 0
-    head_end = min(max(head_end, units[0].end if units else 0), T.HEAD_CHARS, len(text))
+    ha, hb = _heading_lines(text, units)
+    k = next((i for i, u in enumerate(units) if u.end >= ha), 0)
+    head_end = max(units[min(k + 2, len(units) - 1)].end if units else 0, ha + 900)
+    head_end = min(max(head_end, hb), T.HEAD_CHARS + ha, len(text))
     head = text[:head_end]
-    title, ts, te = _title_of_head(text[units[0].start:units[0].end] if units else "")
-    base0 = units[0].start if units else 0
+    title, ts, te = _title_of_head(text[ha:hb])
+    base0 = ha
     words = title.split()
     if not title or len(words) > 12 or not re.search(r"[A-Za-z]{3}", title) or T.dates_in(title):
         title, source, tspan = _filename_title(doc.path), "filename", None
     else:
         source, tspan = "heading", _span(doc, sha, base0 + ts, base0 + te)
-    first_unit = text[units[0].start:units[0].end] if units else ""
+    first_unit = text[ha:max(hb, next((u.end for u in units if u.start <= ha < u.end + 1), hb))] if units else ""
     kind = _kind_of(title)
     executed_ok = not (_NOT_EXECUTED.search(first_unit[:400]) or _NOT_EXECUTED.search(title))
 
-    base_refs, base_spans = _base_refs(doc, sha, head, units)
+    base_refs, base_spans = _base_refs(doc, sha, head, units, (ha, hb))
     executed, executed_span = "", None
     stated = set()
     for m in _SIGNED.finditer(head):
@@ -158,18 +229,28 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
         executed, executed_span = "", None
     parties: Tuple[str, ...] = ()
     pspan = None
-    for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH):
+    for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH, _PARTIES_COLON, _PARTIES_LIST, _PARTIES_LETTER, _PARTIES_SENDER):
         m = rx.search(first_unit[:600]) or (rx.search(head[:800]) if rx is not _PARTIES_SLASH else None)
         if m:
             got = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if 2 < len(p) <= 80)
-            if len(got) == 2:
+            if len(got) == 2 and T.norm(got[0]) != T.norm(got[1]):
                 off = base0 if rx.search(first_unit[:600]) else 0
                 parties, pspan = got, _span(doc, sha, off + m.start(), off + m.end())
                 break
+    if not parties:
+        # a parties block of role lines ("Owner: …" / "Charterer: …", "Supplier: …. Customer: ….")
+        roles = list(_PARTIES_ROLES.finditer(head[:900]))
+        got = tuple(dict.fromkeys(p for p in (_clean_party(r.group("n")) for r in roles[:2]) if 2 < len(p) <= 80))
+        if len(roles) >= 2 and len(got) == 2:
+            parties, pspan = got, _span(doc, sha, roles[0].start("n"), roles[1].end("n"))
     own_ids: List[str] = []
-    for m in _CONTRACT_ID.finditer(head):
-        if not any(r.contract_id == m.group("id") for r in base_refs):
-            own_ids.append(m.group("id"))
+    for rx in (_CONTRACT_ID, _CONTRACT_ID_WORDS):
+        for m in rx.finditer(head):
+            if not any(r.contract_id == m.group("id") for r in base_refs) and m.group("id") not in own_ids:
+                own_ids.append(m.group("id"))
+    # the document's own title with its own words ("This Consulting Agreement, dated …") is not a reference to another one
+    own = T.norm_title(title)
+    base_refs = [b for b in base_refs if T.norm_title(b.title) != own]
     if base_refs and kind == "base":
         kind = "other"           # an agreement that names another instrument it belongs to is not a base (a statement of work)
     return Instrument(doc.path, sha, title, source, tspan, kind, executed, executed_span, executed_ok, parties, pspan,
@@ -177,8 +258,9 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
 
 
 _BASE_DATED = re.compile(
-    rf"(?:\b(?:the|THE)\s+|\b(?:to|TO|of|OF|under|UNDER|Further\s+to|further\s+to)\s+(?:the\s+|THE\s+)?)(?P<t>{TITLE}?(?:,\s+{TITLE}?)?)\s*,?\s+"
-    rf"(?:made\s+(?:on\s+)?|dated\s+(?:on\s+)?|DATED\s+|of\s+|entered\s+into\s+(?:on\s+)?|signed\s+(?:on\s+)?|issued\s+(?:on\s+)?)"
+    rf"(?:\b(?:the|THE)\s+|\b(?:to|TO|of|OF|under|UNDER|Further\s+to|further\s+to)\s+(?:the\s+|THE\s+|that\s+certain\s+)?)(?P<t>{TITLE}?(?:,\s+{TITLE}?)?)\s*,?\s+"
+    rf"(?:made\s+(?:on\s+|as\s+of\s+)?|dated\s+(?:on\s+|as\s+of\s+)?|DATED\s+|of\s+|entered\s+into\s+(?:on\s+|as\s+of\s+)?|signed\s+(?:on\s+)?|"
+    rf"issued\s+(?:on\s+)?|effective\s+(?:as\s+of\s+|on\s+)?)"
     rf"(?P<d>{T.DATE_RE.pattern})")
 _BASE_PARTIES = re.compile(rf"\b(?:to|under|relating\s+to)\s+the\s+(?P<t>{TITLE}?)\s+between\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\n|$|\bmade\b|\bdated\b))")
 _BASE_TITLE_ONLY = re.compile(rf"\b(?:to|under|relating\s+to|with|for)\s+the\s+(?P<t>{TITLE}?)(?=\s*(?:[.,;(]|\s+(?:and|is|which)\b|$))")
@@ -190,14 +272,54 @@ def _title_ok(t: str) -> bool:
         _kind_of(t) != "other" or bool(re.search(r"\b(?:Notice|Letter|Exhibit|Schedule|Order|Agreement|Licen[cs]e|Lease)\b", t, re.I))
 
 
-def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit]) -> Tuple[List[BaseRef], List[Tuple[int, int]]]:
+#: An instrument's heading that names the agreement it belongs to: "AMENDMENT No. 1 TO RIG CHARTER AGREEMENT", "FIRST AMENDMENT
+#: TO CONSULTING AGREEMENT", "STATEMENT OF WORK No. 1 under the Master Services Agreement", "EXHIBIT A … to the MSA" (the general
+#: "<instrument> to / under / pursuant to <agreement>" heading form).
+_HEAD_REF = re.compile(r"^\s*(?P<k>.{0,80}?\b(?:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|"
+                       r"modification|extension|exhibit|schedule|annex|appendix|statement\s+of\s+work|sow|work\s+order|order\s+form|"
+                       r"rate\s+card|price\s+list|notice|letter|certificate)\b.{0,40}?)\s+(?:to|under|pursuant\s+to|relating\s+to|"
+                       r"issued\s+under)\s+(?:the\s+|that\s+certain\s+|an?\s+)?(?P<t>[A-Za-z][^\n.;,()]{1,80}?)"
+                       r"(?=\s*(?:\(|\.|,|;|$|\n|\s+(?:between|dated|made|with|of\s+\d|for\s+the|effective)\b))", re.I)
+#: A dated reference described in words rather than by its title: "the parties entered into a testing services agreement dated
+#: 9 January 2024", "parties to that certain Consulting Agreement, effective as of July 11, 2016", "Facility letter dated 11
+#: July 2023". Its words name only the kind of instrument; the linker needs the date to resolve it to exactly one base.
+_BASE_DESCRIBED = re.compile(
+    rf"(?:\b(?:the|a|an|that\s+certain|to|of|under)\s+|^\s*)(?P<t>(?:[A-Za-z][\w&'’\-]*\s+){{0,6}}?(?i:agreement|contract|"
+    rf"letter|licen[cs]e|lease|note|terms|charter|deed))\s*,?\s*(?:\((?:as\s+)?[^()]{{0,120}}\)\s*,?\s*)?"
+    rf"(?i:made|dated|entered\s+into|signed|effective|executed|issued)(?:\s+(?i:on|as\s+of))?\s+(?:(?i:this)\s+)?"
+    rf"(?P<d>{T.DATE_RE.pattern})", re.M)
+#: A reference that makes the instrument a part of another ("This SLA forms part of the MSA", "is incorporated into the …").
+_PART_OF = re.compile(rf"\b(?:forms?\s+(?:a\s+)?part\s+of|is\s+incorporated\s+(?:in|into)|is\s+(?:issued|entered\s+into|made)\s+"
+                      rf"(?:under|pursuant\s+to))\s+(?:the\s+|that\s+certain\s+)?(?P<t>{TITLE}?)(?=\s*(?:[.,;(]|\s+(?:and|between|dated|made)\b|$))")
+
+
+#: "<instrument> TO <agreement> dated <date>": the date is the instrument's own, not the agreement's (the heading form).
+_OWN_DATE_BEFORE = re.compile(r"\b(?i:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|modification)\b[^\n.;]{0,30}?"
+                              r"\s(?i:to|of)\s+(?:(?i:the|that\s+certain|an?)\s+)?$")
+
+
+def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit],
+               heading: Tuple[int, int] = (0, 0)) -> Tuple[List[BaseRef], List[Tuple[int, int]]]:
     out: List[BaseRef] = []
     spans: List[Tuple[int, int]] = []
-    first_end = units[0].end if units else 0
+    first_end = max(units[0].end if units else 0, heading[1])
+    ha, hb = heading
+    if hb > ha:
+        line = re.sub(r"\s*\n\s*", " ", doc.text[ha:hb])
+        m = _HEAD_REF.match(line)
+        t = m.group("t").strip() if m else ""
+        if m and t and not T.dates_in(t) and _kind_of(t) in ("base", "restatement", "other") and len(t.split()) <= 10:
+            # the heading names the agreement this instrument belongs to (by title, initials or a defined short name)
+            i = doc.text.find(t.split()[0], ha)
+            j = doc.text.find(t.split()[-1], i) + len(t.split()[-1]) if i >= 0 else -1
+            if 0 <= i < j <= hb:
+                out.append(BaseRef(t, "", (), "", "heading", _span(doc, sha, i, j)))
+                spans.append((i, j))
     for m in _BASE_DATED.finditer(head):
         t = m.group("t").strip()
         ds = T.dates_in(m.group("d"))
-        if not t or not ds or not _title_ok(t):
+        if not t or not ds or not _title_ok(t) or "\n\n" in m.group(0) or \
+                _OWN_DATE_BEFORE.search(head[max(0, m.start("t") - 80):m.start("t")]):
             continue
         ev = "heading" if m.start() < first_end else "recital"
         out.append(BaseRef(t, ds[0][2], (), "", ev, _span(doc, sha, m.start("t"), m.end())))
@@ -210,6 +332,22 @@ def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit]) -> T
         ev = "heading" if m.start() < first_end else "recital"
         out.append(BaseRef(t, "", ps, "", ev, _span(doc, sha, m.start("t"), m.end())))
         spans.append((m.start(), m.end()))
+    for m in _BASE_DESCRIBED.finditer(head):
+        t = " ".join(m.group("t").split())
+        ds = T.dates_in(m.group("d"))
+        if not ds or any(a <= m.start("t") < b or a <= m.start("d") < b for a, b in spans) or \
+                re.fullmatch(r"(?i:this|the)\b.*", t) or "\n\n" in m.group(0) or _OWN_DATE_BEFORE.search(head[max(0, m.start("t") - 80):m.start("t")]):
+            continue
+        ev = "heading" if m.start() < first_end else "recital"
+        out.append(BaseRef(t, ds[0][2], (), "", ev, _span(doc, sha, m.start("t"), m.end())))
+        spans.append((m.start(), m.end()))
+    for m in _PART_OF.finditer(head):
+        t = m.group("t").strip()
+        if not t or any(a <= m.start("t") < b for a, b in spans):
+            continue
+        out.append(BaseRef(t, "", (), "", "heading" if m.start() < first_end else "recital",
+                           _span(doc, sha, m.start("t"), m.end("t"))))
+        spans.append((m.start("t"), m.end("t")))
     for m in _BASE_TITLE_ONLY.finditer(head[:first_end + 400]):
         t = m.group("t").strip()
         if not _title_ok(t) or any(a <= m.start("t") < b for a, b in spans):

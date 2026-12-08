@@ -128,7 +128,7 @@ _MONTHS = {m: i for i, m in enumerate("january february march april may june jul
 _MON = "(?:" + "|".join(m.capitalize() for m in _MONTHS) + "|" + "|".join(m.upper() for m in _MONTHS) + ")"
 DATE_RE = re.compile(
     rf"\b(?:(?P<y1>\d{{4}})-(?P<m1>\d{{2}})-(?P<d1>\d{{2}})|(?P<mon2>{_MON})\s+(?P<d2>\d{{1,2}}),?\s+(?P<y2>\d{{4}})"
-    rf"|(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+of)?\s+(?P<mon3>{_MON}),?\s+(?P<y3>\d{{4}}))\b")
+    rf"|(?P<d3>\d{{1,2}})(?:st|nd|rd|th)?(?:\s+day)?(?:\s+of)?\s+(?P<mon3>{_MON}),?\s+(?P<y3>\d{{4}}))\b")
 
 
 def dates_in(text: str) -> List[Tuple[int, int, str]]:
