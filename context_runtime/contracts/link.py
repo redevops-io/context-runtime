@@ -256,7 +256,8 @@ def _same_type(a: TypedValue, b: TypedValue) -> bool:
 def _membership(L: Linked) -> None:
     facts = L.facts
     for p, f in sorted(facts.items()):
-        if _is_base(f) and not f.instrument.base_refs or _is_root_restatement(facts, p, f):
+        if _is_base(f) and not [b for b in f.instrument.base_refs if b.evidence != "mention"] or \
+                _is_root_restatement(facts, p, f):
             L.memberships[p] = Membership(p, p, "heading", f.instrument.title_span or f.instrument.executed_span, role="base")
     for _round in range(MAX_CHAIN):
         changed = False

@@ -259,8 +259,10 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
     # the document's own title with its own words ("This Consulting Agreement, dated …") is not a reference to another one
     own = T.norm_title(title)
     base_refs = [b for b in base_refs if T.norm_title(b.title) != own]
-    if base_refs and kind == "base":
-        kind = "other"           # an agreement that names another instrument it belongs to is not a base (a statement of work)
+    if kind == "base" and any(b.evidence != "mention" for b in base_refs):
+        # an agreement that names another instrument it belongs to is not a base (a statement of work, an SLA that forms part of
+        # the MSA); a title merely mentioned in its opening ("Subject to the Data Processing Schedule") does not make it one
+        kind = "other"
     return Instrument(doc.path, sha, title, source, tspan, kind, executed, executed_span, executed_ok, parties, pspan,
                       tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)), ambiguous)
 

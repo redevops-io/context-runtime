@@ -519,7 +519,7 @@ def _family_gap(fact: Dict[str, Any], inputs: set, documents: Mapping[str, str])
         if doc is None:
             continue
         fx = _extract(doc)
-        if not fx.instrument.base_refs:
+        if not [b for b in fx.instrument.base_refs if b.evidence != "mention"]:
             base = fx
             break
     if base is None:

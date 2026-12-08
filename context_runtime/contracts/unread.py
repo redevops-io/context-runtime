@@ -159,7 +159,8 @@ def is_other_base(inst, base_inst) -> bool:
     """The document is itself the base of another contract (decision 2 of 2026-12-08): an executed agreement with its own heading
     naming a different agreement title, its own signing date and its own parties block, and no reference to any agreement it
     belongs to."""
-    if inst.kind != "base" or not inst.is_executed or not inst.executed or inst.title_source != "heading" or inst.base_refs:
+    if inst.kind != "base" or not inst.is_executed or not inst.executed or inst.title_source != "heading" or \
+            any(b.evidence != "mention" for b in inst.base_refs):
         return False
     if not [p for p in inst.parties if T.norm(p)]:
         return False

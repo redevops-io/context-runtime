@@ -27,11 +27,11 @@ PINNED = {
     "verifier": {"verifier-qc": "e7f6c9f3d3a8d258b5167504c487ecbdf9f8ab1f500e455d8d80e07719092000"},
     "extractor": {"extractor-qb": "afc5815689b98fcead965cf953717f91fcfe4897003c5cb558940f6149993719",
                   "extractor-qc": "48ab30c90b15125518b18b7fd1256722abc10c99f655e022572cfd6c08018143",
-                  "extractor-qd": "4214905df3f32b76ecc59fc543e89aa13e05df4c5cc70094c767cec99370abf2"},
+                  "extractor-qd": "0250739dd733a65575ca54293f7d972da8bf49757fbb8a5f4d863985b97ce5bb"},
     "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36",
                "linker-qc": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
     "resolver": {"resolver-qa": "23478a161230d83c88d507995c5faab7971774ffef9fddf7c75d415a89f6ee14",
-                 "resolver-qb": "b4653d9bc145e9c8397f9d9c864751c8a99aa2ae0d705bb9d72ece4053104359"},
+                 "resolver-qb": "c648c0d01db713ab660a71908e41423ebfa191017a0b7271be77cc6a3a904e6b"},
 }
 
 
