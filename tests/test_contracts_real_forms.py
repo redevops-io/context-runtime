@@ -113,6 +113,20 @@ def test_an_amendment_of_a_restatement_by_the_restated_title_counts_only_when_si
     assert member({"ar.txt": ar, "a1.txt": before}, "a1.txt") is None
 
 
+def test_a_dateless_document_of_another_folder_with_other_parties_neither_links_nor_casts_doubt_there():
+    # S2 intent preserved by parties + reader scope (folder restriction removed to keep I7/I11): a title-only page in another
+    # folder that states other parties is another contract's: no link, and no doubt on this family's figures
+    other = ("AMENDMENT No. 1 TO MASTER SERVICES AGREEMENT\n\nMade on March 1, 2023 between Birch Data Ltd and Oak Freight Inc.\n\n"
+             "1. The Notice Period is amended to 9 days.\n")
+    regs = {"a": {"msa.txt": MSA}, "b": {"x.txt": other}}
+    assert fact(None, "notice period", "2023-06-01", regs=regs) == ("in_force", "60 days")
+    assert fact(None, "day rate", "2023-06-01", regs=regs) == ("in_force", "USD 2,500")
+    # in the base's own folder the same page is still an unknown member, and so is a page with no parties in another folder
+    assert fact({"msa.txt": MSA, "x.txt": other}, "notice period", "2023-06-01")[1] is None
+    bare = other.replace(" between Birch Data Ltd and Oak Freight Inc.", ".")
+    assert fact(None, "notice period", "2023-06-01", regs={"a": {"msa.txt": MSA}, "b": {"x.txt": bare}})[1] is None
+
+
 # ------------------------------------------------------------------------------------------------ task 2: members by role
 def test_a_statement_of_work_changes_only_the_slots_it_names():
     sow = ("STATEMENT OF WORK No. 1 under the Master Services Agreement\n\nThe project fee for the onboarding project is USD 3,400.\n\n"

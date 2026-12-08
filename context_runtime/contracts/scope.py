@@ -70,7 +70,7 @@ from ..activation import admits_event
 from . import text as T
 from .extract import one_dollar, reading_dollar
 from .graph import RULE_EXTRACTOR, ContractGraph
-from .link import ESTABLISHED, ROLE_LIMITED, Linked, offer_view, LinkPolicy, link, slot_of_assertion, title_matches
+from .link import ESTABLISHED, ROLE_LIMITED, Linked, offer_view, _parties as _party_set, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
                         could_change, slot_kinds,
@@ -1104,6 +1104,11 @@ class _Builder:
                 inst_q = L.facts[q].instrument
                 if U.never_executed(inst_q):
                     continue          # a draft or a form by its own heading: never an instrument of any contract
+                if self.qual[q][0].registration_id != self.qual[F.base][0].registration_id and inst_q.parties and \
+                        _party_set(inst_q.parties) != _party_set(base_inst.parties):
+                    # decision S2's intent: a document of another folder that states other parties is another contract's; it
+                    # never casts doubt on this one (in the base's own folder it still does, and so does one stating no parties)
+                    continue
                 own = inst_q.title_span
                 ok, keys = U.could_belong(self.docs[q].text, inst_q.parties, base_inst.title, base_inst.parties,
                                           base_inst.executed or "", clauses, terms,
