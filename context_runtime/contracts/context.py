@@ -85,7 +85,7 @@ from .link import LINKER_VERSION
 #: The resolver's logic version (resolve, scope, context, confirm, relations, the source verifier, the wire forms, the graph
 #: writer and the pinned runtime-contracts rules): carried in every decision's inputs with the linker's version, so a
 #: resolution, a confirmation or a cache made under other resolver rules never matches (N4). Digit-free, pinned to a source hash.
-RESOLVER_VERSION = "resolver-qa"
+RESOLVER_VERSION = "resolver-qb"
 from .verify import VERIFIER_VERSION
 from .scope import COVERAGE_RELATION, Item, RegistrationFacts, ScopeError, ScopeSnapshot, link_scope, wire_slot
 from .wire import safe_text, wire_extractor, wire_locator, wire_value
@@ -227,13 +227,8 @@ def resolution_response(ctx: ResolvedContext, snapshot: Optional[ScopeSnapshot] 
     instead) before it is returned: a fact whose evidence does not hold is dropped, never presented."""
     wire = response(ctx, decisions_of(snapshot, ctx) if snapshot is not None else _decisions_from_context(ctx))
     if documents is None and snapshot is not None:
-        # the documents the answer depends on: every document of the families it resolves, and of its passages
-        wanted = {x.source_version for x in (ctx.analysis or ())}
-        for f in ctx.facts:
-            sid = snapshot.slot_by_ref(f.slot.ref)
-            if sid is not None:
-                wanted |= {sha for _r, _p, sha in snapshot.families[sid[0]].documents}
-        documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items() if sha in wanted}
+        # the WHOLE reader scope's stored documents, not only the producer's family: the verifier decides membership itself
+        documents = {sha: text for (_reg, _path), (sha, text) in snapshot.documents.items()}
     if documents is None:
         return wire
     from .source_verify import verify_response_against_sources
@@ -334,6 +329,8 @@ def context_analysis(S: ScopeSnapshot, families: Optional[Iterable[str]] = None,
             per.setdefault((reg, sha), {"path": path, "reasons": set()})
         for n in F.notes:
             per.setdefault((n.doc[0], n.doc[2]), {"path": n.doc[1], "reasons": set()})["reasons"].add(n.reason)
+        for reg, path, sha in F.unknown_docs:   # documents that could belong (the facts list them with their reason)
+            per.setdefault((reg, sha), {"path": path, "reasons": set()})
     for reg, sha in passages:
         per.setdefault((reg, sha), {"path": "", "reasons": set()})
     out = [DocumentAnalysis(reg, sha, safe_text(x["path"], 500), tuple(sorted(x["reasons"]))) for (reg, sha), x in sorted(per.items())]
@@ -567,6 +564,11 @@ class _SlotResolver:
                 mref = F.membership.get(q)
                 if mref is not None:
                     add(self._ev(mref, EvidenceRole.MEMBERSHIP, FactStatus.NOT_STATED))
+                tref = F.titles.get(q)
+                if tref is not None and tref != mref and any(s.op == "revoke" or (s.op == "patch" and s.event.value is None)
+                                                             for s in out.chain):
+                    # a lifecycle sentence's title resolves only when every member of the fact shows its own heading (RC H3)
+                    add(self._ev(tref, EvidenceRole.MEMBERSHIP, FactStatus.NOT_STATED))
             for s in out.chain:
                 # a revocation or a withdrawal names what it acts on by that instrument's title: the instrument's own heading is
                 # evidence (runtime-contracts lifecycle templates)
@@ -669,7 +671,9 @@ class _SlotResolver:
             return f"a change in {it.path} may apply to this; {it.note}"[:480]
         why = {"ambiguous_target": "which provision it changes cannot be told",
                "membership_not_established": "whether that document belongs to this contract cannot be told",
-               "proposed_only": "it was proposed by a model and is not verified"}.get(d.reason, "it could not be read")
+               "proposed_only": "it was proposed by a model and is not verified",
+               "derived_input_changed": "it changes a figure this one is derived from, and this figure is not recomputed"
+               }.get(d.reason, "it could not be read")
         return f"a change in {it.path} may apply to this; {why}"[:480]
 
 

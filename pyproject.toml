@@ -33,7 +33,7 @@ context-state = ["runtime-contracts @ git+https://github.com/redevops-io/runtime
 # Graph providers and the `graph.closure` planner strategy: the aos.graph/v1 contracts (runtime_contracts.graph) and the SQLite
 # provider. OPTIONAL: nothing in the planner, the runtime or the cost model imports them, and the tests that need them skip when
 # they are absent. The release tag that carries `runtime_contracts.graph`; the CI pin (RUNTIME_CONTRACTS_REV) is the same value.
-graph = ["runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@21f8d06bdd53ea230f2d372f799c85fa65f9f036"]
+graph = ["runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@5e9d5713b09f6e9fb05987b6764f48e5ddacb8e0"]
 # Single-hop hybrid retrieval (DuckDB vector + BM25 + RRF + rerank).
 rag = ["redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"]
 # Multi-hop graph retrieval (knowledge graph + Personalized PageRank).

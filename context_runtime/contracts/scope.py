@@ -68,8 +68,9 @@ from runtime_contracts.graph.typed_value import TypedValue, ValueKind
 
 from ..activation import admits_event
 from . import text as T
+from .extract import one_dollar, reading_dollar
 from .graph import RULE_EXTRACTOR, ContractGraph
-from .link import Linked, LinkPolicy, link, slot_of_assertion, title_matches
+from .link import ESTABLISHED, ROLE_LIMITED, Linked, offer_view, _parties as _party_set, LinkPolicy, link, slot_of_assertion, title_matches
 from .model import RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
 from .proposals import (Candidate, OutcomeCache, RelationProposer, SentenceOutcome, admit, candidates_of, classify,
                         could_change, slot_kinds,
@@ -203,6 +204,7 @@ class FamilyData:
     partial: List[str] = field(default_factory=list)          # in-scope reasons a member was read in part
     membership: Dict[str, str] = field(default_factory=dict)  # instrument -> its membership evidence item ref
     titles: Dict[str, str] = field(default_factory=dict)      # instrument -> its own heading item (what a revocation names it by)
+    unknown_docs: Set[Tuple[str, str, str]] = field(default_factory=set)   # documents that could belong (unknown members)
     spans: Set[ScopeRef] = field(default_factory=set)         # the scopes the family's instruments live in
     amended: bool = False                                     # a member besides the base (an amendment, restatement, notice ...)
     p5: bool = False                                          # every member besides the base was read with model assistance
@@ -422,6 +424,13 @@ def _change_timing(L: Linked, q: str, index: int, inst: Timing) -> Timing:
 ANALYSIS_EPOCH = "2000-01-01T00:00:00Z"
 
 
+#: The tag of a slot's partial reason that the fail-closed reading set (:mod:`.unread`): the source verifier's re-derivation honours
+#: these, while it does not consult the model-related completeness reasons.
+FAIL_CLOSED_TAG = "[unread]"
+#: How many unknown members one family lists (each already withholds what it names; past this many the whole family is withheld).
+MAX_UNKNOWN_LISTED = 8
+
+
 class _Builder:
     def __init__(self, reader: X.ReaderScope, regs: Sequence[RegistrationFacts], policy: Optional[LinkPolicy],
                  proposer: Optional[RelationProposer], outcome_cache: Optional[OutcomeCache] = None,
@@ -462,7 +471,8 @@ class _Builder:
                 S.documents[(r.registration_id, d.path)] = (d.sha256, d.text)
                 S.instruments[q] = (r.registration_id, d.path)
         L = link(facts, self.policy)
-        assertions, changes = verify_linked(self.docs, L)
+        with reading_dollar(one_dollar(L.facts.values())):
+            assertions, changes = verify_linked(self.docs, L)
         self.L, self.S = L, S
         self.applied_confirmations: List[str] = []
         proposals = []
@@ -470,8 +480,11 @@ class _Builder:
             self.p5 = self._read_candidates(L)
             S.sentence_outcomes = [o for o in self.p5[2] if o.verdict not in ("model_not_used",)]
         else:
-            proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], L), self.docs, L)
+            V = offer_view(L)
+            proposals = admit(self.proposer.propose([self.docs[p] for p in sorted(self.docs)], V), self.docs, V)
         self._families(assertions, changes, proposals)
+        self._fail_closed_reading()
+        self._derived_closure()
         for sid, sd in S.slots.items():
             S.by_ref[X.slot_ref(sd.family_ref, sd.key)] = sid
             if "§" in sd.key:
@@ -574,7 +587,7 @@ class _Builder:
                 if until:
                     S.expiry[q] = (self.item(f"{self.inst_ref(q)}#until", self.sentence(until[0].span), "change"),
                                    timing[q].expires)
-        established = {q for q, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id")}
+        established = {q for q, m in L.memberships.items() if m.evidence in ESTABLISHED}
         verified_changes = {(c.path, c.index): c for c in changes if c.state == VERIFIED_RULE and c.path in established}
         refuted_changes = [c for c in changes if c.state != VERIFIED_RULE]
         resolved = {(r.path, r.index): r for r in L.resolved}
@@ -603,10 +616,11 @@ class _Builder:
                 if partial:
                     F.partial.append(f"{d.path} was read in part: {'; '.join(why)}"[:480])
                 m = L.memberships[q]
-                kind = {"heading": "heading", "dated": "recital", "contract_id": "contract_id"}.get(m.evidence, "")
+                kind = {"heading": "heading", "dated": "recital", "titled": "recital", "contract_id": "contract_id"}.get(m.evidence, "")
                 span = m.span if m.span is not None and m.span.path == q else (f.instrument.title_span or f.instrument.executed_span)
                 if kind and span is not None:
-                    if m.evidence == "dated" and f.instrument.title_span is not None and span.start == f.instrument.title_span.start:
+                    ts = f.instrument.title_span
+                    if m.evidence in ("dated", "titled") and ts is not None and ts.start <= span.start < ts.end:
                         kind = "heading"
                     F.membership[q] = self.item(f"{self.inst_ref(q)}#instrument_of", span, kind)
                 if f.instrument.title_span is not None and f.instrument.title_span.path == q:
@@ -754,7 +768,7 @@ class _Builder:
             self._doubt(v.family, [key] if key else None, Doubt(ref, v.path, "ambiguous_target", t.effective, t.earliest,
                                                                  _new_value(v.change)), v.change.span)
         for q, m in sorted(L.memberships.items()):
-            if m.evidence in ("heading", "dated", "contract_id"):
+            if m.evidence in ESTABLISHED:
                 continue
             # membership by a measurement-only policy rule: the instrument's changes never apply, they make their slots doubtful
             self._unestablished(q, [m.family], timing[q], change_ref)
@@ -785,6 +799,7 @@ class _Builder:
         not read) each sentence keeps every slot it could change withheld (owner decision 2026-12-06): ``model_not_used`` or
         ``model_unavailable``. Returns the members (all established non-base members), the members the proposer could not read,
         the outcomes and the candidates by document."""
+        L = offer_view(L)                # what the proposer and its verifier read (:func:`.link.offer_view`)
         cands = candidates_of(L, self.docs)
         flat = [c for fam in sorted(cands) for c in cands[fam]]
         outcomes: List[SentenceOutcome] = []
@@ -804,11 +819,15 @@ class _Builder:
                 o = SentenceOutcome(o.candidate, unread, blocked=could_change(o.candidate, kinds), detail=o.detail)
             fixed.append(o)
         unavailable = {o.candidate.path for o in fixed if o.verdict == "model_unavailable"}
-        covered = {p for p, m in L.memberships.items() if m.evidence in ("heading", "dated", "contract_id") and p != m.family}
+        covered = {p for p, m in L.memberships.items() if m.evidence in ESTABLISHED and p != m.family}
         by_path: Dict[str, List[Candidate]] = {}
         for c in flat:
             by_path.setdefault(c.path, []).append(c)
         return covered, unavailable, fixed, by_path
+
+    def _role_limited(self, q: str) -> bool:
+        m = self.L.memberships.get(q)
+        return m is not None and m.family != q and m.evidence in ESTABLISHED and m.role in ROLE_LIMITED
 
     def _bounds(self, q: str) -> List[Tuple[str, str, int]]:
         """The extractor's own bounds that cut the reading of ``q``: (text, analysis reason, count)."""
@@ -824,6 +843,8 @@ class _Builder:
         L = self.L
         f = L.facts[q]
         out = self._bounds(q)
+        if self._role_limited(q):
+            return out               # its unread sentences withhold the slots they name (_fail_closed_reading)
         if f.unresolved:
             out.append((f"{len(f.unresolved)} sentence(s) with change wording were not read", "unread_candidates", len(f.unresolved)))
         unread = [k for (p, _i, k) in L.unread_statements if p == q]
@@ -836,6 +857,8 @@ class _Builder:
         structure no rule reads, and value sentences that were never offered (too many of them). The value sentences offered
         are decided per slot."""
         f = self.L.facts[q]
+        if self._role_limited(q):
+            return self._bounds(q)   # its unread sentences withhold the slots they name (_fail_closed_reading)
         offered = {(c.start, c.end) for c in self.p5[3].get(q, [])}
         rest = [u for u in f.unresolved if not (u.reason == "unread_value" and (u.span.start, u.span.end) in offered)]
         out = self._bounds(q)
@@ -997,6 +1020,152 @@ class _Builder:
             sd.doubts.append(d)
             if span is not None:
                 self.index(span, sid, d.ref)
+
+    def _fail_closed_reading(self) -> None:
+        """What no rule read never counts as nothing (:mod:`.unread`): an unread sentence of a member that refers to a family
+        instrument or names a slot's term, and a document of the reader scope that could belong to a family but is not a
+        member, keep the slots they could change incomplete."""
+        from . import unread as U
+        S, L = self.S, self.L
+        notices = {c.notice for c in L.conditions} | {r.path for r in getattr(L, "registers", [])}
+        from .link import dollar_conflicts
+        dollar_bad = set(dollar_conflicts(L))
+        for fam, F in S.families.items():
+            slots = {sid[1]: sd for sid, sd in S.slots.items() if sid[0] == fam}
+            if not slots:
+                continue
+            if fam in dollar_bad:
+                for sd in slots.values():
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} a bare $ was read as a currency this contract does not name as its only one")
+                continue
+            terms = {k: tuple({T.norm(k), T.norm(sd.label)} - {""}) for k, sd in slots.items()}
+            members = list(F.members)
+            titles = [T.norm_title(L.facts[q].instrument.title) for q in members if L.facts[q].instrument.title]
+
+            def withhold(q: str, keys: Optional[Sequence[str]], why: str, reason: str) -> None:
+                r, d = self.qual[q]
+                doc = (r.registration_id, d.path, d.sha256)
+                for k, sd in slots.items():
+                    if keys is not None and k not in keys:
+                        continue
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} {d.path}: {why}"[:480])
+                    sd.partial_records.add((r.registration_id, d.sha256))
+                    sd.notes.append(AnalysisNote(doc, reason, 1, 0, key=f"unread:{d.path}:{why[:60]}"))
+                if q not in members:
+                    F.unknown_docs.add(doc)
+            for q in members:
+                f = L.facts[q]
+                if self._bounds(q):
+                    continue          # the extractor's bounds cut its reading: every slot of the family is withheld for it (I13)
+                if self._role_limited(q):
+                    # a part of the base, a subsidiary instrument or a notice changes only the slots it names. Every sentence of it
+                    # that no rule applied (unread, unparsed change wording, a value statement) withholds the slots whose terms it
+                    # names, and all of them when it refers to another instrument of the contract (an amendment, a variation);
+                    # the agreement it belongs to and its own kind are its membership words, not such a reference
+                    own = {T.norm_title(f.instrument.title), T.norm_title(L.facts[F.base].instrument.title)}
+                    others = [t for t, m in zip(titles, members) if t not in own and m != F.base]
+                    text = self.docs[q].text
+                    sents = [sent for _s, _e, sent in U.unread_sentences(text, U.covered_spans(f, text))]
+                    sents += [x.span.quote for x in (*f.unresolved, *f.statements)]
+                    for sent in sents:
+                        if U.refers(sent, others, base_self=True):
+                            withhold(q, None, "a sentence no rule read refers to another instrument of the contract",
+                                     "unread_candidates")
+                            continue
+                        keys = U.names_terms(sent, terms)
+                        if keys:
+                            withhold(q, keys, "a sentence no rule read names this term", "unread_candidates")
+                    continue
+                base = q == F.base
+                covered = U.covered_spans(f, self.docs[q].text)
+                for s0, e0, sent in U.unread_sentences(self.docs[q].text, covered):
+                    if base:
+                        others = [t for t, m in zip(titles, members) if m != q]
+                        if U.refers(sent, others, base_self=True):
+                            withhold(q, None, "a sentence no rule read refers to another instrument of the contract",
+                                     "unread_candidates")
+                            continue
+                        keys = U.names_terms(sent, terms)
+                        if keys and U._CHANGE_OR_LIFE.search(sent):
+                            withhold(q, keys, "a sentence no rule read names this term with change wording", "unread_candidates")
+                        continue
+                    if U.refers(sent, titles, base_self=False):
+                        withhold(q, None, "a sentence no rule read refers to an instrument of the contract", "unread_candidates")
+                        continue
+                    keys = U.names_terms(sent, terms)
+                    if keys:
+                        withhold(q, keys, "a sentence no rule read names this term", "unread_candidates")
+            base_inst = L.facts[F.base].instrument
+            clauses = [p.clause for p in L.facts[F.base].provisions]
+            listed = 0
+            for q in sorted(self.docs):
+                if q in members or q in notices or q not in L.facts:
+                    continue
+                inst_q = L.facts[q].instrument
+                if U.never_executed(inst_q):
+                    continue          # a draft or a form by its own heading: never an instrument of any contract
+                if self.qual[q][0].registration_id != self.qual[F.base][0].registration_id and inst_q.parties and \
+                        _party_set(inst_q.parties) != _party_set(base_inst.parties):
+                    # decision S2's intent: a document of another folder that states other parties is another contract's; it
+                    # never casts doubt on this one (in the base's own folder it still does, and so does one stating no parties)
+                    continue
+                own = inst_q.title_span
+                ok, keys = U.could_belong(self.docs[q].text, inst_q.parties, base_inst.title, base_inst.parties,
+                                          base_inst.executed or "", clauses, terms,
+                                          (own.start, own.end) if own is not None else None, U.is_other_base(inst_q, base_inst))
+                if ok and listed >= MAX_UNKNOWN_LISTED:
+                    # more could belong than one answer lists: every slot of the family is withheld, and an answer's analysis
+                    # stays bounded by the family, not by the reader scope (question time must not grow with the corpus)
+                    withhold(q, None, "more documents of the reader scope could belong to this contract (unknown membership)",
+                             "not_processed")
+                    break
+                if ok:
+                    listed += 1
+                    withhold(q, keys, "a document of the reader scope could belong to this contract and is not a member "
+                                      "(unknown membership)", "not_processed")
+
+    def _derived_closure(self) -> None:
+        """Safety for derived figures (task 5): a slot whose statement names other slots of its family (``core.derived_from``,
+        :func:`.link.derived_inputs`) depends on them, transitively, through the existing closure (:func:`all_dependencies`, the
+        dependency map oriented by the runtime-contracts x-contracts orientation table). Every change of an input (taking
+        effect by the answer's date), every doubt about an input and every reason an input is read in part makes the derived
+        figure unresolved or incomplete in the same way, unless the figure is recomputed from that input by a registered
+        transformation (a set by reference: the resolver recomputes it). Nothing is ever recomputed here; this only withholds."""
+        from ..context_planning.closure import all_dependencies
+        from .link import derived_inputs
+        S, L = self.S, self.L
+        orient = X.CLOSURE_ORIENTATION["core.derived_from"]
+        deps: Dict[str, List[str]] = {}
+        for fam, key, inp, _a in derived_inputs(L):
+            if (fam, key) not in S.slots or (fam, inp) not in S.slots:
+                continue
+            a, b = (X.slot_ref(S.slots[(fam, key)].family_ref, key), X.slot_ref(S.slots[(fam, inp)].family_ref, inp))
+            src, dst = (a, b) if orient == "forward" else (b, a)
+            deps.setdefault(src, [])
+            if dst not in deps[src]:
+                deps[src].append(dst)
+        if not deps:
+            return
+        by_ref = {X.slot_ref(sd.family_ref, sd.key): sid for sid, sd in S.slots.items()}
+        for src in sorted(deps):
+            sid = by_ref[src]
+            sd = S.slots[sid]
+            recomputed = {e.ref_slot for e in sd.events if e.op == "setref"}
+            for dref in all_dependencies(src, deps, hops=None):
+                yid = by_ref.get(dref)
+                if yid is None or yid == sid or yid[1] in recomputed:
+                    continue
+                y = S.slots[yid]
+                for e in y.events:
+                    if e.op != "state":
+                        sd.doubts.append(Doubt(e.ref, e.instrument, "derived_input_changed", e.effective, e.earliest))
+                for d in y.doubts:
+                    sd.doubts.append(Doubt(d.ref, d.instrument, "derived_input_changed", d.effective, d.earliest))
+                for why in y.partial:
+                    sd.partial.append(f"{FAIL_CLOSED_TAG} a figure it is derived from ({y.key}) may change: "
+                                      f"{why.replace(FAIL_CLOSED_TAG, '').strip()}"[:480])
+                sd.partial_records |= y.partial_records
+                sd.notes.extend(y.notes)
 
     def _unknown_candidates(self, q: str) -> List[str]:
         """Families an instrument of unknown membership may belong to: its words name a member instrument by title, and no date

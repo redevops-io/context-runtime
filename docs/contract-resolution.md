@@ -132,6 +132,23 @@ such value sentence counts (a table row or an unnumbered sentence restating a fi
 sentence can carry its own date. A registration of the reader scope whose facts are not available (not indexed yet, emptied by
 a failed re-index, a restart) makes every slot of the reader scope `incomplete`. Neither is ever read as "no amendments".
 
+## What no rule read never counts as nothing
+
+`contracts/unread.py` holds two rules that the scope builder and the source verifier both apply. Neither is a vocabulary of
+verbs: a reference is enough, and both only withhold.
+
+* **Unread references.** A sentence of a family document that no rule read keeps the family's slots incomplete when it refers to
+  a family instrument: a member's title, a kind word or its plural ("the Variation", "all prior Amendments"), a self-word ("this
+  Amendment"), or a numbered paragraph, clause, section or article. All slots are kept incomplete. A sentence that only names a
+  slot's term or label keeps that slot incomplete. A base reference read outside the document's opening does not make its sentence
+  read. In the base agreement, its own "this Agreement" and clause numbers do not count: a base sentence counts when it names
+  another family instrument, or names a slot's term together with change or lifecycle wording. A few non-operative drafting forms
+  (the saving clause, counterparts, governing law, the defined-terms clause) state nothing.
+* **Unknown members.** A document of the reader scope that is not a member but could belong to the family keeps it incomplete:
+  the slots it names, or every slot. It could belong when it has the same parties, names the base agreement by title, initials or
+  date, cites one of the base's numbered clauses, or names a slot's term. A document is left out only when it is provably about
+  another agreement: other parties, and no reference to the family's terms or base. Its own heading is not a reference.
+
 ## Lifecycle: revocation, expiry, withdrawal
 
 A revocation, an expiry or a void patch is applied only when its controlling sentence matches one of the runtime-contracts
@@ -146,15 +163,17 @@ Any other lifecycle wording about a family instrument leaves the slot unresolved
 (`source_verify.verify_response_against_sources`), and a consumer or a conformance runner can run it again:
 
 * each evidence item's document, hash, offsets and value are read from the source;
+* the verifier receives every stored document of the reader scope, not only the producer's family;
 * each presenting fact is resolved again from the stored documents by the deterministic rules (extractor, linker, resolver;
-  no model, no confirmation). A different status or figure drops the fact. This covers a swapped value, a moved effective date,
-  a relabelled controlling change and a revocation target;
+  no model, no confirmation; the unread-reference and unknown-member rules included). A different status or figure drops the
+  fact. This covers a swapped value, a moved effective date, a relabelled controlling change and a revocation target. In a fact
+  that relies on a person's confirmation, only the confirmed relationship is exempt: every rule-read change of its chain must be
+  one the documents' rules give, and a fact whose rule part cannot be re-derived is withheld;
 * the fact's own decision must depend on every document of its family, as re-derived from the source;
 * each lifecycle step is read again with the same templates, and its title is resolved against the stored documents' own
   headings;
-* when the documents cannot be re-derived (or the fact relies on a person's confirmation), a stored document the fact's
-  decision leaves out withholds the fact if one of its acting lifecycle sentences targets an instrument the fact relies on, or if
-  it names the base agreement and the slot's term;
+* for every fact, a stored document the fact's decision leaves out withholds the fact if one of its acting lifecycle sentences
+  targets an instrument the fact relies on, or if it could belong to the agreement (the unknown-member rule above);
 * precedence wording that is negated, excepted, scoped, time-limited or names more than one order is ambiguous: the extractor
   does not read it, and the verifier refuses a clause with such words. A heading that states two signing dates gives no
   signing date and marks its document partial.

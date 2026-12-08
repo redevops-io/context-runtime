@@ -18,7 +18,7 @@ from runtime_contracts.graph.resolved import digit_spelled, free_text_problem  #
 
 from context_runtime import contracts as C  # noqa: E402
 from context_runtime.contracts import (confirm, context, extract, graph, link, proposals, relations, resolve, scope,  # noqa: E402
-                                       source_verify, text, verify, wire)
+                                       source_verify, text, unread, verify, wire)
 from runtime_contracts.graph import decision as rc_decision, resolved as rc_resolved, typed_value as rc_typed  # noqa: E402
 from runtime_contracts.graph import validate_resolved as rc_validate  # noqa: E402
 
@@ -26,9 +26,12 @@ from runtime_contracts.graph import validate_resolved as rc_validate  # noqa: E4
 PINNED = {
     "verifier": {"verifier-qc": "e7f6c9f3d3a8d258b5167504c487ecbdf9f8ab1f500e455d8d80e07719092000"},
     "extractor": {"extractor-qb": "afc5815689b98fcead965cf953717f91fcfe4897003c5cb558940f6149993719",
-                  "extractor-qc": "48ab30c90b15125518b18b7fd1256722abc10c99f655e022572cfd6c08018143"},
-    "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
-    "resolver": {"resolver-qa": "ee42cec5c2b41ef9516c1ee9c1df9429a8ae5d920052a2dbc3679e15e106285a"},
+                  "extractor-qc": "48ab30c90b15125518b18b7fd1256722abc10c99f655e022572cfd6c08018143",
+                  "extractor-qd": "0250739dd733a65575ca54293f7d972da8bf49757fbb8a5f4d863985b97ce5bb"},
+    "linker": {"linker-qb": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36",
+               "linker-qc": "d0b4a25a5e3bbd26e00f134c9802230b88069e9e260f00ac41704d8508bebb36"},
+    "resolver": {"resolver-qa": "23478a161230d83c88d507995c5faab7971774ffef9fddf7c75d415a89f6ee14",
+                 "resolver-qb": "c648c0d01db713ab660a71908e41423ebfa191017a0b7271be77cc6a3a904e6b"},
 }
 
 
@@ -48,7 +51,7 @@ def test_a_rule_change_bumps_its_version():
            "extractor": (C.RULE_EXTRACTOR_VERSION, _digest(extract, text)),
            "linker": (C.LINKER_VERSION, _digest(link)),
            # N4: the resolver's own logic and the pinned runtime-contracts rules it builds facts with
-           "resolver": (context.RESOLVER_VERSION, _digest(resolve, scope, context, confirm, relations, source_verify, wire, graph,
+           "resolver": (context.RESOLVER_VERSION, _digest(resolve, scope, context, confirm, relations, source_verify, unread, wire, graph,
                                                           rc_resolved, rc_typed, rc_decision, rc_validate))}
     for name, (version, digest) in got.items():
         assert PINNED[name].get(version) == digest, (

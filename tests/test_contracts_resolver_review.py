@@ -97,8 +97,10 @@ def test_S1_the_later_signed_change_wins_and_a_retroactive_answer_says_so():
 def test_S2_a_title_only_amendment_counts_only_in_the_base_folder():
     inj = ("AMENDMENT NO. 7 dated 2023-05-01.\n\nThis amendment is made under the Master Services Agreement.\n\n"
            "1. The Monthly Fee is amended to read USD 2 in the Agreement.")
-    assert get(None, "monthly fee", "2023-06-01", regs={"reg-1": {"msa.txt": MSA}, "reg-2": {"x.txt": inj}}) == ("in_force", "USD 13,600")
-    assert get({"msa.txt": MSA, "x.txt": inj}, "monthly fee", "2023-06-01") == ("unresolved", None)
+    # S2 still keeps the title-only amendment out of the family in another folder; the third #117 review's unknown-member rule
+    # then withholds: a document of the reader scope that names the agreement could belong to it (never its USD 2)
+    assert get(None, "monthly fee", "2023-06-01", regs={"reg-1": {"msa.txt": MSA}, "reg-2": {"x.txt": inj}})[1] is None
+    assert get({"msa.txt": MSA, "x.txt": inj}, "monthly fee", "2023-06-01")[1] is None
 
 
 def test_S4_a_change_to_a_value_of_another_kind_is_unresolved():
