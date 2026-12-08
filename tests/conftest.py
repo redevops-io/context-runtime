@@ -136,3 +136,15 @@ def pytest_terminal_summary(terminalreporter):
         tr.write_line(f"{n:4d}  {reason[:200]}")
     unverified = sum(n for r, n in counts.items() if "UNVERIFIED" in r)
     tr.write_line(f"{unverified} skipped item(s) are marked UNVERIFIED on this platform; {len(skipped) - unverified} other skip(s).")
+
+@pytest.fixture(autouse=True)
+def _fresh_contract_diagnostics():
+    """N9: the contract resolver's refusal counter is process-wide; every test starts with it empty."""
+    import sys as _sys
+    mod = _sys.modules.get("context_runtime.contracts.context")
+    if mod is not None:
+        mod.DIAGNOSTICS.clear()
+    yield
+    mod = _sys.modules.get("context_runtime.contracts.context")
+    if mod is not None:
+        mod.DIAGNOSTICS.clear()

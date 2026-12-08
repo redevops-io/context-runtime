@@ -216,10 +216,13 @@ def test_effects_conditions_and_satisfaction():
     f = g.linked.facts["co2.txt"]
     assert [(e.kind, e.value.amount if e.value else None, e.counts_from) for e in f.effects] == [("after", "45", "Consent Notice (A2)")]
     assert [c.title for c in f.conditions] == ["Consent Notice (A2)"]
-    # by default the notice names its base by title only: it is not in the family, so the condition stays unknown
-    assert g.linked.family_of("notice.txt") is None and g.linked.conditions == []
+    # a notice "relating to" the agreement is a member of its family by its own heading (P5c task 2), with the role of a
+    # notice: it states that the condition was satisfied
+    m = g.linked.memberships["notice.txt"]
+    assert (m.family, m.evidence, m.role) == ("msa.txt", "titled", "notice")
+    assert [(c.path, c.notice) for c in g.linked.conditions] == [("co2.txt", "notice.txt")]
     g = built(("msa.txt", BASE), ("co2.txt", co), ("notice.txt", notice), policy=LinkPolicy(mutual=True))
-    assert g.linked.family_of("notice.txt") == "msa.txt"                 # named back by the change order: mutual reference
+    assert g.linked.family_of("notice.txt") == "msa.txt"
     assert [(c.path, c.notice) for c in g.linked.conditions] == [("co2.txt", "notice.txt")]
     assert changes_of(g, "co2.txt")[0][:3] == ("set", "slot", "monthly fee")
 
@@ -240,7 +243,8 @@ def test_precedence_clauses():
               "2022-04-23.\n\nWhere two instruments take effect on the same date and conflict, the earlier-signed instrument prevails.\n")
     g = built(("msa.txt", BASE), ("p.txt", letter))
     assert [p.kind for p in g.linked.facts["p.txt"].precedences] == ["earlier_prevails"]
-    assert g.linked.family_of("p.txt") is None                          # title and parties, no date: not by default
+    # its heading names the agreement by title, and its parties are the agreement's: a member (P5c task 1)
+    assert g.linked.family_of("p.txt") == "msa.txt" and g.linked.memberships["p.txt"].evidence == "titled"
     assert built(("msa.txt", BASE), ("p.txt", letter), policy=LinkPolicy(parties=True)).linked.family_of("p.txt") == "msa.txt"
     no_rule = extract_document(Document("x.txt", "1. If two instruments conflict, and neither states that it prevails, the conflict is unresolved."))
     assert no_rule.precedences == ()

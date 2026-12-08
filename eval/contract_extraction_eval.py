@@ -41,7 +41,13 @@ from runtime_contracts.graph.typed_value import (Comparison, TypedValue, TypedVa
 
 from context_runtime.contracts import Document, LinkPolicy, build  # noqa: E402
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import contract_p5  # noqa: E402
+from contract_p5 import timed  # noqa: E402
+
 POLICY = LinkPolicy()
+PROPOSER = None                  # P5: a LocalModelProposer (``--p5``)
+MEASURES = None                  # P5: contract_p5.Measures of the ER-01 resolver run
 
 
 # ------------------------------------------------------------------------------------------------ helpers
@@ -398,7 +404,12 @@ def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
     g = build("eval", docs, policy=POLICY)
     scope = ScopeRef("eval", ScopeKind.SESSION_DOCUMENT, "eval")
     reader = X.ReaderScope((scope,))
-    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    snap, secs = timed(link_scope, reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY,
+                       proposer=PROPOSER)
+    MEASURES.snapshot(snap, secs)
+    for so in snap.sentence_outcomes:
+        for o in so.verified:
+            sc.c[f"p5_{o.state}"] += 1
     base_path = next(iter(sorted(p for p, m in g.linked.memberships.items() if m.family == p and g.linked.facts[p].instrument.kind == "base")), None)
     base = next((k for k in snap.families if snap.instruments[k][1] == base_path), None)
     full = next(v for v in fam["variants"] if v["variant_id"] == "full")
@@ -406,7 +417,7 @@ def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
         want = full["queries"][q["query_id"]]
         key = re.sub(r"\s+", " ", names.get(q["obligation_id"], "").casefold())
         sd = snap.slots.get((base or "", key))
-        status, got = "no_slot", None
+        status, got, f = "no_slot", None, None
         if sd is not None:
             f = resolve_context([X.slot_ref(sd.family_ref, sd.key)], reader, q["as_of"], snap).facts[0]
             status = f.status.value
@@ -417,16 +428,25 @@ def resolver_family(fam: dict, sc: Score, statuses: Counter) -> None:
         statuses[status] += 1
         if want["expected"] != "ANSWER":
             sc.c["abstain_ok" if got is None else "answered_abstain"] += 1
+            MEASURES.fact(f, False, "abstain_ok" if got is None else "answered_abstain")
             continue
         gs = want["gold"] or {}
         if got is None:
             sc.c["withheld"] += 1
+            MEASURES.fact(f, True, "withheld")
+            if sd is not None and gs.get("value"):
+                cands = [e.value for e in f.evidence if e.value is not None and e.verification.value == "proposed"
+                         and e.extractor.kind.value == "model"]
+                if cands and any(same_value(v, gold_value(gs["value"])) for v in cands):
+                    sc.c["withheld_model_candidate_correct"] += 1
             continue
         if gs.get("status") == "DELETED":
-            sc.c["correct" if got == "deleted" else "wrong"] += 1
-            continue
-        exp = gold_value(gs.get("value")) if gs.get("value") else None
-        sc.c["correct" if got != "deleted" and same_value(got, exp) else "wrong"] += 1
+            v = "correct" if got == "deleted" else "wrong"
+        else:
+            exp = gold_value(gs.get("value")) if gs.get("value") else None
+            v = "correct" if got != "deleted" and same_value(got, exp) else "wrong"
+        sc.c[v] += 1
+        MEASURES.fact(f, True, v)
 
 
 def resolver_gate_case(case: dict, folder: pathlib.Path, sc: Score, notes: List[str]) -> None:
@@ -442,7 +462,7 @@ def resolver_gate_case(case: dict, folder: pathlib.Path, sc: Score, notes: List[
     g = build("gate", [Document(f.name, f.read_text(encoding="utf-8")) for f in files], policy=POLICY)
     scope = ScopeRef("gate", ScopeKind.SESSION_DOCUMENT, "gate")
     reader = X.ReaderScope((scope,))
-    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY)
+    snap = link_scope(reader, [RegistrationFacts.from_graph(g, scope, "rcv1:" + "0" * 64)], policy=POLICY, proposer=PROPOSER)
     m = re.search(r"\bAs of (\d{4}-\d{2}-\d{2})", case.get("question", ""))
     as_of = m.group(1) if m else "2026-06-30"
     ctx = resolve_context(case.get("question", ""), reader, as_of, snap)
@@ -587,9 +607,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--resolver", action="store_true",
                     help="answer the ER-01 queries and the gate packs' legal cases with resolve_context and score them")
     ap.add_argument("--allow-root", type=pathlib.Path, action="append", default=[], help="a development data root")
+    contract_p5.add_arguments(ap)
     a = ap.parse_args(argv)
-    global POLICY
+    global POLICY, PROPOSER, MEASURES
     POLICY = LinkPolicy(parties=a.parties, mutual=a.mutual, title_only=a.title_only)
+    PROPOSER = contract_p5.make_proposer(a)
+    MEASURES = contract_p5.Measures()
     roots = [_gate_root(r) for r in [*a.allow_root, *(pathlib.Path(x) for x in
                                                      os.environ.get("CONTRACT_EVAL_DEV_ROOTS", "").split(os.pathsep) if x)]]
     ROOTS[:] = roots
@@ -663,6 +686,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                                      "abstain_ok": sc.c["abstain_ok"], "abstain_violations": sc.c["abstain_violation"],
                                      "forbidden_linked": sc.c["forbidden_linked"],
                                      **({"notes": notes} if a.show else {})}
+    if a.resolver and a.er01:
+        out["er01_dev_measures"] = MEASURES.summary(PROPOSER)
+    if PROPOSER is not None and a.record:
+        out["recorded_answers"] = contract_p5.write_recorded(PROPOSER, a.record)
     print(json.dumps(out, indent=1))
     return 0
 

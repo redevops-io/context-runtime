@@ -73,6 +73,7 @@ class Event:
     target: str = ""
     ref_slot: str = ""
     condition: str = "n/a"                # met | unknown | n/a: whether its effective date waited for a condition
+    satisfactions: Tuple[str, ...] = ()   # met: the items of the statements that the condition was satisfied
 
 
 @dataclass(frozen=True)
@@ -140,6 +141,8 @@ class Outcome:
     rules: List[Rule] = field(default_factory=list)             # precedence clauses the outcome relies on
     reference: Optional[Tuple[str, "Outcome"]] = None           # setref: the referenced slot and its outcome
     retroactive: List[Event] = field(default_factory=list)      # changes applied as of a date before they were signed
+    voids: List[Event] = field(default_factory=list)            # revocations that hold and void patches (owner decision B)
+    voided: Dict[str, Event] = field(default_factory=dict)      # event ref -> the revocation or patch that voids it
     reason: str = ""                                            # a short machine reason for a withheld outcome
 
     @property
@@ -356,6 +359,13 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
         return Outcome(NOT_STATED, scheduled=scheduled, context=[e for e in events if e not in scheduled],
                        reason="no_statement_in_force" if state[0] == "unset" else "ended_by_restatement")
 
+    # owner decision S1 needs every signing date when signing and effective order disagree across documents
+    changes_live = [e for e in live if e.op not in ("state",) and e.ref not in voided]
+    if len({e.instrument for e in changes_live}) > 1 and any(not e.signed for e in changes_live):
+        dated = [e for e in changes_live if e.signed and e.effective]
+        if any(a.signed < b.signed and a.effective > b.effective for a in dated for b in dated):
+            return _withheld(UNRESOLVED, events, phases, reason="signing_order_incomplete",
+                             uncertainty=["signing_order_incomplete"], basis=[("ambiguous_target", "")])
     # a value or a deletion: the chain from the last absolute event, through its patches, to the relatives after it
     abs_e, abs_prec = applied[last_abs]
     steps: List[Step] = [Step(abs_e, "set" if abs_e.op == "state" else abs_e.op, abs_prec, abs_e.condition)]
@@ -382,6 +392,21 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
                     return out
                 return _withheld(UNRESOLVED, events, phases, reason="same_day_patch", uncertainty=["unparsed_value"],
                                  basis=[("ambiguous_target", "")])
+    # owner decision (A): a change of another document on the same day that the chain replaced, with no precedence clause on
+    # the replacing step, is ordered by signing only: the contract withholds it, and so does the resolver
+    in_chain = {x.event.ref for x in steps}
+    for x in steps:
+        if x.precedence or x.op not in ("set", "delete", "relative", "setref"):
+            continue
+        for e in live:
+            if e.ref in in_chain or e.ref in voided or e.op in ("state", "revoke", "restate") or e.instrument == x.event.instrument:
+                continue
+            if (e.effective or "") == (x.event.effective or "") and _key(values.get(e.ref, e.value)) != _key(values.get(x.event.ref)):
+                out = _withheld(CONFLICTED, events, phases, candidates=[e, x.event], reason="same_day_conflict",
+                                uncertainty=["conflicting_changes"], basis=[("same_day_conflict", "")])
+                out.alternatives = [Alt((e.ref,), "same_day_conflict", values.get(e.ref, e.value), e.effective or ""),
+                                    Alt((x.event.ref,), "same_day_conflict", values.get(x.event.ref), x.event.effective or "")]
+                return out
     trivial = len(steps) == 1 and abs_e.op == "state"
     chain = [] if trivial else steps
     last = steps[-1].event
@@ -394,6 +419,21 @@ def resolve_events(events: Sequence[Event], rules: Sequence[Rule], as_of: str, *
     superseded = [e for e in events if e.ref not in ctrl_refs and phases[e.ref] in ("live", "expired")]
     out = Outcome(IN_FORCE if state[0] in ("value", "ref") else DELETED, chain=chain, controlling=controlling,
                   superseded=superseded, scheduled=scheduled, rules=[used_rules[s.precedence] for s in steps if s.precedence])
+    # what voided earlier changes (a revocation that holds, a void patch): the contract applies it as a chain step (B)
+    out.voided = {k: v for k, v in voided.items() if k in {e.ref for e in events}}
+    by_ref_ev = {e.ref: e for e in events}
+    if any(v.op == "patch" and by_ref_ev.get(v.target) is not None and by_ref_ev[v.target].op == "patch"
+           for v in voided.values()):
+        # a void patch of a patch voids its whole patch chain here; the contract voids only what it names: withheld
+        return _withheld(UNRESOLVED, events, phases, reason="void_of_patch", uncertainty=["unparsed_value"],
+                         basis=[("ambiguous_target", "")])
+    voiders = {v.ref for v in voided.values()}
+    for p in [e for e in live if e.op == "patch" and e.target in out.voided and e.ref not in out.voided
+              and e.ref not in voiders]:
+        out.voided[p.ref] = out.voided[p.target]            # a patch of a voided change is voided with it
+    holding = [r for r in revokes if holds.get(r.ref) and r.ref not in out.voided]
+    out.voids = sorted({v.ref: v for v in [*out.voided.values(), *holding]}.values(),
+                       key=lambda e: (e.signed, e.effective or "", e.index))
     if state[0] == "deleted":
         if last.op != "delete":
             return _withheld(UNRESOLVED, events, phases, reason="deleted_then_relative", uncertainty=["unparsed_value"],

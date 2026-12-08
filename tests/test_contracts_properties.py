@@ -166,15 +166,16 @@ class _Proposer:
         return out
 
 
-def test_proposals_are_verified_and_never_active():
+def test_proposals_are_verified_and_never_active_without_a_person():
     for seed in range(0, min(N, 80)):
         fam = make_family(seed, forms=["varied"])
         g = build("reg-1", [Document(p, t) for p, t in fam.docs.items()], proposer=_Proposer(fam))
         states = {o.state for o in g.proposals}
-        assert {"refuted", "proposed"} <= states, (seed, [(o.state, o.reasons) for o in g.proposals])
+        assert "refuted" in states and states & {"proposed", "verified_model"}, (seed, [(o.state, o.reasons) for o in g.proposals])
         nodes, edges, _ = g.items(SCOPE, recorded_at=AT)
         model_edges = [e for e in edges if e.provenance.extractor.kind.value == "model"]
-        assert all(e.status is ItemStatus.DISABLED for e in model_edges), seed           # I18
+        # I18 (D-A7): no model item is active without a person's recorded confirmation (none is given here)
+        assert model_edges and all(e.status is ItemStatus.DISABLED for e in model_edges), seed
         assert all(n.status is ItemStatus.DISABLED for n in nodes if "#pc" in n.ref or "#pa" in n.ref), seed
         for o in g.proposals:
             if o.proposal.quote == "not the text":

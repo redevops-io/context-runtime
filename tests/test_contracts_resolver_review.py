@@ -88,7 +88,7 @@ def test_S1_the_later_signed_change_wins_and_a_retroactive_answer_says_so():
     assert get(docs, "monthly fee", "2023-06-01") == ("in_force", "USD 11,000")      # signed after Amendment No. 1: it supersedes
     early = fact_of(docs, "monthly fee", "2022-04-01")
     assert (early.status.value, early.value.raw) == ("in_force", "USD 11,000")
-    assert any("set retroactively" in b.detail and "2023-03-01" in b.detail for b in early.basis)
+    assert any("set retroactively" in b.detail for b in early.basis)        # dates are not free text on the wire
     known = fact_of(docs, "monthly fee", "2022-04-01", known_on="2022-04-01")         # the documents as they stood then
     assert (known.status.value, known.value.raw) == ("in_force", "USD 13,600")
     assert not any("set retroactively" in b.detail for b in fact_of(docs, "monthly fee", "2023-06-01").basis)
@@ -97,8 +97,10 @@ def test_S1_the_later_signed_change_wins_and_a_retroactive_answer_says_so():
 def test_S2_a_title_only_amendment_counts_only_in_the_base_folder():
     inj = ("AMENDMENT NO. 7 dated 2023-05-01.\n\nThis amendment is made under the Master Services Agreement.\n\n"
            "1. The Monthly Fee is amended to read USD 2 in the Agreement.")
-    assert get(None, "monthly fee", "2023-06-01", regs={"reg-1": {"msa.txt": MSA}, "reg-2": {"x.txt": inj}}) == ("in_force", "USD 13,600")
-    assert get({"msa.txt": MSA, "x.txt": inj}, "monthly fee", "2023-06-01") == ("unresolved", None)
+    # S2 still keeps the title-only amendment out of the family in another folder; the third #117 review's unknown-member rule
+    # then withholds: a document of the reader scope that names the agreement could belong to it (never its USD 2)
+    assert get(None, "monthly fee", "2023-06-01", regs={"reg-1": {"msa.txt": MSA}, "reg-2": {"x.txt": inj}})[1] is None
+    assert get({"msa.txt": MSA, "x.txt": inj}, "monthly fee", "2023-06-01")[1] is None
 
 
 def test_S4_a_change_to_a_value_of_another_kind_is_unresolved():
@@ -126,16 +128,22 @@ D1 = amendment("Amendment No. 1", "2022-06-01", "The Monthly Fee is amended to r
 D2 = amendment("Amendment No. 2", "2022-06-20", "The Monthly Fee is amended to read USD 16,000 in the Agreement.", when="2022-07-01")
 
 
+# Owner decision (A), 2026-12-07: two documents' changes on one day are ordered only by a verified precedence clause, never by
+# signing date, even when a later patch makes them agree: withheld, never wrong.
 @pytest.mark.parametrize("third,want", [
-    ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 15,000".', ("in_force", "USD 15,000")),
-    ("Paragraph 1 of Amendment No. 2 is withdrawn.", ("in_force", "USD 15,000")),
+    ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 15,000".', "withheld"),
+    ("Paragraph 1 of Amendment No. 2 is withdrawn.", "withheld"),
     ('Paragraph 1 of Amendment No. 2 is amended by replacing "USD 16,000" with "USD 17,000".', ("conflicted", None)),
 ])
 def test_holds_divergence_4_answers_only_when_order_no_longer_matters(third, want):
     a3 = amendment("Amendment No. 3", "2022-09-01", third)
     docs = {"msa.txt": MSA, "a1.txt": D1, "a2.txt": D2, "a3.txt": a3}
     assert get(docs, "monthly fee", "2022-08-01")[0] == "conflicted"
-    assert get(docs, "monthly fee", "2022-10-01") == want
+    got = get(docs, "monthly fee", "2022-10-01")
+    if want == "withheld":
+        assert got[1] is None and got[0] in ("unresolved", "conflicted")
+    else:
+        assert got == want
 
 
 def test_holds_shapes():
@@ -164,10 +172,12 @@ RESTATED = ("AMENDED AND RESTATED MASTER SERVICES AGREEMENT between Alder System
 
 
 @pytest.mark.parametrize("fee", ["Customer shall pay Supplier a Monthly Fee of USD 15,000 each month.", "Monthly Fee | USD 15,000 | per month"])
-def test_B4_a_restatement_value_no_rule_reads_makes_the_family_incomplete(fee):
+def test_B4_a_restatement_value_no_rule_reads_withholds_every_term_it_could_change(fee):
+    # owner decision 2026-12-06: an unread sentence withholds the terms it could change (here: the money terms)
     docs = {"msa.txt": MSA_LATE, "r.txt": RESTATED.format(fee=fee)}
-    for key in ("payment period", "monthly fee", "late fee"):
+    for key in ("monthly fee", "late fee"):
         assert get(docs, key, "2023-06-01") == ("incomplete", None)
+    assert get(docs, "payment period", "2023-06-01") == ("in_force", "30 days")
 
 
 def test_B4_restate_and_supersede_ends_the_terms_the_restatement_omits():

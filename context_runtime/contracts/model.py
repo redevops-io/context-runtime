@@ -14,7 +14,7 @@ from typing import Optional, Tuple
 from runtime_contracts.graph.typed_value import TypedValue
 
 RULE_EXTRACTOR_ID = "context_runtime.contracts.rules"
-RULE_EXTRACTOR_VERSION = "1"
+RULE_EXTRACTOR_VERSION = "extractor-qd"   # "3", spelled digit-free (runtime-contracts resolved.digit_free): shown on the wire
 
 
 @dataclass(frozen=True)
@@ -75,6 +75,7 @@ class Instrument:
     own_ids: Tuple[str, ...] = ()         # contract identifiers the instrument declares for itself
     base_refs: Tuple[BaseRef, ...] = ()
     mentions: Tuple[BaseRef, ...] = ()    # instrument titles named anywhere in the text (for references back)
+    signing_ambiguous: bool = False       # the heading states two different signing dates ("dated X and executed on Y")
 
 
 @dataclass(frozen=True)
@@ -213,3 +214,6 @@ class DocumentFacts:
     partial_reasons: Tuple[str, ...] = field(default=())   # non-empty: the document was not read in full
     cacheable: bool = True                                 # False when a wall-clock watchdog stopped the reading
     statements: Tuple["Assertion", ...] = ()               # values an amending instrument states without change wording
+    currencies: Tuple[str, ...] = ()                       # currencies the document names explicitly (codes, symbols, names)
+    bare_dollar: bool = False                              # it writes an amount with a bare "$"
+    dollar: str = ""                                       # the currency its bare "$" was read as ("" = not read)

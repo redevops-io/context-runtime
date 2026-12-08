@@ -5,12 +5,15 @@ verify every item, admit proposals, and return a :class:`ContractGraph`. :meth:`
 and coverage records; every node and edge passes ``x_contracts.check_node`` / ``check_edge`` before it is returned, and every
 edge carries graph ``Provenance`` whose evidence span is the verbatim text it was read from.
 
-States on the graph: a ``verified_rule`` item is written ACTIVE with a ``rule`` extractor; a ``proposed`` item DISABLED with the
-proposer's ``model`` extractor; a refuted item is not written. Ambiguous targets and memberships are written as ``core.unknown``
+States on the graph (decided by :mod:`context_runtime.activation`): a ``verified_rule`` item is written ACTIVE with a ``rule``
+extractor; a model proposal (``verified_model`` or ``proposed``) is written DISABLED with the proposer's ``model`` extractor, and
+ACTIVE only after a named person accepted it under its current binding (D-A7); a refuted item is not written. Ambiguous targets and memberships are written as ``core.unknown``
 edges to every candidate, which a closure never follows. Coverage is recorded per document version and relation type:
 ``partial`` when the document was not read in full.
 """
 from __future__ import annotations
+
+import unicodedata
 
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -23,13 +26,18 @@ from runtime_contracts.graph import x_contracts as X
 from runtime_contracts.graph.typed_value import TypedValue
 
 from . import text as T
-from .extract import extract_document
-from .link import LinkPolicy, Linked, link, slot_of_assertion
+from .extract import extract_document, one_dollar, reading_dollar
+from .link import LinkPolicy, Linked, derived_inputs, family_dollars, link, offer_view, slot_of_assertion
 from .model import RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION, Document, DocumentFacts, Span
-from .proposals import ProposalOutcome, RelationProposer, admit
-from .verify import PROPOSED, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
+from ..activation import contract_item_status, is_active_status
+from .confirm import ConfirmationStore, accepted_reading, same_reading, shown_for
+from .proposals import ProposalOutcome, RelationProposer, SentenceOutcome, admit, candidates_of, classify, slot_options
+from .verify import PROPOSED, VERIFIED_MODEL, VERIFIED_RULE, VerifiedAssertion, VerifiedChange, verify_linked
 
 RULE_EXTRACTOR = Extractor(ExtractorKind.RULE, RULE_EXTRACTOR_ID, RULE_EXTRACTOR_VERSION)
+#: The statuses of :mod:`context_runtime.activation`: a verified rule item, and an item that is not active.
+ACTIVE_RULE = contract_item_status(ExtractorKind.RULE, verified=True)
+INACTIVE = contract_item_status(ExtractorKind.RULE, verified=False)
 #: Relation types whose coverage a document version records.
 COVERED_RELATIONS: Tuple[str, ...] = X.RELATION_TYPES + ("core.defines", "core.condition_of", "core.unknown")
 
@@ -42,16 +50,18 @@ class FactsCache:
         self.limit = limit
         self.extracted: List[str] = []           # paths extracted (not served from the cache) by the last ``facts`` call
 
-    def facts(self, docs: Sequence[Document]) -> List[DocumentFacts]:
+    def facts(self, docs: Sequence[Document], dollars: Optional[Dict[str, str]] = None) -> List[DocumentFacts]:
+        """``dollars``: per path, the currency its bare ``$`` stands for (:func:`.link.family_dollars`)."""
         self.extracted = []
         out = []
         live = set()
         for d in docs:
-            k = (d.path, d.sha256)
+            cur = (dollars or {}).get(d.path)
+            k = (d.path, d.sha256) if cur is None else (d.path, d.sha256, cur)
             live.add(k)
             f = self._d.get(k)
             if f is None:
-                f = extract_document(d)
+                f = extract_document(d, dollar=cur)
                 self.extracted.append(d.path)
                 if f.cacheable:                # a result cut by the wall-clock watchdog is never kept
                     self._d[k] = f
@@ -70,6 +80,23 @@ class ContractGraph:
     changes: List[VerifiedChange]
     proposals: List[ProposalOutcome] = field(default_factory=list)
     skipped_documents: List[Tuple[str, str]] = field(default_factory=list)
+    sentence_outcomes: List[SentenceOutcome] = field(default_factory=list)   # P5: what each offered sentence did
+    confirmations: Optional[ConfirmationStore] = None
+
+    def confirmation_of(self, o: ProposalOutcome):
+        """The accepted confirmation of this model reading, or None."""
+        if self.confirmations is None:
+            return None
+        shown = shown_for(o, self.linked, lambda q: (self.registration_id, q, self.documents[q].sha256),
+                          lambda q: content_hash({"text": self.documents[q].text}))
+        if shown is None:
+            return None
+        from .verify import VERIFIER_VERSION
+        return accepted_reading(self.confirmations, shown, {p: d.sha256 for p, d in self.documents.items()}, VERIFIER_VERSION)
+
+    def confirmed(self, o: ProposalOutcome) -> bool:
+        """A person accepted this model proposal under its current binding (D-A7), as :meth:`confirmation_of` decides."""
+        return self.confirmation_of(o) is not None
 
     # -- views ----------------------------------------------------------------------------------------------------
     def verified_assertions(self) -> List[VerifiedAssertion]:
@@ -80,7 +107,7 @@ class ContractGraph:
 
     def refuted(self) -> List[object]:
         return [x for x in [*self.assertions, *self.changes] if x.state not in (VERIFIED_RULE, PROPOSED)] + \
-            [p for p in self.proposals if p.state not in (PROPOSED,)]
+            [p for p in self.proposals if p.state not in (PROPOSED, VERIFIED_MODEL)]
 
     def target_lines(self, c: VerifiedChange) -> List[Tuple[str, int]]:
         """(path, 1-based line) of what a verified change changes: every other statement of its slot in the family (assertions and
@@ -112,8 +139,14 @@ def _now() -> str:
 
 
 def build(registration_id: str, documents: Iterable[Document], *, proposer: Optional[RelationProposer] = None,
-          cache: Optional[FactsCache] = None, policy: Optional[LinkPolicy] = None) -> ContractGraph:
-    """Extract, link and verify one document set (one registration). Pure apart from the optional cache and proposer."""
+          cache: Optional[FactsCache] = None, policy: Optional[LinkPolicy] = None,
+          confirmations: Optional[ConfirmationStore] = None) -> ContractGraph:
+    """Extract, link and verify one document set (one registration). Pure apart from the optional cache and proposer.
+
+    A sentence proposer (one with ``read``, the P5 model proposer) goes through the same gate as the reader-scope linker
+    (:func:`.proposals.classify`): only proposals of sentences it admits cleanly are kept, never those of a document that
+    addresses a reader, of a low-confidence or conflicting reading. A proposer with only ``propose`` is verified by
+    :func:`.proposals.admit`. Either way a model item is written inactive unless a person accepted it (``confirmations``)."""
     docs: Dict[str, Document] = {}
     skipped: List[Tuple[str, str]] = []
     for d in documents:
@@ -122,11 +155,30 @@ def build(registration_id: str, documents: Iterable[Document], *, proposer: Opti
             continue
         docs[d.path] = d
     ordered = [docs[p] for p in sorted(docs)]
-    facts = (cache or FactsCache()).facts(ordered)
+    cache = cache or FactsCache()
+    facts = cache.facts(ordered)
     L = link(facts, policy)
-    a, c = verify_linked(docs, L)
-    outcomes = admit(proposer.propose(ordered, L), docs, L) if proposer is not None else []
-    return ContractGraph(registration_id, docs, L, a, c, outcomes, skipped)
+    dollars = family_dollars(L)
+    if dollars:
+        # a bare "$" is read as the one dollar currency its family states; the family is linked again with those values
+        facts = cache.facts(ordered, dollars)
+        L = link(facts, policy)
+    with reading_dollar(one_dollar(L.facts.values())):
+        a, c = verify_linked(docs, L)
+    outcomes: List[ProposalOutcome] = []
+    sentence_outcomes: List[SentenceOutcome] = []
+    V = offer_view(L)                    # what the proposer and its verifier read (:func:`.link.offer_view`)
+    if proposer is not None and callable(getattr(proposer, "read", None)):
+        cands = candidates_of(V, docs)
+        flat = [x for fam in sorted(cands) for x in cands[fam]]
+        slots = {fam: slot_options(V, fam) for fam in cands}
+        titles = {p: (L.facts[p].instrument.title, L.facts[p].instrument.kind) for p in L.facts}
+        readings = list(proposer.read(docs, flat, slots, titles)) if flat else []
+        sentence_outcomes = classify(flat, readings, docs, V)
+        outcomes = [o for so in sentence_outcomes if so.verdict == "mapped" for o in so.verified]
+    elif proposer is not None:
+        outcomes = admit(proposer.propose(ordered, V), docs, V)
+    return ContractGraph(registration_id, docs, L, a, c, outcomes, skipped, sentence_outcomes, confirmations)
 
 
 # ------------------------------------------------------------------------------------------------ builder
@@ -141,18 +193,21 @@ class _Builder:
 
     # nodes and edges ----------------------------------------------------------------------------------------------
     def node(self, ref: str, node_type: str, label: str, value: Optional[TypedValue] = None,
-             status: ItemStatus = ItemStatus.ACTIVE) -> str:
+             status: ItemStatus = ACTIVE_RULE) -> str:
         if ref not in self.nodes:
+            # a node's label is display text: a document's tabs and newlines become single spaces (never a refusal)
+            label = " ".join("".join(" " if (ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf")) else ch
+                                     for ch in label).split())
             n = Node(ref, node_type, self.scope, self.at, label[:500], status, value)
             X.check_node(n)
             self.nodes[ref] = n
-        elif status is ItemStatus.ACTIVE and self.nodes[ref].status is not ItemStatus.ACTIVE:
+        elif is_active_status(status) and not is_active_status(self.nodes[ref].status):
             old = self.nodes[ref]
-            self.nodes[ref] = Node(old.ref, old.node_type, old.scope, old.recorded_at, old.label, ItemStatus.ACTIVE, old.value)
+            self.nodes[ref] = Node(old.ref, old.node_type, old.scope, old.recorded_at, old.label, status, old.value)
         return ref
 
     def edge(self, rel: str, src: str, dst: str, span: Span, extractor: Extractor = RULE_EXTRACTOR,
-             status: ItemStatus = ItemStatus.ACTIVE, confidence: str = "1") -> None:
+             status: ItemStatus = ACTIVE_RULE, confidence: str = "1") -> None:
         prov = Provenance(self.g.registration_id, span.sha256, self.doc_hash[span.path],
                           EvidenceSpan.of_quote(span.locator, span.quote), extractor, confidence, self.at, self.scope)
         e = Edge(rel, src, dst, prov, status)
@@ -174,7 +229,7 @@ class _Builder:
             self.fam[base_path] = self.node(ref, "x-contracts.family", i.title)
         return self.fam[base_path]
 
-    def provision(self, path: str, clause: str, span: Span, caption: str = "", status: ItemStatus = ItemStatus.ACTIVE) -> str:
+    def provision(self, path: str, clause: str, span: Span, caption: str = "", status: ItemStatus = ACTIVE_RULE) -> str:
         ref = X.provision_ref(self.instrument(path), clause)
         new = ref not in self.nodes
         self.node(ref, "x-contracts.provision", f"{clause} {caption}".strip(), status=status)
@@ -182,12 +237,12 @@ class _Builder:
             self.edge(X.PART_OF, ref, self.instrument(path), span, status=status)
         return ref
 
-    def provision_of(self, path: str, clause: str, status: ItemStatus = ItemStatus.ACTIVE) -> str:
+    def provision_of(self, path: str, clause: str, status: ItemStatus = ACTIVE_RULE) -> str:
         f = self.g.linked.facts[path]
         pr = next(p for p in f.provisions if p.clause == clause)
         return self.provision(path, clause, pr.span, pr.caption, status)
 
-    def slot(self, family_base: str, key: str, label: str, status: ItemStatus = ItemStatus.ACTIVE) -> str:
+    def slot(self, family_base: str, key: str, label: str, status: ItemStatus = ACTIVE_RULE) -> str:
         return self.node(X.slot_ref(self.family(family_base), key), "x-contracts.slot", label, status=status)
 
     def change_ref(self, path: str, index: int) -> str:
@@ -226,29 +281,42 @@ class _Builder:
         return (sorted(self.nodes.values(), key=lambda n: n.ref), sorted(self.edges.values(), key=lambda e: e.id), coverage)
 
     def _assertions(self) -> None:
-        items = [(a, RULE_EXTRACTOR, ItemStatus.ACTIVE, "1") for a in self.g.verified_assertions()]
-        items += [(o.assertion, o.proposal.proposer, ItemStatus.DISABLED, o.proposal.confidence)
-                  for o in self.g.proposals if o.state == PROPOSED and o.assertion is not None]
+        items = [(a, RULE_EXTRACTOR, ACTIVE_RULE, "1") for a in self.g.verified_assertions()]
+        items += [(o.assertion, o.proposal.proposer, contract_item_status(ExtractorKind.MODEL, verified=True, confirmed=False),
+                   o.proposal.confidence)
+                  for o in self.g.proposals if o.state in (PROPOSED, VERIFIED_MODEL) and o.assertion is not None]
         counts: Dict[str, int] = {}
         for a, ex, st, conf in items:
             asr = a.assertion
             prov = self.provision_of(a.path, asr.clause, st)
             k = counts[prov] = counts.get(prov, 0) + 1
-            ref = self.node(f"{prov}#a{k}" if st is ItemStatus.ACTIVE else f"{prov}#pa{asr.span.start}", "x-contracts.assertion",
+            ref = self.node(f"{prov}#a{k}" if ex.kind is ExtractorKind.RULE else f"{prov}#pa{asr.span.start}", "x-contracts.assertion",
                             asr.span.quote[:200], asr.value, st)
             slot = self.slot(a.family, a.key, asr.label, st)
             self.edge(X.ASSERTS, ref, slot, asr.span, ex, st, conf)
             self.edge(X.MADE_BY, ref, prov, asr.span, ex, st, conf)
+        # a derived figure depends on the slots its statement names (closure follows core.derived_from, forward)
+        for fam, key, inp, span in derived_inputs(self.g.linked):
+            info = self.g.linked.slots.get(fam, {})
+            if key in info and inp in info:
+                self.edge("core.derived_from", self.slot(fam, key, key), self.slot(fam, inp, inp), span)
 
     def _changes(self) -> None:
         L = self.g.linked
         done: Set[Tuple[str, int]] = set()
         for v in self.g.verified_changes():
-            self._change(v, RULE_EXTRACTOR, ItemStatus.ACTIVE, "1")
+            self._change(v, RULE_EXTRACTOR, ACTIVE_RULE, "1")
             done.add((v.path, v.index))
         for o in self.g.proposals:
-            if o.state == PROPOSED and o.change is not None:
-                self._change(o.change, o.proposal.proposer, ItemStatus.DISABLED, o.proposal.confidence)
+            if o.state in (PROPOSED, VERIFIED_MODEL) and o.change is not None:
+                c = self.g.confirmation_of(o)
+                if c is not None:
+                    # D-A7 (runtime-contracts traversable): a confirmed relationship is the confirming person's edge, its
+                    # provenance naming the record (binding and signature); the model's own edge stays disabled
+                    person = Extractor(ExtractorKind.HUMAN, f"confirmation:{c.binding}", c.signature_ref or "unsigned")
+                    self._change(o.change, person, ACTIVE_RULE, "1")
+                st = contract_item_status(o.proposal.proposer.kind, verified=True, confirmed=False)
+                self._change(o.change, o.proposal.proposer, st, o.proposal.confidence)
         for u in L.unresolved:    # a target that is ambiguous, or that failed a check: core.unknown to every candidate that exists
             if not u.candidates:
                 continue
@@ -272,10 +340,10 @@ class _Builder:
                             cands.append(self.slot(fam, key, key))
             if not cands:
                 continue
-            ref = self._change_node(u.path, u.index, c, ItemStatus.DISABLED)
+            ref = self._change_node(u.path, u.index, c, INACTIVE)
             for cand in cands:
                 if cand in self.nodes:
-                    self.edge("core.unknown", ref, cand, c.span, RULE_EXTRACTOR, ItemStatus.ACTIVE)
+                    self.edge("core.unknown", ref, cand, c.span, RULE_EXTRACTOR, ACTIVE_RULE)
 
     def _change_node(self, path: str, index: int, c, status: ItemStatus) -> str:
         prov = self.provision_of(path, c.clause, status)
@@ -291,7 +359,7 @@ class _Builder:
             dst = self.slot(v.family, v.target_key, c.target.label or v.target_key, st)
         elif v.target_kind == "change":
             t = self.g.linked.facts[v.target_path].changes[v.target_index]
-            dst = self._change_node(v.target_path, v.target_index, t, ItemStatus.ACTIVE)
+            dst = self._change_node(v.target_path, v.target_index, t, ACTIVE_RULE)
         else:
             dst = self.instrument(v.target_path)
         self.edge(X.CHANGES, ref, dst, c.span, ex, st, conf)

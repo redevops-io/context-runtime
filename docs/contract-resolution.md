@@ -3,7 +3,7 @@
 `context_runtime.contracts` resolves contract facts: for each slot (a defined term or captioned fact of one contract family) it
 decides which value is in force as of a date, from the verified statements and changes the extractor wrote
 ([contract-facts-extraction.md](contract-facts-extraction.md)). Its output is the runtime-contracts v0.3.19 `ResolvedContext`,
-the one contract every answer-producing consumer renders from. It calls no model.
+the one contract every answer-producing consumer renders from. It calls no model; model-assisted reading happens when a reader scope is linked, never per question.
 
 ## Pipeline
 
@@ -69,11 +69,59 @@ Nothing that may change a slot is ignored.
   across every folder the reader may read. One that names another date or other parties is another contract and has no effect.
 * A change whose new value is of another kind than every original statement of its slot (a duration for a money slot) cannot
   be a change of that slot: the slot is `unresolved`.
-* A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`); it never sets a value.
+* A model proposal that passed the verifier makes the slot it names `unresolved` (`proposed_only`), with the proposed value as a
+  labelled candidate. It sets a value only after a named person accepted it (below). With model-assisted reading (P5,
+  [contract-facts-extraction.md](contract-facts-extraction.md#model-assisted-reading-p5)) a value sentence no rule read makes
+  only the slots it could change `incomplete`, instead of the whole family.
+
+## Person confirmation (decision D-A7, "allow, after a person confirms")
+
+A model proposal never sets a figure in force by itself. `confirm.pending(snapshot)` lists what a person may confirm, each as a
+`confirm.Shown` record of exactly what the person is shown: the sentence span and its text, the document's content hash, the
+slot, the operation and value, the model id, revision, artifact and prompt version, the verifier version, and the content hash
+of every document of the family. `confirm.decide(store, shown, person, "accept" | "reject")` records the named person's
+decision with the time (append-only, `JsonlConfirmationStore`, written under the platform's cross-process lock). A decision
+takes effect only when it is signed by the approvals layer and the store's `verify_record` callback verifies it
+(`ConfirmationStore.applies`): a store without the callback applies nothing, and an `unsigned:` record is never applied. Two things can be confirmed: a `verified_model` set or delete
+(its slot named by the sentence's own words), and a model's "no change" reading of a sentence (which then stops withholding
+the slots it could change).
+
+`link_scope(..., confirmations=store)` applies an acceptance only while its binding (a digest of everything shown) is current:
+a change of any family document, of the verifier version, of the model, its revision or artifact, or of the prompt voids it, and
+the slot is withheld again with its candidate. An accepted change is an event of its slot like any other: its evidence keeps
+the `model` extractor, is `verified_human`, and carries the runtime-contracts `HumanConfirmation` record; effective dates,
+conditions, conflicts, precedence and the reader scope apply to it unchanged. A rejection keeps the slot withheld and says so.
+`ReaderScopeResolver` relinks when the store records a decision.
+
+A registration's graph writes the confirming person's edge only for an acceptance that applies now: the reading's latest decision
+is that acceptance, it was given under the current verifier, and every family document its binding names is the current
+version. A rejection of the same reading, a changed document or a new verifier leaves the edge inactive; the graph decides
+this again on every build, so after every decision and every document change. A DuckDB store refuses to write an active model
+edge, and refuses to activate one on review.
+
+Activation is decided in one place, `context_runtime.activation`: graph writing, traversal (the DuckDB provider), dependency
+closure, effective-state resolution and rendering all call it, and `tests/test_activation_guard.py` fails if a graph module
+reads or writes activation another way. An unconfirmed model item is inactive everywhere.
+
+## Analysis completeness
+
+Every fact carries `analysis` (runtime-contracts `FactAnalysis`): one `DocumentAnalysis` per document of its family, scoped to
+this slot, with the reasons it was analysed in part and the number of sentences that could change the slot and are unresolved
+or wait for a person. The context carries the same per document for the families it touches. Reasons: `truncated` (a length,
+count or work bound, or value sentences never offered to the model), `timeout`, `not_processed` (an unavailable registration),
+`unread_candidates`, `model_negative` (only the model's "none" says a sentence leaves the slot alone), `unconfirmed` (a model
+proposal or "none" waiting for a person, counted once it could apply), `model_unavailable` and `model_not_used`. A value is
+shown only on a complete analysis (every reason withholds); the runtime-contracts constructor enforces it.
+
+The analysis instant (`analysed_at`) is never read from the wall clock: it is the clock passed to `link_scope(..., clock=...)`,
+else the latest decision recorded in the confirmation store, else a fixed epoch. Resolution depends only on `as_of`, the
+snapshot and the recorded decisions.
 
 ## Coverage
 
-A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part: a document longer than
+A slot is `incomplete` (its lines are withheld) when any instrument of its family was read in part, or, with model-assisted
+reading, when a value sentence of an amending member that could change that slot was neither proposed for a slot nor cleared as
+a decoy (its completeness then records that member as partial for this slot only). Read in part means: a document longer than
 the extractor's bound, a work budget exceeded, a sentence with change wording no rule reads, or a value an amending
 instrument states without change wording. In an instrument other than the base, every sentence that states a typed value or
 uses structural wording (inserted, added, a new Section, renumbered, "Section 3 becomes …", moved, superseded, ceases to apply)
@@ -83,6 +131,52 @@ as a statement of that subject, and counts only when the subject is, or names, a
 such value sentence counts (a table row or an unnumbered sentence restating a figure). This holds whatever the partial instrument's effective date, because an unread
 sentence can carry its own date. A registration of the reader scope whose facts are not available (not indexed yet, emptied by
 a failed re-index, a restart) makes every slot of the reader scope `incomplete`. Neither is ever read as "no amendments".
+
+## What no rule read never counts as nothing
+
+`contracts/unread.py` holds two rules that the scope builder and the source verifier both apply. Neither is a vocabulary of
+verbs: a reference is enough, and both only withhold.
+
+* **Unread references.** A sentence of a family document that no rule read keeps the family's slots incomplete when it refers to
+  a family instrument: a member's title, a kind word or its plural ("the Variation", "all prior Amendments"), a self-word ("this
+  Amendment"), or a numbered paragraph, clause, section or article. All slots are kept incomplete. A sentence that only names a
+  slot's term or label keeps that slot incomplete. A base reference read outside the document's opening does not make its sentence
+  read. In the base agreement, its own "this Agreement" and clause numbers do not count: a base sentence counts when it names
+  another family instrument, or names a slot's term together with change or lifecycle wording. A few non-operative drafting forms
+  (the saving clause, counterparts, governing law, the defined-terms clause) state nothing.
+* **Unknown members.** A document of the reader scope that is not a member but could belong to the family keeps it incomplete:
+  the slots it names, or every slot. It could belong when it has the same parties, names the base agreement by title, initials or
+  date, cites one of the base's numbered clauses, or names a slot's term. A document is left out only when it is provably about
+  another agreement: other parties, and no reference to the family's terms or base. Its own heading is not a reference.
+
+## Lifecycle: revocation, expiry, withdrawal
+
+A revocation, an expiry or a void patch is applied only when its controlling sentence matches one of the runtime-contracts
+`LIFECYCLE_TEMPLATES` in full ("Amendment No. 1 dated 2023-01-01 is revoked.", "This Amendment ceases to apply on 2024-02-01.",
+"Paragraph 1 of Amendment No. 1 is withdrawn and of no effect."). An expiry's evidence is its whole sentence. The fact also
+carries the heading of every instrument a revocation or withdrawal names, which is what the contract resolves the title against.
+Any other lifecycle wording about a family instrument leaves the slot unresolved.
+
+## The source verifier
+
+`resolution_response` checks every answer against the stored documents before it is returned
+(`source_verify.verify_response_against_sources`), and a consumer or a conformance runner can run it again:
+
+* each evidence item's document, hash, offsets and value are read from the source;
+* the verifier receives every stored document of the reader scope, not only the producer's family;
+* each presenting fact is resolved again from the stored documents by the deterministic rules (extractor, linker, resolver;
+  no model, no confirmation; the unread-reference and unknown-member rules included). A different status or figure drops the
+  fact. This covers a swapped value, a moved effective date, a relabelled controlling change and a revocation target. In a fact
+  that relies on a person's confirmation, only the confirmed relationship is exempt: every rule-read change of its chain must be
+  one the documents' rules give, and a fact whose rule part cannot be re-derived is withheld;
+* the fact's own decision must depend on every document of its family, as re-derived from the source;
+* each lifecycle step is read again with the same templates, and its title is resolved against the stored documents' own
+  headings;
+* for every fact, a stored document the fact's decision leaves out withholds the fact if one of its acting lifecycle sentences
+  targets an instrument the fact relies on, or if it could belong to the agreement (the unknown-member rule above);
+* precedence wording that is negated, excepted, scoped, time-limited or names more than one order is ambiguous: the extractor
+  does not read it, and the verifier refuses a clause with such words. A heading that states two signing dates gives no
+  signing date and marks its document partial.
 
 ## The resolved context
 
@@ -99,7 +193,10 @@ states it carries the slot's status for it, wherever it is written. Line annotat
 
 ## Snapshot binding
 
-A scope snapshot's id names the reader scope, the snapshot id of every member registration and the resolver version.
+A scope snapshot's id names the reader scope, the snapshot id of every member registration and the resolver version. Every
+decision's inputs name the linker and resolver versions (`LINKER_VERSION+RESOLVER_VERSION`): `RESOLVER_VERSION` is pinned to a
+hash of the resolver's own modules and the runtime-contracts rules it builds facts with
+(`tests/test_contracts_versions.py`), so a resolution made under other rules never matches.
 `ReaderScopeResolver.context` resolves on the current snapshot and checks the members did not move; if one did, it resolves
 once more on the new snapshot, and a second move raises `SnapshotChanged`. An answer never mixes snapshots.
 
@@ -142,16 +239,21 @@ reader scope takes about 10 s and happens only when the scope changes.
 
 ## Known limits
 
-**Differently worded amendments (disclosed limit; owner decision 2026-12-06, "disclose now, P5 must close").** An amending
-document that states a new value for a term in other words and without change wording ("The recurring monthly charge is USD
-15,000.", "Customer shall pay Supplier USD 15,000 each month.") is not recognised as changing that term, so the earlier value
-can be shown in force. A value sentence whose subject names a slot of the family, also in the plural ("The Monthly Fees are
-…"), makes the family `incomplete`; a broader rule withholds most correct answers (measured on the ER-01 development
-families: 162 correct to 35). Every `in_force` or `deleted` fact of a family that has any instrument besides its base therefore
-carries the disclosed limit, in its `gaps` and in the detail of its first basis: "disclosed limit: an amending document of this
-contract that words this term differently (a synonym or paraphrase, with no change wording) may not be recognised"
-(`context.UNRECOGNISED_WORDING`; runtime-contracts has no uncertainty kind for an in-force fact, so it is text). A consumer must
-show it with the value. Model-assisted extraction (P5) is gated on closing it.
+**Differently worded amendments (owner decision 2026-12-06, "disclose now, P5 must close").** Without model-assisted reading, an
+amending document that states a new value for a term in other words and without change wording ("The recurring monthly charge is
+USD 15,000.", "Customer shall pay Supplier USD 15,000 each month.") is not recognised as changing that term, so the earlier value
+can be shown in force. A value sentence whose subject names a slot of the family, also in the plural ("The Monthly Fees are …"),
+makes the family `incomplete`. Every `in_force` or `deleted` fact of a family with an instrument besides its base that was not
+read with model assistance therefore carries the disclosed limit, in its `gaps` and in the detail of its first basis:
+"disclosed limit: an amending document of this contract that words this term differently (a synonym or paraphrase, with no
+change wording) may not be recognised" (`context.UNRECOGNISED_WORDING`). A consumer must show it with the value.
+
+With model-assisted reading every such sentence is offered to the local model, and the family's facts no longer carry the limit:
+a paraphrased change makes its slot `unresolved` with the new value as a candidate, and every other sentence that could change a
+slot keeps it `incomplete` until a person confirms the model's reading. The old value is never shown in force, whatever the model
+answers; the cost is withheld answers, measured as the abstention rate and the human-confirmation burden. When the model is
+unavailable for a document, that document is read by the rules only and the facts carry the limit and
+`context.PROPOSALS_UNAVAILABLE`.
 
 The resolver can only resolve what the extractor verified. Changes the extractor does not read stay invisible unless their
 sentence has change wording (then the instrument is partial and its family `incomplete`); see the extractor's known limits.

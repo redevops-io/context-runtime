@@ -13,6 +13,7 @@ the ``TypedValue`` constructors on digit forms, so words for numbers, ambiguous 
 """
 from __future__ import annotations
 
+import contextvars
 import re
 from dataclasses import replace
 from time import monotonic as _monotonic
@@ -70,23 +71,44 @@ _KIND_WORDS = (
     ("restatement", r"\bamended\s+and\s+restated\b|\brestated\b"),
     ("register", r"\bregister\b"),
     ("notice", r"\bnotice\b"),
-    ("exhibit", r"^(?:exhibit|schedule|appendix|annex)\b"),
-    ("amendment", r"\b(?:amendment|variation|side\s+letter|change\s+order|supplemental|supplement|addendum|deed\s+of\s+variation)\b"),
-    ("base", r"\b(?:agreement|licen[cs]e|lease|contract|terms\s+and\s+conditions|charter|deed)\b"),
+    ("exhibit", r"^(?:exhibit|schedule|appendix|annex|rate\s+card|price\s+list|pricing\s+schedule)\b"),
+    ("amendment", r"\b(?:amendment|variation|side\s+letter|change\s+order|supplemental|supplement|addendum|deed\s+of\s+variation|"
+                  r"(?:deed|letter|notice)\s+of\s+revocation|deed\s+reinstating)\b"),
+    ("base", r"\b(?:agreement|licen[cs]e|lease|contract|terms\s+and\s+conditions|charter|deed|promissory\s+note|facility\s+letter|"
+             r"(?:master|general|standard)\s+(?:\w+\s+){0,2}terms)\b"),
 )
 _NOT_EXECUTED = re.compile(r"\b(?:form\s+of|draft|not\s+executed|unsigned|not\s+for\s+signature|proposal|template|specimen)\b", re.I)
-_TITLE_STOP = re.compile(r"\s+(?:between|made|dated|executed|signed|relating\s+to|to\s+the|under\s+the|for\s+the|issued|entered)\b|"
+_TITLE_STOP = re.compile(r"\s+(?:between|made|dated|executed|signed|relating\s+to|to\s+the|under\s+the|for\s+the|issued|entered|with|is|are|by\s+and)\b|"
                          r"\s*\((?=[^)]*(?:/|\band\b|\"))|\s*[,;:]|(?<!\bNo)(?<!\bLtd)(?<!\bInc)(?<!\bCo)\.\s|\.$|\s+[-–—]\s+", re.I)
-_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|issued|date)\b[\s:*]*(?:on\s+|as\s+of\s+)?", re.I)
-_PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|\n|$))", re.I)
-_PARTIES_BY = re.compile(r"\b(?:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
+_SIGNED = re.compile(r"\b(?:executed|signed|dated|made|entered\s+into|concluded|issued|date)\b[\s:*]*(?:on\s+|as\s+of\s+|"
+                     r"(?:effective\s+)?as\s+of\s+(?:this\s+)?|effective\s+(?:on\s+)?)?", re.I)
+_PARTIES_BETWEEN = re.compile(r"\bbetween\s+(?:the\s+parties\s+)?(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\bdated\b|\bmade\b|\bsigned\b|"
+                              r"\bto\s+be\b|\beffective\b|\bhereby\b|\n|$))", re.I)
+_PARTIES_BY = re.compile(r"\b(?i:signed|made|executed|entered\s+into)\b[^.\n]{0,40}?\bby\s+(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:,|;|\.\s|\.$|\n|$))")
 _PARTIES_SLASH = re.compile(r"\((?P<a>[^()/\n]{3,80}?)\s*/\s*(?P<b>[^()/\n]{3,80}?)\)")
+#: Party blocks in their usual drafting forms: "Parties: X and Y", a numbered list "(1) X … (2) Y", a letter's "From X to Y" or
+#: sender line followed by "To: Y", and role lines naming each party ("Owner: X", "Supplier: X. Customer: Y.").
+_PARTIES_COLON = re.compile(r"\bParties\s*:\s*(?P<a>[A-Z].+?)\s+and\s+(?P<b>[A-Z].+?)(?=\s*(?:\.\s|\.$|\n|$|;))")
+_PARTIES_LIST = re.compile(r"(?:^|\n)\s*\((?:1|i|a)\)\s+(?P<a>[^\n]{3,120})\n\s*\((?:2|ii|b)\)\s+(?P<b>[^\n]{3,120})")
+_PARTIES_LETTER = re.compile(r"\bFrom:?\s+(?P<a>[A-Z][^\n:]{2,80}?)\s*(?:\n\s*|\s+)[Tt]o:?\s+(?P<b>[A-Z][^\n]{2,80}?)(?=\s*(?:\n|$))")
+_PARTIES_SENDER = re.compile(r"^\s*(?P<a>[A-Z][^\n:]{2,80}?)\s*\n\s*To:?\s+(?P<b>[A-Z][^\n]{2,80}?)(?=\s*(?:\n|$))")
+_ROLE_WORDS = (r"(?:Owner|Charterer|Supplier|Customer|Client|Service\s+Provider|Provider|Contractor|Employer|Employee|Consultant|Company|"
+               r"Lender|Borrower|Licensor|Licensee|Landlord|Tenant|Lessor|Lessee|Hirer|Buyer|Seller|Vendor|Purchaser|Franchisor|"
+               r"Franchisee|Maker|Payee|Executive|Concessionaire|Grantor|Grantee|Laboratory|Reseller|Distributor|Manager)")
+_PARTIES_ROLES = re.compile(rf"(?:^|\n|\.\s+)\s*{_ROLE_WORDS}\s*:\s*(?P<n>[A-Z][^\n:]{{2,80}}?)(?=\s*(?:\.\s|\.$|\n|$|;))")
 _ROLE = re.compile(r"\s*\((?:[\"“]?(?:the\s+)?[\w\- ]{1,30}[\"”]?)\)\s*$|\s*,\s*(?:as\s+)?[\w ]{1,20}$")
 _CONTRACT_ID = re.compile(r"\b(?:contract|agreement|reference|ref\.?)\s*(?:no\.?|number|id)?\s*[:#]\s*(?P<id>[A-Z0-9][A-Z0-9\-/]{3,40})", re.I)
+#: An identifier written after the word contract or agreement without a colon: letters, a hyphen or slash, and a digit
+#: ("Contract reference MPS-2291", "Agreement no. LTR-5520"); a bare year or number is never an identifier.
+_CONTRACT_ID_WORDS = re.compile(r"\b(?i:contract|agreement)\s+(?:(?i:reference|ref\.?|no\.?|number)\s*)?"
+                                r"(?P<id>[A-Z]{2,}[A-Z0-9]*[\-/][A-Z0-9\-/]*\d[A-Z0-9\-/]*)\b")
 
 
 def _kind_of(title: str) -> str:
     low = title.casefold()
+    if re.search(r"\b(?:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|modification)\b[^,;]*?\s+(?:to|of)\s+"
+                 r"(?:the\s+)?amended\s+and\s+restated\b", low):
+        return "amendment"        # "FIRST AMENDMENT TO AMENDED AND RESTATED …" amends the restatement, it does not restate
     for kind, rx in _KIND_WORDS:
         if re.search(rx, low):
             return kind
@@ -105,74 +127,150 @@ def _filename_title(path: str) -> str:
     return " ".join(base.replace("_", " ").split())
 
 
+#: An appositive that describes a party rather than naming it ("…, a Nevada corporation", "…, an individual resident of …"):
+#: the general form of a party description in a parties clause.
+_APPOSITIVE = re.compile(r",\s*(?:an?|the)\s+(?:[A-Za-z][\w\-]*\s+){0,6}(?:corporation|company|partnership|individual|entity|"
+                         r"association|trust|bank|limited\s+liability\s+company|resident\b)[^,]*.*$", re.I)
+
+
 def _clean_party(p: str) -> str:
     p = re.sub(r"\s+", " ", p).strip(" ,;\"“”")
+    p = _APPOSITIVE.sub("", p).strip(" ,;")
     for _ in range(2):
         p = _ROLE.sub("", p).strip(" ,;")
     return p
 
 
+#: The lines a securities filing wraps around an exhibit before the instrument's own heading: the exhibit type ("EX-10.27"), its
+#: sequence number, its file name and the "EXHIBIT 10.27 (…)" caption. They are the filing's, not the instrument's (a general
+#: filing form).
+_WRAPPER_LINE = re.compile(r"^\s*(?:EX-\d+(?:\.\d+)*[A-Z]?|\d{1,3}|[\w\-.]+\.html?|EXHIBIT\s+\d+(?:\.\d+)*[A-Z]?(?:\s*\(.*\))?|"
+                           r"Exhibit\s+\d+(?:\.\d+)*[A-Z]?|(?i:execution\s+(?:version|copy)|final(?:\s+version)?|confidential))\s*$")
+#: A heading line that ends in a linking word continues on the next heading line ("FIRST AMENDMENT TO" / "CONSULTING AGREEMENT").
+_HEAD_CONTINUES = re.compile(r"\b(?:TO|OF|AND|FOR|UNDER)\s*$")
+
+
+def _heading_lines(text: str, units: Sequence[T.Unit]) -> Tuple[int, int]:
+    """(start, end) of the instrument's heading: the first line that is not a filing wrapper line, joined with the next heading
+    line when it ends in a linking word. Offsets into the document."""
+    for u in units[:8]:
+        pos = u.start
+        for ln in u.text.split("\n"):
+            a, b = pos, pos + len(ln)
+            pos = b + 1
+            if not ln.strip() or _WRAPPER_LINE.match(ln):
+                continue
+            if _HEAD_CONTINUES.search(ln) and ln.strip().isupper():
+                m = re.match(r"\s*\n(?:\s*\n)*\s*([^\n]{3,80})", text[b:b + 200])
+                if m and m.group(1).strip().isupper() and not _WRAPPER_LINE.match(m.group(1)):
+                    return a, b + m.end(1)
+            return a, b
+    return (units[0].start, units[0].end) if units else (0, 0)
+
+
 def _title_of_head(head: str) -> Tuple[str, int, int]:
-    """(title, start, end) from the first line of a document."""
-    first = head.split("\n", 1)[0]
+    """(title, start, end) from the heading of a document (a heading over two lines reads as one)."""
+    first = re.sub(r"\s*\n\s*", " ", head) if "\n" in head and head.split("\n", 1)[0].strip().isupper() and \
+        _HEAD_CONTINUES.search(head.split("\n", 1)[0]) else head.split("\n", 1)[0]
     lead = len(first) - len(first.lstrip(" #*\t"))
     body = first[lead:]
     m = _TITLE_STOP.search(body)
     title = body[:m.start()] if m else body
     title = title.rstrip(" .*#")
-    return title, lead, lead + len(title)
+    t = re.match(r"(?i:this|the)\s+", title)
+    if t and len(title.split()) >= 2:
+        # "THIS AGREEMENT is dated …": the instrument's own words for itself; its title is what follows the article
+        lead, title = lead + t.end(), title[t.end():]
+    if "\n" not in head or first == head.split("\n", 1)[0]:
+        return title, lead, lead + len(title)
+    # a two-line heading: the title's end in the original text (line breaks between its words kept verbatim)
+    words, pos, end = title.split(), lead, lead
+    for w in words:
+        i = head.find(w, pos)
+        if i < 0:
+            break
+        pos = end = i + len(w)
+    return title, lead, end
 
 
 def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
     text = doc.text
-    head_end = units[min(2, len(units) - 1)].end if units else 0
-    head_end = min(max(head_end, units[0].end if units else 0), T.HEAD_CHARS, len(text))
+    ha, hb = _heading_lines(text, units)
+    k = next((i for i, u in enumerate(units) if u.end >= ha), 0)
+    head_end = units[min(k + 2, len(units) - 1)].end if units else 0
+    head_end = min(max(head_end, hb), T.HEAD_CHARS + ha, len(text))
     head = text[:head_end]
-    title, ts, te = _title_of_head(text[units[0].start:units[0].end] if units else "")
-    base0 = units[0].start if units else 0
+    title, ts, te = _title_of_head(text[ha:hb])
+    base0 = ha
     words = title.split()
     if not title or len(words) > 12 or not re.search(r"[A-Za-z]{3}", title) or T.dates_in(title):
         title, source, tspan = _filename_title(doc.path), "filename", None
     else:
         source, tspan = "heading", _span(doc, sha, base0 + ts, base0 + te)
-    first_unit = text[units[0].start:units[0].end] if units else ""
+    first_unit = text[ha:max(hb, next((u.end for u in units if u.start <= ha < u.end + 1), hb))] if units else ""
     kind = _kind_of(title)
     executed_ok = not (_NOT_EXECUTED.search(first_unit[:400]) or _NOT_EXECUTED.search(title))
 
-    base_refs, base_spans = _base_refs(doc, sha, head, units)
+    base_refs, base_spans = _base_refs(doc, sha, head, units, (ha, hb))
     executed, executed_span = "", None
+    stated = set()
     for m in _SIGNED.finditer(head):
         if any(a <= m.start() < b for a, b in base_spans):
             continue
         for s, e, iso in T.dates_in(head[m.end():m.end() + 40]):
             if s == 0:
-                executed, executed_span = iso, _span(doc, sha, m.end() + s, m.end() + e)
+                if m.start() < len(first_unit) + base0:
+                    stated.add(iso)           # a signing date the heading states (the first unit), not a date in the body
+                if not executed:
+                    executed, executed_span = iso, _span(doc, sha, m.end() + s, m.end() + e)
                 break
-        if executed:
-            break
+    ambiguous = len(stated) > 1
+    if ambiguous:
+        # N7: "dated X and executed on Y": which date it was signed on cannot be told; no signing date is taken
+        executed, executed_span = "", None
     parties: Tuple[str, ...] = ()
     pspan = None
-    for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH):
+    for rx in (_PARTIES_BETWEEN, _PARTIES_BY, _PARTIES_SLASH, _PARTIES_COLON, _PARTIES_LIST, _PARTIES_LETTER, _PARTIES_SENDER):
         m = rx.search(first_unit[:600]) or (rx.search(head[:800]) if rx is not _PARTIES_SLASH else None)
         if m:
             got = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if 2 < len(p) <= 80)
-            if len(got) == 2:
+            if len(got) == 2 and T.norm(got[0]) != T.norm(got[1]):
                 off = base0 if rx.search(first_unit[:600]) else 0
                 parties, pspan = got, _span(doc, sha, off + m.start(), off + m.end())
                 break
+    if not parties:
+        # a parties block on its own lines after the heading: "PARTIES" / "(1) …" / "(2) …"
+        m = _PARTIES_LIST.search(text[ha:ha + 900])
+        if m:
+            got = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if 2 < len(p) <= 80)
+            if len(got) == 2 and T.norm(got[0]) != T.norm(got[1]):
+                parties, pspan = got, _span(doc, sha, ha + m.start(), ha + m.end())
+    if not parties:
+        # a parties block of role lines ("Owner: …" / "Charterer: …", "Supplier: …. Customer: ….")
+        roles = list(_PARTIES_ROLES.finditer(text[ha:ha + 900]))
+        got = tuple(dict.fromkeys(p for p in (_clean_party(r.group("n")) for r in roles[:2]) if 2 < len(p) <= 80))
+        if len(roles) >= 2 and len(got) == 2:
+            parties, pspan = got, _span(doc, sha, ha + roles[0].start("n"), ha + roles[1].end("n"))
     own_ids: List[str] = []
-    for m in _CONTRACT_ID.finditer(head):
-        if not any(r.contract_id == m.group("id") for r in base_refs):
-            own_ids.append(m.group("id"))
-    if base_refs and kind == "base":
-        kind = "other"           # an agreement that names another instrument it belongs to is not a base (a statement of work)
+    for rx in (_CONTRACT_ID, _CONTRACT_ID_WORDS):
+        for m in rx.finditer(head):
+            if not any(r.contract_id == m.group("id") for r in base_refs) and m.group("id") not in own_ids:
+                own_ids.append(m.group("id"))
+    # the document's own title with its own words ("This Consulting Agreement, dated …") is not a reference to another one
+    own = T.norm_title(title)
+    base_refs = [b for b in base_refs if T.norm_title(b.title) != own]
+    if kind == "base" and any(b.evidence != "mention" for b in base_refs):
+        # an agreement that names another instrument it belongs to is not a base (a statement of work, an SLA that forms part of
+        # the MSA); a title merely mentioned in its opening ("Subject to the Data Processing Schedule") does not make it one
+        kind = "other"
     return Instrument(doc.path, sha, title, source, tspan, kind, executed, executed_span, executed_ok, parties, pspan,
-                      tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)))
+                      tuple(own_ids), tuple(base_refs), tuple(_mentions(doc, sha)), ambiguous)
 
 
 _BASE_DATED = re.compile(
-    rf"(?:\b(?:the|THE)\s+|\b(?:to|TO|of|OF|under|UNDER|Further\s+to|further\s+to)\s+(?:the\s+|THE\s+)?)(?P<t>{TITLE}?(?:,\s+{TITLE}?)?)\s*,?\s+"
-    rf"(?:made\s+(?:on\s+)?|dated\s+(?:on\s+)?|DATED\s+|of\s+|entered\s+into\s+(?:on\s+)?|signed\s+(?:on\s+)?|issued\s+(?:on\s+)?)"
+    rf"(?:\b(?:the|THE)\s+|\b(?:to|TO|of|OF|under|UNDER|Further\s+to|further\s+to)\s+(?:the\s+|THE\s+|that\s+certain\s+)?)(?P<t>{TITLE}?(?:,\s+{TITLE}?)?)\s*,?\s+"
+    rf"(?:made\s+(?:on\s+|as\s+of\s+)?|dated\s+(?:on\s+|as\s+of\s+)?|DATED\s+|of\s+|entered\s+into\s+(?:on\s+|as\s+of\s+)?|signed\s+(?:on\s+)?|"
+    rf"issued\s+(?:on\s+)?|effective\s+(?:as\s+of\s+|on\s+)?)"
     rf"(?P<d>{T.DATE_RE.pattern})")
 _BASE_PARTIES = re.compile(rf"\b(?:to|under|relating\s+to)\s+the\s+(?P<t>{TITLE}?)\s+between\s+(?P<a>.+?)\s+and\s+(?P<b>.+?)(?=\s*(?:,|;|\.\s|\.$|\.\.|\n|$|\bmade\b|\bdated\b))")
 _BASE_TITLE_ONLY = re.compile(rf"\b(?:to|under|relating\s+to|with|for)\s+the\s+(?P<t>{TITLE}?)(?=\s*(?:[.,;(]|\s+(?:and|is|which)\b|$))")
@@ -184,14 +282,54 @@ def _title_ok(t: str) -> bool:
         _kind_of(t) != "other" or bool(re.search(r"\b(?:Notice|Letter|Exhibit|Schedule|Order|Agreement|Licen[cs]e|Lease)\b", t, re.I))
 
 
-def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit]) -> Tuple[List[BaseRef], List[Tuple[int, int]]]:
+#: An instrument's heading that names the agreement it belongs to: "AMENDMENT No. 1 TO RIG CHARTER AGREEMENT", "FIRST AMENDMENT
+#: TO CONSULTING AGREEMENT", "STATEMENT OF WORK No. 1 under the Master Services Agreement", "EXHIBIT A … to the MSA" (the general
+#: "<instrument> to / under / pursuant to <agreement>" heading form).
+_HEAD_REF = re.compile(r"^\s*(?P<k>.{0,80}?\b(?:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|"
+                       r"modification|extension|exhibit|schedule|annex|appendix|statement\s+of\s+work|sow|work\s+order|order\s+form|"
+                       r"rate\s+card|price\s+list|notice|letter|certificate)\b.{0,40}?)\s+(?:to|under|pursuant\s+to|relating\s+to|"
+                       r"issued\s+under)\s+(?:the\s+|that\s+certain\s+|an?\s+)?(?P<t>[A-Za-z][^\n.;,()]{1,80}?)"
+                       r"(?=\s*(?:\(|\.|,|;|$|\n|\s+(?:between|dated|made|with|of\s+\d|for\s+the|effective)\b))", re.I)
+#: A dated reference described in words rather than by its title: "the parties entered into a testing services agreement dated
+#: 9 January 2024", "parties to that certain Consulting Agreement, effective as of July 11, 2016", "Facility letter dated 11
+#: July 2023". Its words name only the kind of instrument; the linker needs the date to resolve it to exactly one base.
+_BASE_DESCRIBED = re.compile(
+    rf"(?:\b(?:the|a|an|that\s+certain|to|of|under)\s+|^\s*)(?P<t>(?:[A-Za-z][\w&'’\-]*\s+){{0,6}}?(?i:agreement|contract|"
+    rf"letter|licen[cs]e|lease|note|terms|charter|deed))\s*,?\s*(?:\((?:as\s+)?[^()]{{0,120}}\)\s*,?\s*)?"
+    rf"(?i:made|dated|entered\s+into|signed|effective|executed|issued)(?:\s+(?i:on|as\s+of))?\s+(?:(?i:this)\s+)?"
+    rf"(?P<d>{T.DATE_RE.pattern})", re.M)
+#: A reference that makes the instrument a part of another ("This SLA forms part of the MSA", "is incorporated into the …").
+_PART_OF = re.compile(rf"\b(?:forms?\s+(?:a\s+)?part\s+of|is\s+incorporated\s+(?:in|into)|is\s+(?:issued|entered\s+into|made)\s+"
+                      rf"(?:under|pursuant\s+to))\s+(?:the\s+|that\s+certain\s+)?(?P<t>{TITLE}?)(?=\s*(?:[.,;(]|\s+(?:and|between|dated|made)\b|$))")
+
+
+#: "<instrument> TO <agreement> dated <date>": the date is the instrument's own, not the agreement's (the heading form).
+_OWN_DATE_BEFORE = re.compile(r"\b(?i:amendment|variation|addendum|supplement|side\s+letter|change\s+order|rider|modification)\b[^\n.;]{0,30}?"
+                              r"\s(?i:to|of)\s+(?:(?i:the|that\s+certain|an?)\s+)?$")
+
+
+def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit],
+               heading: Tuple[int, int] = (0, 0)) -> Tuple[List[BaseRef], List[Tuple[int, int]]]:
     out: List[BaseRef] = []
     spans: List[Tuple[int, int]] = []
-    first_end = units[0].end if units else 0
+    first_end = max(units[0].end if units else 0, heading[1])
+    ha, hb = heading
+    if hb > ha:
+        line = re.sub(r"\s*\n\s*", " ", doc.text[ha:hb])
+        m = _HEAD_REF.match(line)
+        t = m.group("t").strip() if m else ""
+        if m and t and not T.dates_in(t) and _kind_of(t) in ("base", "restatement", "other") and len(t.split()) <= 10:
+            # the heading names the agreement this instrument belongs to (by title, initials or a defined short name)
+            i = doc.text.find(t.split()[0], ha)
+            j = doc.text.find(t.split()[-1], i) + len(t.split()[-1]) if i >= 0 else -1
+            if 0 <= i < j <= hb:
+                out.append(BaseRef(t, "", (), "", "heading", _span(doc, sha, i, j)))
+                spans.append((i, j))
     for m in _BASE_DATED.finditer(head):
         t = m.group("t").strip()
         ds = T.dates_in(m.group("d"))
-        if not t or not ds or not _title_ok(t):
+        if not t or not ds or not _title_ok(t) or "\n\n" in m.group(0) or \
+                _OWN_DATE_BEFORE.search(head[max(0, m.start("t") - 80):m.start("t")]):
             continue
         ev = "heading" if m.start() < first_end else "recital"
         out.append(BaseRef(t, ds[0][2], (), "", ev, _span(doc, sha, m.start("t"), m.end())))
@@ -204,6 +342,22 @@ def _base_refs(doc: Document, sha: str, head: str, units: Sequence[T.Unit]) -> T
         ev = "heading" if m.start() < first_end else "recital"
         out.append(BaseRef(t, "", ps, "", ev, _span(doc, sha, m.start("t"), m.end())))
         spans.append((m.start(), m.end()))
+    for m in _BASE_DESCRIBED.finditer(head):
+        t = " ".join(m.group("t").split())
+        ds = T.dates_in(m.group("d"))
+        if not ds or any(a <= m.start("t") < b or a <= m.start("d") < b for a, b in spans) or \
+                re.fullmatch(r"(?i:this|the)\b.*", t) or "\n\n" in m.group(0) or _OWN_DATE_BEFORE.search(head[max(0, m.start("t") - 80):m.start("t")]):
+            continue
+        ev = "heading" if m.start() < first_end else "recital"
+        out.append(BaseRef(t, ds[0][2], (), "", ev, _span(doc, sha, m.start("t"), m.end())))
+        spans.append((m.start(), m.end()))
+    for m in _PART_OF.finditer(head):
+        t = m.group("t").strip()
+        if not t or any(a <= m.start("t") < b for a, b in spans):
+            continue
+        out.append(BaseRef(t, "", (), "", "heading" if m.start() < first_end else "recital",
+                           _span(doc, sha, m.start("t"), m.end("t"))))
+        spans.append((m.start("t"), m.end("t")))
     for m in _BASE_TITLE_ONLY.finditer(head[:first_end + 400]):
         t = m.group("t").strip()
         if not _title_ok(t) or any(a <= m.start("t") < b for a, b in spans):
@@ -231,11 +385,42 @@ def _mentions(doc: Document, sha: str) -> List[BaseRef]:
 
 
 # ------------------------------------------------------------------------------------------------ values
-def typed(vm: T.ValueMatch) -> Optional[TypedValue]:
-    """The strict typed value of a value match (``None`` when the strict parser refuses it). ``raw`` is the verbatim text."""
+#: The currency a bare ``$`` stands for while one document is read: the one currency its contract family states (set by
+#: :func:`extract_document`'s ``dollar``; :func:`.graph.build` decides it from the family's own documents). Unset: a bare ``$``
+#: amount has no typed value.
+_DOLLAR: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("contracts_dollar", default=None)
+
+
+class reading_dollar:
+    """Read bare ``$`` amounts as ``currency`` inside the ``with`` block (a verifier re-reading values of a set whose documents
+    were read with that one currency). ``None``: unchanged."""
+
+    def __init__(self, currency: Optional[str]) -> None:
+        self.currency, self.tok = currency, None
+
+    def __enter__(self) -> None:
+        if self.currency:
+            self.tok = _DOLLAR.set(self.currency)
+
+    def __exit__(self, *exc) -> None:
+        if self.tok is not None:
+            _DOLLAR.reset(self.tok)
+
+
+def one_dollar(facts) -> Optional[str]:
+    """The one currency the documents' bare ``$`` amounts were read as, or ``None`` (none, or several: a value read as one
+    dollar is then not confirmed when re-read, so it is withheld)."""
+    used = {f.dollar for f in facts if f.dollar}
+    return next(iter(used)) if len(used) == 1 else None
+
+
+def typed(vm: T.ValueMatch, dollar: Optional[str] = None) -> Optional[TypedValue]:
+    """The strict typed value of a value match (``None`` when the strict parser refuses it). ``raw`` is the verbatim text.
+    ``dollar``: the currency a bare ``$`` stands for (else the one of the document being read, else none)."""
+    dollar = dollar or _DOLLAR.get()
     try:
         if vm.kind == "money":
-            v = parse_money(vm.canonical)
+            v = parse_money(vm.canonical, dollar=dollar)
             return TypedValue.money(v.major_amount, v.currency, raw=vm.raw)
         if vm.kind == "percent":
             return TypedValue.percent(parse_percent(vm.canonical).amount, raw=vm.raw)
@@ -246,7 +431,7 @@ def typed(vm: T.ValueMatch) -> Optional[TypedValue]:
             return TypedValue.count(int(vm.canonical), raw=vm.raw)
         if vm.kind == "rate":
             inner = vm.canonical
-            q = parse_money(inner) if re.search(r"[A-Z]{3}|[€£$₹₩]", inner) else parse_percent(inner)
+            q = parse_money(inner, dollar=dollar) if re.search(r"[A-Z]{3}|[€£$₹₩]", inner) else parse_percent(inner)
             return TypedValue.rate(q, vm.per, raw=vm.raw)
     except (TypedValueError, ValueError):
         return None
@@ -320,6 +505,27 @@ def _asserting(sentence: str, defined: str = "", key: str = "") -> bool:
     return not _NON_ASSERTING.search(s) and not re.search(r"[\"“”]", s)
 
 
+#: A slot whose name says it is a date ("Expiry Date", "Maturity Date", "Commencement Date", "Termination Date", "End Date",
+#: "Completion Deadline"): a calendar date is its value. The general drafting form of a defined date.
+_DATE_TERM = re.compile(r"\b(?:date|deadline|expiry|expiration|maturity)\b", re.I)
+
+
+def _date_value(doc: Document, sha: str, start: int, end: int) -> Tuple[Optional[TypedValue], Optional[Span]]:
+    """The one calendar date written in ``text[start:end]`` when no other typed value is (a date slot's value), in a form the
+    runtime-contracts date check reads ("30 April 2026", "April 30, 2026", ISO); else nothing."""
+    text = doc.text[start:end]
+    if T.value_matches(text):
+        return None, None
+    ds = T.dates_in(text)
+    if len(ds) != 1:
+        return None, None
+    s, e, iso = ds[0]
+    raw = text[s:e]
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}|\d{1,2} [A-Za-z]+ \d{4}|[A-Za-z]+ \d{1,2}, \d{4}", " ".join(raw.split())):
+        return None, None
+    return TypedValue.of_date(iso, raw=raw), _span(doc, sha, start + s, start + e)
+
+
 def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Unit,
                 terms: List[Term], out: List[Assertion], kind: str = "", refs: Optional[List[Change]] = None,
                 statement: bool = False) -> None:
@@ -338,9 +544,20 @@ def _assertions(doc: Document, sha: str, prov: Provision, body_at: int, u: T.Uni
             term = m.group("t").strip()
             terms.append(Term(prov.clause, term, _span(doc, sha, s, e)))
             v, vspan, n = one_value(doc, sha, s + m.end(), e)
+            if v is None and n == 0 and _DATE_TERM.search(m.group("t")):
+                v, vspan = _date_value(doc, sha, s + m.end(), e)
             if v is not None and not T.change_signals(T.BOILERPLATE.sub(" ", sent)) and _asserting(sent, m.group("t"), T.slot_key_of(m.group("t"))):
                 out.append(Assertion(prov.clause, T.slot_key_of(term), term, "term", v, vspan, _span(doc, sha, s, e)))
                 return
+    if not vals and prov.caption and _DATE_TERM.search(prov.caption):
+        dv, dspan = _date_value(doc, sha, body_start, u.end)
+        if dv is not None:
+            sent = next(((s, e) for s, e, _ in T.sentences(doc.text[u.start:u.end], u.start) if s <= dspan.start < e), None)
+            if sent is not None and not T.change_signals(doc.text[sent[0]:sent[1]]) and \
+                    _asserting(doc.text[sent[0]:sent[1]], key=T.slot_key_of(prov.caption)):
+                out.append(Assertion(prov.clause, T.slot_key_of(prov.caption), prov.caption, "caption" if prov.numbered else "label",
+                                     dv, dspan, _span(doc, sha, *sent)))
+            return
     if not vals:
         if refs is not None and prov.caption and prov.numbered and kind in ("base", "restatement"):
             _caption_ref(doc, sha, prov, body_start, u, refs)
@@ -930,6 +1147,20 @@ _PREC_RANKED = re.compile(rf"\bIn\s+the\s+event\s+of\s+(?:any\s+)?conflict\s+bet
                           rf"(?:the\s+)?(?P<o2>{TITLE}?)\s+(?:controls|prevails|shall\s+prevail)\b")
 
 
+_PREC_QUALIFIED = re.compile(r"\b(?:not|no|never|neither|nor|nothing|none|without|whether|rejected|except|excepting|unless|save|other\s+than|excluding|but\s+not|"
+                             r"notwithstanding|only|solely|until|until|before|after|limited\s+to|in\s+respect\s+of|for\s+(?:fees|the\s+period)|"
+                             r"provided\s+that|subject\s+to|if|where\s+(?!two\s+instruments\b))\b", re.I)
+
+
+def precedence_ambiguous(sentence: str) -> bool:
+    """Whether a sentence with precedence wording cannot be read as one order: it names an order more than once, or qualifies
+    it (a negation, an exception, a scope, a time limit or a condition). Read by the extractor and the source verifier alike."""
+    hits = len(list(_PREC_ORDER.finditer(sentence))) + len(list(_PREC_RANKED.finditer(sentence)))
+    if hits == 0:
+        return False
+    return hits > 1 or bool(_PREC_QUALIFIED.search(sentence))
+
+
 _PREC_WORDS = re.compile(r"\b(?:prevail\w*|precedence|priority|controls|satisf\w+|occurred|conflict)\b", re.I)
 
 
@@ -943,6 +1174,11 @@ def _precedence_and_satisfaction(doc: Document, sha: str, prov: Provision, u: T.
                 unread.append(LocalUnresolved(_span(doc, sha, s, min(e, s + 200)), "unread", "precedence"))
             continue
         if re.search(r"\b(?:neither|not|no)\b[^.;]{0,40}\bprevails?\b", sent, re.I):
+            continue
+        if precedence_ambiguous(sent):
+            # N3: precedence wording with a negation, an exception, a scope or a time limit (or naming more than one order)
+            # is not read as an order: the sentence stays unread and the family is incomplete
+            unread.append(LocalUnresolved(_span(doc, sha, s, min(e, s + 200)), "unread", "precedence"))
             continue
         m = _PREC_ORDER.search(sent)
         if m:
@@ -965,8 +1201,20 @@ _REGISTER_ROW = re.compile(rf"^(?P<id>[A-Z]{{2,6}}-[0-9A-Fa-f]{{3,12}}|[A-Z][\w 
 
 
 # ------------------------------------------------------------------------------------------------ the document
-def extract_document(doc: Document) -> DocumentFacts:
-    """Everything one document says, read by rules only. Deterministic; no other document is consulted."""
+def extract_document(doc: Document, *, dollar: Optional[str] = None) -> DocumentFacts:
+    """Everything one document says, read by rules only. Deterministic; no other document is consulted. ``dollar``: the currency a
+    bare ``$`` stands for (the one its contract family states, decided by :func:`.graph.build`); without it a bare ``$`` amount
+    has no value."""
+    tok = _DOLLAR.set(dollar)
+    try:
+        f = _extract_document(doc)
+    finally:
+        _DOLLAR.reset(tok)
+    cur, bare = T.stated_currencies(doc.text)
+    return replace(f, currencies=cur, bare_dollar=bare, dollar=dollar or "")
+
+
+def _extract_document(doc: Document) -> DocumentFacts:
     sha = doc.sha256
     partial: List[str] = []
     if len(doc.text) > T.MAX_DOCUMENT_CHARS:
@@ -975,6 +1223,8 @@ def extract_document(doc: Document) -> DocumentFacts:
     if len(units) >= T.MAX_UNITS:
         partial.append(f"more than {T.MAX_UNITS} units: read up to that point")
     inst = _instrument(doc, sha, units)
+    if inst.signing_ambiguous:
+        partial.append("the heading states two different signing dates: which one it was signed on cannot be told")
     provisions: List[Provision] = []
     terms: List[Term] = []
     assertions: List[Assertion] = []
@@ -1070,7 +1320,14 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
     unread when the subject names a slot of the family. The heading unit, identity sentences ("WHEREAS ...", "Except as
     expressly modified ...") and every sentence a read item overlaps are left out."""
     spans: List[Tuple[int, int]] = []
+    timing: List[Tuple[int, int]] = []
     for x in items:
+        if isinstance(x, (Effect, Condition)):
+            # an effect or condition phrase reads when a change applies, not the change: the rest of its sentence is unread
+            # unless another rule read it ("Effective July 1, 2025, the monthly fee … shall be $24,100.")
+            if isinstance(x.span, Span):
+                timing.append((x.span.start, x.span.end))
+            continue
         for name in ("span", "value_span", "date_span"):
             sp = getattr(x, name, None)
             if isinstance(sp, Span):
@@ -1092,7 +1349,7 @@ def _unread_sentences(doc: Document, sha: str, units: Sequence[T.Unit], inst: In
                 continue
             if any(a < e and s < b for a, b in spans):
                 continue
-            vals = T.value_matches(sent)
+            vals = [vm for vm in T.value_matches(sent) if not any(a <= s + vm.start and s + vm.end <= b for a, b in timing)]
             if not vals:
                 continue
             body = re.sub(r"^\s*(?:(?:Section|Clause|Paragraph)\s+)?\d+(?:\.\d+)*[.)]?\s+", "", sent)

@@ -167,10 +167,13 @@ def test_b4_title_and_parties_do_not_establish_membership_by_default():
     assert g_of(("msa.txt", BASE), ("a1.txt", RENEWAL_AM), policy=LinkPolicy(parties=True)).linked.memberships["a1.txt"].evidence == "parties"
 
 
-def test_b4_a_mutual_title_reference_does_not_establish_membership_by_default():
+def test_b4_a_schedule_issued_under_the_agreement_is_a_part_that_never_sets_a_figure():
+    # P5c task 2: a schedule "issued under" the agreement is a member with the role of a part of the base. It changes only the
+    # slots it names, and its figures are never facts by themselves: its USD 99,000 is not the Monthly Fee, which is withheld
     base = BASE + "\n8.1 SERVICE CREDITS: Service credits are set out in the Pricing Schedule.\n"
     g = g_of(("msa.txt", base), ("sched.txt", FOREIGN_SCHEDULE))
-    assert "sched.txt" not in g.linked.memberships and verified_assertions(g, "sched.txt") == []
+    m = g.linked.memberships["sched.txt"]
+    assert (m.evidence, m.role) == ("titled", "part") and verified_assertions(g, "sched.txt") == []
     assert LinkPolicy() == LinkPolicy(parties=False, mutual=False, title_only=False)
 
 
@@ -202,6 +205,7 @@ def test_s3_a_proposal_from_an_amender_signed_before_the_base_is_refuted():
 
 
 def test_proposals_never_write_an_active_model_edge_or_node():
+    # D-A7: a model proposal that passes every check is written DISABLED until a person accepts it; a failing one is not written
     a2 = amendment("Amendment No. 2", "June 1, 2022", "The Monthly Fee is amended to read USD 16,000.")
     s, v = a2.index("The Monthly Fee"), a2.index("USD 16,000")
     e = a2.index(".", v) + 1
@@ -210,10 +214,12 @@ def test_proposals_never_write_an_active_model_edge_or_node():
     rule = ProposedRelation("a2.txt", "change", s, e, a2[s:e], "Monthly Fee", Extractor(ExtractorKind.RULE, "x", "1"), "set", v, v + 10)
     in_amendment = ProposedRelation("a2.txt", "assertion", s, e, a2[s:e], "Monthly Fee", M, "set", v, v + 10)
     g = g_of(("msa.txt", BASE), ("a2.txt", a2), proposer=_Proposer([*good, bad_quote, rule, in_amendment]))
-    assert [o.state for o in g.proposals] == ["proposed", "refuted", "refuted", "refuted"]
+    assert [o.state for o in g.proposals] == ["verified_model", "refuted", "refuted", "refuted"]
     nodes, edges, _ = g.items(SCOPE.ref, recorded_at=AT)
-    assert not [x for x in edges if x.provenance.extractor.kind is ExtractorKind.MODEL and x.status is ItemStatus.ACTIVE]
+    model = [x for x in edges if x.provenance.extractor.kind is ExtractorKind.MODEL]
+    assert model and all(x.status is ItemStatus.DISABLED for x in model)
     assert all(n.status is ItemStatus.DISABLED for n in nodes if "#pc" in n.ref or "#pa" in n.ref)
+    assert all(x.provenance.evidence_span.matches(a2[s:e]) for x in model)        # the good proposal only, at its own span
 
 
 def test_n3_a_proposal_alone_creates_no_active_node():
@@ -225,7 +231,8 @@ def test_n3_a_proposal_alone_creates_no_active_node():
     before = {n.ref for n in g.items(SCOPE.ref, recorded_at=AT)[0]}
     p = ProposedRelation("a2.txt", "change", s, e, a2[s:e], "Late Fee", M, "delete")
     g2 = g_of(("msa.txt", base), ("a2.txt", a2), proposer=_Proposer([p]))
-    assert [o.state for o in g2.proposals] == ["proposed"]
+    # P5: a deletion the sentence's own words do not state is refuted, and a refuted proposal is never written
+    assert [o.state for o in g2.proposals] == ["refuted"] and "deletion_not_in_the_sentence" in g2.proposals[0].reasons
     for n in g2.items(SCOPE.ref, recorded_at=AT)[0]:
         if n.ref not in before:
             assert n.status is ItemStatus.DISABLED, n.ref
