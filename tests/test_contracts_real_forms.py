@@ -226,3 +226,10 @@ def test_the_source_verifier_keeps_honest_answers_and_rederives_the_new_rules():
         assert shown == mine and mine                                                      # every honest figure passes
         assert "notice period" not in mine and "monthly fee" not in mine or "b.txt" in docs
     assert resolution_response is not None
+
+
+def test_a_mention_below_the_heading_never_demotes_a_base():
+    # "Subject to the Data Processing Schedule, …" deep in the base's opening is a mention, not the agreement it belongs to
+    base = MSA.replace("1.1 DAY RATE:", "Subject to the Data Processing Schedule, Supplier stores data in the chosen region.\n\n"
+                                        "Customer data stays in the region.\n\n1.1 DAY RATE:")
+    assert member({"msa.txt": base}, "msa.txt").role == "base"

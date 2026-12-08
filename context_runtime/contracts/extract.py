@@ -197,7 +197,7 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
     text = doc.text
     ha, hb = _heading_lines(text, units)
     k = next((i for i, u in enumerate(units) if u.end >= ha), 0)
-    head_end = max(units[min(k + 2, len(units) - 1)].end if units else 0, ha + 900)
+    head_end = units[min(k + 2, len(units) - 1)].end if units else 0
     head_end = min(max(head_end, hb), T.HEAD_CHARS + ha, len(text))
     head = text[:head_end]
     title, ts, te = _title_of_head(text[ha:hb])
@@ -239,11 +239,18 @@ def _instrument(doc: Document, sha: str, units: Sequence[T.Unit]) -> Instrument:
                 parties, pspan = got, _span(doc, sha, off + m.start(), off + m.end())
                 break
     if not parties:
+        # a parties block on its own lines after the heading: "PARTIES" / "(1) …" / "(2) …"
+        m = _PARTIES_LIST.search(text[ha:ha + 900])
+        if m:
+            got = tuple(p for p in (_clean_party(m.group("a")), _clean_party(m.group("b"))) if 2 < len(p) <= 80)
+            if len(got) == 2 and T.norm(got[0]) != T.norm(got[1]):
+                parties, pspan = got, _span(doc, sha, ha + m.start(), ha + m.end())
+    if not parties:
         # a parties block of role lines ("Owner: …" / "Charterer: …", "Supplier: …. Customer: ….")
-        roles = list(_PARTIES_ROLES.finditer(head[:900]))
+        roles = list(_PARTIES_ROLES.finditer(text[ha:ha + 900]))
         got = tuple(dict.fromkeys(p for p in (_clean_party(r.group("n")) for r in roles[:2]) if 2 < len(p) <= 80))
         if len(roles) >= 2 and len(got) == 2:
-            parties, pspan = got, _span(doc, sha, roles[0].start("n"), roles[1].end("n"))
+            parties, pspan = got, _span(doc, sha, ha + roles[0].start("n"), ha + roles[1].end("n"))
     own_ids: List[str] = []
     for rx in (_CONTRACT_ID, _CONTRACT_ID_WORDS):
         for m in rx.finditer(head):
