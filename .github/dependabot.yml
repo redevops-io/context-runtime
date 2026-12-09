@@ -1,0 +1,15 @@
+version: 2
+updates:
+  # Actions only. Updates arrive weekly, grouped, and only after a version has
+  # been public for 7 days, so a freshly poisoned release is not adopted at once.
+  # Infrastructure tooling (Terraform, Packer, Vault, providers) is deliberately
+  # not listed: it stays frozen until upstream clears the December 2026 incident.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
