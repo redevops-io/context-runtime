@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Fixed
+- `BanditOptimizer.select` logged selection propensities that did not match its own rule. Exploration chooses uniformly
+  among the m − 1 non-greedy plans, so the served plan's probability is 1 − ε (greedy) or ε/(m − 1); it logged
+  ε/m + (1 − ε) and ε/m. Present since the selector was added (d68cb4d). Per-plan values from `offpolicy_values`
+  normalise within each plan and change little; IPS or policy-value estimates computed from `plan.extra["bandit"]["p"]`
+  or `OutcomeEvent.p` logged before this fix are biased and should be recomputed with the corrected probabilities
+  (greedy rows: 1 − ε; explore and shadow rows: ε/(m − 1), with m the number of feasible plans at that decision).
+
 ## 0.7.1 — 2026-12-08
 
 Notes: [docs/release-0.7.1.md](docs/release-0.7.1.md).

@@ -164,9 +164,15 @@ class BanditOptimizer:
 
         chosen, chosen_sc = eff_pool[chosen_i]
 
-        # selection probability (propensity) under this ε-greedy policy — logged for off-policy eval
+        # selection probability (propensity) of the chosen arm under the rule above — logged for off-policy eval.
+        # Exploration draws uniformly among the m - 1 NON-greedy arms, so the greedy arm has 1 - ε and each other
+        # arm ε / (m - 1). (Until this fix it logged ε/m + (1 - ε) and ε/m, the probabilities of a rule that
+        # explores over all m arms, which this one does not.)
         eps = self.bandit.epsilon
-        p = (eps / m) + ((1.0 - eps) if chosen_i == greedy_i else 0.0)
+        if m == 1:
+            p = 1.0
+        else:
+            p = (1.0 - eps) if chosen_i == greedy_i else eps / (m - 1)
 
         for i, (cand, sc) in enumerate(eff_pool):
             if i != chosen_i:

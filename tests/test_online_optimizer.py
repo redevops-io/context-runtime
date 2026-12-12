@@ -38,7 +38,37 @@ def test_exploration_serves_a_non_greedy_arm():
     plan = opt.select([(hi, _score(0.9)), (lo, _score(0.4))], goal, context="synthesis")
     assert plan.chosen is lo                          # the non-greedy arm
     assert plan.extra["bandit"]["mode"] == "explore"
-    assert plan.extra["bandit"]["p"] == 0.5           # ε/m with m=2 arms
+    assert plan.extra["bandit"]["p"] == 1.0           # ε=1, m=2: the one non-greedy arm is certain
+
+
+def test_logged_propensity_matches_the_selection_rule():
+    """The logged p is the probability with which select() actually chooses the served arm: greedy 1 - ε, each
+    other arm ε / (m - 1). Checked against empirical choice frequencies, and the probabilities sum to 1."""
+    eps, n = 0.3, 20000
+    opt = BanditOptimizer(_Est(), epsilon=eps)
+    goal = Goal(text="q")
+    cands = [_cand("premium", "hybrid"), _cand("local", "bm25"), _cand("local", "graph"), _cand("mid", "dense")]
+    scored = [(cands[0], _score(0.9))] + [(c, _score(0.4)) for c in cands[1:]]
+    m = len(scored)
+    counts, logged = {}, {}
+    for _ in range(n):
+        plan = opt.select(scored, goal, context="c")
+        k = plan_key(plan.chosen)
+        counts[k] = counts.get(k, 0) + 1
+        logged.setdefault(k, set()).add(plan.extra["bandit"]["p"])
+    greedy = plan_key(cands[0])
+    assert logged[greedy] == {round(1 - eps, 6)}
+    for c in cands[1:]:
+        assert logged[plan_key(c)] == {round(eps / (m - 1), 6)}
+    for k, c in counts.items():
+        assert abs(c / n - next(iter(logged[k]))) < 0.015, k
+    assert abs(sum(next(iter(v)) for v in logged.values()) - 1.0) < 1e-6
+
+
+def test_single_feasible_arm_has_propensity_one():
+    opt = BanditOptimizer(_Est(), epsilon=0.5)
+    plan = opt.select([(_cand("local", "bm25"), _score(0.4))], Goal(text="q"), context="c")
+    assert plan.extra["bandit"]["p"] == 1.0
 
 
 def test_learning_shifts_the_exploit_choice():
