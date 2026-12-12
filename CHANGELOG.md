@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Fixed
+- The off-policy estimate now leaves out rows it cannot trust. `offpolicy_values` weighted every row, and read a row
+  without `p` as `p = 1`, so a probability logged by an earlier revision, or none at all, counted as if the choice had
+  been certain. It now uses only rows that `propensity_status` calls `"valid"`. `optimizer.online.offpolicy_estimate`
+  returns the same values together with how many rows were used and how many were skipped as `"invalid"` or
+  `"missing"`. `include="all"` gives the earlier numbers, only to reproduce them.
+- `OutcomeEvent` no longer claims a propensity it does not have. `p` defaults to `None`, and `OutcomeEvent.from_plan`
+  records `None` when the plan carries no bandit probability; before, both recorded `1.0`. Stored events load as
+  before.
+
 ## 0.7.2 — 2026-12-11
 
 Notes: [docs/release-0.7.2.md](docs/release-0.7.2.md).
