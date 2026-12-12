@@ -1,3 +1,5 @@
 tests/golden/** -text
 # the vendored conformance pack is checked against its manifest byte for byte (sha256): never converted on checkout
 tests/fact_conformance/** -text
+# the data-use engine is pinned by sha256 against its sibling copy in agentic-os: never converted on checkout
+context_runtime/policy/data_use.py -text

@@ -26,6 +26,20 @@ Notes: [docs/release-0.7.3.md](docs/release-0.7.3.md).
   stream. Reference stores (memory, JSON Lines) apply a retention limit and delete by tenant or by decision. Choices are
   unchanged with logging on: a seeded run serves the same plans with the same `p`. A failing sink never reaches serving;
   it is counted and logged once. `learning=True` does not turn logging on, and the kill switch does not turn it off.
+- Provider data-use enforcement (`context_runtime.policy`, docs/PROVIDER_DATA_USE.md): a deterministic `decide()` over a tri-state per
+  dimension (ALLOWED / RESTRICTED / PROHIBITED / UNKNOWN, UNKNOWN denies), provenance labels that travel with hits and only tighten
+  (derived data inherits the strictest input), and `DataUseGuard` wired into `ContextRuntime(data_use=...)`: provider data is checked
+  before it reaches a model (typed `Limitation("data_use_denied")`), before an outcome enters the online optimizer, and before chat
+  memory keeps a turn. Off by default; synthetic data is exempt and the receipt says so. `RunResult.provenance` carries the answer's label.
+- `MCPClient` hooks for governed execution, all backwards compatible (`mount_mcp` and every existing call are unchanged):
+  `discover()` returns the server's `initialize` result and its complete, paginated tool list (`MCPDiscovery`, typed
+  `MCPToolDescriptor` with `fingerprint()`: a SHA-256 over name, title, description, both schemas and annotations, for
+  pinning a tool and refusing it when it changes). `stdio(..., timeout=, max_response_bytes=)`, `http(..., timeout=,
+  max_response_bytes=)` and `call_tool(..., timeout=)` bound the wait for an answer and its size. Failures are typed and
+  still `RuntimeError`s with the same message: `MCPTransportError` carries `sent` (False = the request was never written,
+  True/None = it may have been executed: the outcome is unknown), `timed_out`, `oversize`; `MCPProtocolError` carries the
+  JSON-RPC `code` and `request_rejected`. `list_tools()` follows `nextCursor`. Every descriptor field, `readOnlyHint`
+  included, remains the server's own claim and is never used to classify risk.
 - `eval/selector/`: the frozen selector benchmark (`SPEC.json`, its committed SHA-256, synthetic `RESULTS.md`) and
   `eval/selector_eval.py`, which drives the real `BanditOptimizer`. It is the regression gate for any change to how the
   selector chooses (`eval/selector/README.md`). Not part of the installed package.

@@ -456,6 +456,7 @@ class RunResult:
     limitation: "Limitation | None" = None
     path: str = "full"                 # "fast": answered by the deterministic fast path (no plan selection, context build or model call)
     narration: object | None = None    # verification.narration.NarrationReport when typed facts were checked
+    provenance: object | None = None   # policy.data_use.Label of the answer when the hits carried provider data (derived: strictest input wins)
 
 
 @dataclass(frozen=True)
