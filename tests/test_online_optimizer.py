@@ -186,9 +186,13 @@ def test_a_frozen_bandit_stops_exploration_too(how, monkeypatch):
         assert plan.chosen is hi and (b["mode"], b["p"], b["frozen"]) == ("exploit", 1.0, True)
 
 
-def test_a_seeded_run_that_is_not_frozen_makes_the_same_choices_as_before():
-    """The random draw is still taken on every decision, so fixing the logged probability changed no choice."""
-    opt = BanditOptimizer(_Est(), epsilon=0.3)
+@pytest.mark.parametrize("decision_log", [False, True], ids=["no-log", "decision-log"])
+def test_a_seeded_run_that_is_not_frozen_makes_the_same_choices_as_before(decision_log):
+    """The random draw is still taken on every decision, so fixing the logged probability changed no choice. Decision
+    logging (with a shadow candidate) draws nothing from the optimizer's stream, so it changes none either."""
+    from context_runtime.optimizer.decision_log import DecisionLog, MemoryDecisionStore
+    log = DecisionLog(MemoryDecisionStore(), shadow=[{"name": "eps-0.05", "epsilon": 0.05}]) if decision_log else None
+    opt = BanditOptimizer(_Est(), epsilon=0.3, decision_log=log)
     scored = [(_cand("premium", "hybrid"), _score(0.9)), (_cand("local", "bm25"), _score(0.4)), (_cand("local", "graph"), _score(0.3))]
     got = ""
     for _ in range(40):
