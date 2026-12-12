@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+### Fixed
+- The off-policy estimate now leaves out rows it cannot trust. `offpolicy_values` weighted every row, and read a row
+  without `p` as `p = 1`, so a probability logged by an earlier revision, or none at all, counted as if the choice had
+  been certain. It now uses only rows that `propensity_status` calls `"valid"`. `optimizer.online.offpolicy_estimate`
+  returns the same values together with how many rows were used and how many were skipped as `"invalid"` or
+  `"missing"`. `include="all"` gives the earlier numbers, only to reproduce them.
+- `OutcomeEvent` no longer claims a propensity it does not have. `p` defaults to `None`, and `OutcomeEvent.from_plan`
+  records `None` when the plan carries no bandit probability; before, both recorded `1.0`. Stored events load as
+  before.
+
 ### Added
+- Decision logging for the online selector, off by default (`optimizer.decision_log`, `BanditOptimizer(decision_log=...)`,
+  [docs/decision-log.md](docs/decision-log.md)). Each decision is recorded before it is served: a random id, a salted
+  digest of the context (never the context), the eligible arms with their cost-model prior and learned `(n, mean)`, the
+  served arm with `p`, `p_candidate`, `p_basis`, ε, discount and the kill-switch state, and a policy version. Outcomes are
+  joined by id: `PENDING` (no outcome; never a zero reward), `UNVERIFIED`, `VERIFIED_SUCCESS`, `VERIFIED_FAILURE`, or
+  `CENSORED` (with a reason). Optional shadow candidates record what another ε would have served, from their own random
+  stream. Reference stores (memory, JSON Lines) apply a retention limit and delete by tenant or by decision. Choices are
+  unchanged with logging on: a seeded run serves the same plans with the same `p`. A failing sink never reaches serving;
+  it is counted and logged once. `learning=True` does not turn logging on, and the kill switch does not turn it off.
 - Provider data-use enforcement (`context_runtime.policy`, docs/PROVIDER_DATA_USE.md): a deterministic `decide()` over a tri-state per
   dimension (ALLOWED / RESTRICTED / PROHIBITED / UNKNOWN, UNKNOWN denies), provenance labels that travel with hits and only tighten
   (derived data inherits the strictest input), and `DataUseGuard` wired into `ContextRuntime(data_use=...)`: provider data is checked

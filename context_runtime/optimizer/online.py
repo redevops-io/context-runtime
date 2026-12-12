@@ -14,13 +14,17 @@ Layered exploration (paper's "cheapest form that answers the question"):
     a shadow pick; the caller executes it asynchronously and feeds the reward back via ``learn``).
   • Tier 3 — live exploration: the ε-greedy branch actually serves an exploratory plan.
 
+Decision logging (``decision_log=``, off by default; ``optimizer.decision_log``) records each decision and the state it
+was made on before the plan is served, for evidence collection. It is not Tier 2: it serves the production choice and,
+optionally, records what other configurations would have chosen. It never changes a choice.
+
 Reuses the fleet's ``EpsilonGreedyBandit`` as the shared per-(context, arm) value store, and composes
 with the Phase-0 governance seam: a PolicyProvider still filters the feasible space *before* any
 exploration (you never explore an infeasible plan), and a TrustProvider breaks ties.
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..constraints.hard import feasible as _hard_feasible
 from ..integrations.bandit import EpsilonGreedyBandit
@@ -79,6 +83,7 @@ class BanditOptimizer:
         abstain_gate=None,
         context_of=None,
         seed: int = 0x1234567,
+        decision_log=None,
     ):
         self.estimator = estimator
         # discount > 0 → recency-weighted learning (tracks a drifting best arm); see EpsilonGreedyBandit.
@@ -91,6 +96,10 @@ class BanditOptimizer:
         self.abstain_gate = abstain_gate
         self.context_of = context_of          # goal -> context str; else the caller passes context=
         self._rng = seed & 0xFFFFFFFF
+        self._seed = seed
+        # Opt-in decision logging (optimizer.decision_log.DecisionLog): records each decision before it is served, for
+        # evidence collection. None (the default) logs nothing; it never changes a choice either way.
+        self.decision_log = decision_log
         self._known: set[str] = {a.key for a in self.bandit.arms}
 
     # ── deterministic rng (xorshift), independent of the bandit's own ──
@@ -198,6 +207,8 @@ class BanditOptimizer:
                             "eligible": m, "epsilon": self.bandit.epsilon}}
         if frozen:
             extra["bandit"]["frozen"] = True
+        if self.decision_log is not None:
+            self._log_decision(extra["bandit"], ctx, eff_pool, greedy_i, frozen)
         # Gen-5 honest abstention: is the chosen plan confident enough to serve?
         if self.abstain_gate is not None:
             v = self.abstain_gate.evaluate(chosen_sc, goal)
@@ -211,6 +222,33 @@ class BanditOptimizer:
             extra=extra,
         )
 
+    def _log_decision(self, b: dict, ctx: str, eff_pool, greedy_i: int, frozen: bool) -> None:
+        """Write the decision record before the plan is returned, and put its id in the plan's bandit record so an
+        outcome can be joined to it. Reads state only; any failure here is counted by the log and never reaches serving."""
+        from .decision_log import policy_version
+        log = self.decision_log
+        try:
+            decision_id = log.new_decision_id()
+            eligible = []
+            for cand, sc in eff_pool:
+                key = plan_key(cand)
+                n, mean = self.bandit.value(ctx, key)
+                eligible.append({"arm": key, "prior": round(float(sc.total), 6), "n": n,
+                                 "mean": round(mean, 6) if n > 0 else None})
+            shadow = log.shadow_choices([e["arm"] for e in eligible], greedy_i, frozen) if log.shadow else None
+            served = {"arm": b["arm"], "mode": b["mode"], "p": b["p"], "p_candidate": b["p_candidate"],
+                      "p_basis": b["p_basis"], "epsilon": self.bandit.epsilon, "discount": self.bandit.discount,
+                      "frozen": frozen}
+            version = policy_version({"optimizer": "BanditOptimizer", "epsilon": self.bandit.epsilon,
+                                      "discount": self.bandit.discount, "trust_weight": self.trust_weight,
+                                      "seed": self._seed, "p_basis": P_BASIS})
+        except Exception:                                    # noqa: BLE001 — a log never breaks serving
+            log._emit_failed()
+            return
+        if log.decision(decision_id=decision_id, context=ctx, eligible=eligible, served=served,
+                        policy_version=version, shadow=shadow):
+            b["decision_id"] = decision_id
+
     # ── learning ──
     def learn(self, context: str, candidate_or_key, reward: float) -> None:
         """Fold a measured reward into the bandit for (context, arm). Accepts a Candidate or an arm key."""
@@ -223,6 +261,16 @@ class BanditOptimizer:
         b = (plan.extra or {}).get("bandit")
         if b:
             self.learn(b["context"], b["arm"], reward)
+            if self.decision_log is not None and b.get("decision_id"):
+                # the runtime's measured reward is not a verification: it is logged as UNVERIFIED (an abstained plan
+                # has no served-arm reward)
+                abstained = ((plan.extra or {}).get("abstention") or {}).get("action") == "abstain"
+                from .decision_log import UNVERIFIED
+                try:
+                    self.decision_log.outcome(b["decision_id"], UNVERIFIED, reward=None if abstained else reward,
+                                              abstained=abstained)
+                except Exception:                            # noqa: BLE001 — a log never breaks serving
+                    self.decision_log._emit_failed()
 
 
 def propensity_status(row) -> str:
@@ -243,24 +291,58 @@ def propensity_status(row) -> str:
         return "invalid"
 
 
-def offpolicy_values(logs) -> dict[str, dict[str, tuple[float, float]]]:
+#: What ``offpolicy_estimate`` / ``offpolicy_values`` may use: only rows whose propensity is ``"valid"`` (the default), or
+#: every row as before this check existed (``"all"``, to reproduce old numbers).
+OFFPOLICY_INCLUDE = ("valid", "all")
+
+
+@dataclass(frozen=True)
+class OffPolicyEstimate:
+    """``values``: ``{context: {arm: (effective_weight, estimated_value)}}``. ``used``: rows weighted. ``skipped``: rows
+    left out, by ``propensity_status`` (``"invalid"`` / ``"missing"``), so a caller can see how much of the log it lost."""
+    values: dict[str, dict[str, tuple[float, float]]]
+    used: int
+    skipped: dict[str, int]
+
+
+def offpolicy_estimate(logs, *, include: str = "valid") -> OffPolicyEstimate:
     """Tier-1 off-policy evaluation: estimate each arm's value per context from already-observed
     executions, WITHOUT running anything. Self-normalized inverse-propensity weighting over the logged
     selection probabilities corrects for the fact that exploratory data isn't uniformly sampled.
 
-    ``logs``: iterable of dicts ``{"context", "arm", "reward", "p"}`` (as recorded in Plan.extra).
-    Returns ``{context: {arm: (effective_weight, estimated_value)}}`` — higher value = better plan,
-    letting the planner rank alternatives it never served on the live path.
+    ``logs``: iterable of dicts ``{"context", "arm", "reward", "p", "p_basis"}`` (as recorded in Plan.extra).
+    With ``include="valid"`` (the default) a row is weighted only when ``propensity_status`` says its ``p`` can be
+    trusted; the others are counted in ``skipped``. ``include="all"`` weights every row the way this function did
+    before that check (a row without ``p`` as if ``p`` were 1), only to reproduce earlier numbers.
     """
+    if include not in OFFPOLICY_INCLUDE:
+        raise ValueError(f"include must be one of {OFFPOLICY_INCLUDE}, not {include!r}")
     acc: dict[str, dict[str, list[float]]] = {}
+    used, skipped = 0, {"invalid": 0, "missing": 0}
     for row in logs:
+        if include == "valid":
+            status = propensity_status(row)
+            if status != "valid":
+                skipped[status] += 1
+                continue
+            p = float(row["p"])
+        else:
+            p = row.get("p")
+            p = 1.0 if p is None else float(p)
         ctx, arm = row["context"], row["arm"]
-        p = max(float(row.get("p", 1.0)), 1e-6)     # guard divide-by-zero
-        w = 1.0 / p
+        w = 1.0 / max(p, 1e-6)     # guard divide-by-zero
         cell = acc.setdefault(ctx, {}).setdefault(arm, [0.0, 0.0])   # [sum_w, sum_w*reward]
         cell[0] += w
         cell[1] += w * float(row["reward"])
+        used += 1
     out: dict[str, dict[str, tuple[float, float]]] = {}
     for ctx, arms in acc.items():
         out[ctx] = {a: (sw, (swr / sw if sw else 0.0)) for a, (sw, swr) in arms.items()}
-    return out
+    return OffPolicyEstimate(values=out, used=used, skipped=skipped)
+
+
+def offpolicy_values(logs, *, include: str = "valid") -> dict[str, dict[str, tuple[float, float]]]:
+    """``offpolicy_estimate(logs, include=include).values``: ``{context: {arm: (effective_weight, estimated_value)}}``,
+    higher value = better plan, letting the planner rank alternatives it never served on the live path. Rows whose
+    propensity cannot be trusted are left out unless ``include="all"``; use ``offpolicy_estimate`` to see how many."""
+    return offpolicy_estimate(logs, include=include).values

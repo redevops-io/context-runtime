@@ -86,9 +86,9 @@ def test_offpolicy_evaluation_surfaces_a_rare_but_better_arm():
     """Tier 1: a high-reward arm that was rarely served (low p) still scores highest, because IPS
     up-weights it — so the planner can prefer it without ever running it on the live path."""
     logs = [
-        {"context": "mh", "arm": "hybrid:cheap", "reward": 0.2, "p": 0.9},   # served often, mediocre
-        {"context": "mh", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.9},
-        {"context": "mh", "arm": "graph:cheap", "reward": 0.9, "p": 0.1},    # served rarely, great
+        {"context": "mh", "arm": "hybrid:cheap", "reward": 0.2, "p": 0.9, "p_basis": "arm-marginal/1"},  # served often
+        {"context": "mh", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.9, "p_basis": "arm-marginal/1"},  # mediocre
+        {"context": "mh", "arm": "graph:cheap", "reward": 0.9, "p": 0.1, "p_basis": "arm-marginal/1"},   # rarely, great
     ]
     vals = offpolicy_values(logs)["mh"]
     assert vals["graph:cheap"][1] > vals["hybrid:cheap"][1]
@@ -186,9 +186,13 @@ def test_a_frozen_bandit_stops_exploration_too(how, monkeypatch):
         assert plan.chosen is hi and (b["mode"], b["p"], b["frozen"]) == ("exploit", 1.0, True)
 
 
-def test_a_seeded_run_that_is_not_frozen_makes_the_same_choices_as_before():
-    """The random draw is still taken on every decision, so fixing the logged probability changed no choice."""
-    opt = BanditOptimizer(_Est(), epsilon=0.3)
+@pytest.mark.parametrize("decision_log", [False, True], ids=["no-log", "decision-log"])
+def test_a_seeded_run_that_is_not_frozen_makes_the_same_choices_as_before(decision_log):
+    """The random draw is still taken on every decision, so fixing the logged probability changed no choice. Decision
+    logging (with a shadow candidate) draws nothing from the optimizer's stream, so it changes none either."""
+    from context_runtime.optimizer.decision_log import DecisionLog, MemoryDecisionStore
+    log = DecisionLog(MemoryDecisionStore(), shadow=[{"name": "eps-0.05", "epsilon": 0.05}]) if decision_log else None
+    opt = BanditOptimizer(_Est(), epsilon=0.3, decision_log=log)
     scored = [(_cand("premium", "hybrid"), _score(0.9)), (_cand("local", "bm25"), _score(0.4)), (_cand("local", "graph"), _score(0.3))]
     got = ""
     for _ in range(40):
@@ -216,3 +220,85 @@ def test_the_outcome_event_carries_what_p_means_and_old_events_still_load():
     assert ev.p_basis == P_BASIS and OutcomeEvent.from_dict(ev.to_dict()) == ev
     old = OutcomeEvent.from_dict({"context": "c", "arm": "bm25:local", "reward": 0.5, "p": 0.9, "mode": "exploit"})
     assert old.p_basis == "" and propensity_status(old.to_dict()) == "invalid"
+
+
+# ── off-policy estimates use only the rows whose propensity can be trusted ───────────────────────────────────────────────
+import math  # noqa: E402
+import random  # noqa: E402
+
+from context_runtime.optimizer.online import offpolicy_estimate  # noqa: E402
+
+# A fixed log mixing every kind of row; FIXED_LOG_OLD_VALUES is what offpolicy_values returned for it before rows were
+# checked (main 1207526), recorded by running that code.
+FIXED_LOG = [
+    {"context": "a", "arm": "x", "reward": 0.2, "p": 0.85},                            # legacy, p != 1: invalid
+    {"context": "a", "arm": "x", "reward": 0.6, "p": 0.85, "p_basis": P_BASIS},
+    {"context": "a", "arm": "y", "reward": 0.9, "p": 0.15, "p_basis": P_BASIS},
+    {"context": "a", "arm": "y", "reward": 0.4},                                       # no p: missing
+    {"context": "a", "arm": "z", "reward": 0.7, "p": 1.0},                             # legacy, p == 1: valid
+    {"context": "b", "arm": "x", "reward": 0.5, "p": 0.05, "mode": "explore", "epsilon": 0.15},   # legacy: invalid
+]
+FIXED_LOG_OLD_VALUES = {"a": {"x": (2.3529411764705883, 0.4), "y": (7.666666666666667, 0.8347826086956522),
+                              "z": (1.0, 0.7)}, "b": {"x": (20.0, 0.5)}}
+
+
+def test_the_estimate_leaves_out_an_old_row_whose_p_cannot_be_trusted_and_says_so():
+    est = offpolicy_estimate([{"context": "a", "arm": "x", "reward": 0.9, "p": 0.85},
+                              {"context": "a", "arm": "y", "reward": 0.1, "p": 0.85, "p_basis": P_BASIS}])
+    assert "x" not in est.values["a"] and est.values["a"]["y"] == (1 / 0.85, 0.1)
+    assert est.used == 1 and est.skipped == {"invalid": 1, "missing": 0}
+
+
+def test_the_estimate_leaves_out_a_row_without_p_and_counts_it_as_missing():
+    for row in ({"context": "a", "arm": "x", "reward": 0.9}, {"context": "a", "arm": "x", "reward": 0.9, "p": None}):
+        est = offpolicy_estimate([row])
+        assert est.values == {} and est.used == 0 and est.skipped == {"invalid": 0, "missing": 1}
+
+
+def test_the_estimate_keeps_a_marked_row_and_an_old_row_whose_p_is_one():
+    est = offpolicy_estimate(FIXED_LOG)
+    want = {"x": (1 / 0.85, 0.6), "y": (1 / 0.15, 0.9), "z": (1.0, 0.7)}
+    assert set(est.values) == {"a"} and est.values["a"].keys() == want.keys()
+    assert all(est.values["a"][k] == pytest.approx(v) for k, v in want.items())
+    assert est.used == 3 and est.skipped == {"invalid": 2, "missing": 1}
+    assert offpolicy_values(FIXED_LOG) == est.values
+
+
+def test_include_all_reproduces_the_numbers_from_before_rows_were_checked():
+    assert offpolicy_values(FIXED_LOG, include="all") == FIXED_LOG_OLD_VALUES
+    est = offpolicy_estimate(FIXED_LOG, include="all")
+    assert est.used == len(FIXED_LOG) and est.skipped == {"invalid": 0, "missing": 0}
+    with pytest.raises(ValueError):
+        offpolicy_estimate(FIXED_LOG, include="trusted")
+
+
+def test_on_the_optimizers_own_log_the_estimate_recovers_each_arms_true_mean():
+    """Rows logged by BanditOptimizer.select (ε varies from row to row, so weights differ within an arm) with Bernoulli
+    rewards from known means: each arm's self-normalised estimate lies within 4 standard errors of its mean."""
+    rng = random.Random(20261212)
+    cands = [_cand("local", "bm25"), _cand("cheap", "hybrid"), _cand("premium", "graph")]
+    true_mean = {plan_key(c): m for c, m in zip(cands, (0.3, 0.5, 0.8), strict=True)}
+    opts = {eps: BanditOptimizer(_Est(), epsilon=eps, seed=7 + i) for i, eps in enumerate((0.1, 0.4))}
+    scored = [(c, _score(s)) for c, s in zip(cands, (0.9, 0.5, 0.2), strict=True)]
+    logs = []
+    for _ in range(5000):
+        b = opts[rng.choice((0.1, 0.4))].select(scored, Goal(text="q"), context="c").extra["bandit"]
+        logs.append({**b, "reward": 1.0 if rng.random() < true_mean[b["arm"]] else 0.0})
+    est = offpolicy_estimate(logs)
+    assert est.used == 5000 and est.skipped == {"invalid": 0, "missing": 0}
+    for arm, mu in true_mean.items():
+        ws = [1 / r["p"] for r in logs if r["arm"] == arm]
+        n_eff = sum(ws) ** 2 / sum(w * w for w in ws)
+        se = math.sqrt(mu * (1 - mu) / n_eff)
+        assert abs(est.values["c"][arm][1] - mu) < 4 * se, (arm, est.values["c"][arm], mu, se)
+
+
+def test_an_event_from_a_plan_without_bandit_metadata_does_not_claim_a_propensity():
+    from dataclasses import replace
+    served = BanditOptimizer(_Est(), epsilon=0.0).select([(_cand("local"), _score(0.4))], Goal(text="q"), context="c")
+    plan = replace(served, extra={})                     # e.g. a plan from a planner that is not the bandit
+    ev = OutcomeEvent.from_plan(plan, 0.5)
+    assert ev.p is None and propensity_status(ev.to_dict()) == "missing"
+    assert OutcomeEvent.from_dict(ev.to_dict()) == ev
+    assert OutcomeEvent(context="c", arm="x", reward=0.5).p is None
+    assert offpolicy_estimate([ev.to_dict()]).skipped["missing"] == 1
