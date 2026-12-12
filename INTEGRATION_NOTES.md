@@ -20,3 +20,9 @@ sha256 `c1208edaa9c4f3e7c2fc48044970c87e8c872a0ed2ccf3fa5b838be905864fcb` in bot
 
 - The MCP tool fingerprint algorithm exists twice on purpose: `MCPToolDescriptor.fingerprint()` here and `agentic_os/governed_mcp/pins.py::schema_hash`
   in agentic-os (the latter does not import the former so it does not depend on the installed client version). They must stay in agreement; an agentic-os test asserts it when this package is installed.
+
+## Verification
+
+Full `tests/` run with the agentic-os test venv (no numpy, pandas, cupy or intelligence_gateway installed, so those tests skip): 3,695 passed, 72 skipped, 8 failed.
+The 8 failures are all in `tests/test_analytical_retriever.py` and are identical on a clean `origin/main` (1207526) worktree (3,624 passed, 72 skipped, 8 failed): pre-existing, environment-related, not caused by this merge.
+The +71 passing tests are the policy and MCP-client tests. The agentic-os governed-MCP suite (117 passed, 3 skipped) was run against this worktree installed editable.
