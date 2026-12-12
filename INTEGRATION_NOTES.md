@@ -1,6 +1,6 @@
 # Integration notes: integration/all-2026-12-12 (context-runtime)
 
-Built 2026-12-12 from `feat/provider-policy` (7a583b4), merging `feat/governed-mcp-bridge` (d3b63ac). Local only: nothing pushed, no PR.
+Built 2026-12-12 from `feat/provider-policy` (7a583b4), merging `feat/governed-mcp-bridge` (d3b63ac).
 
 ## Merge order and conflicts
 
