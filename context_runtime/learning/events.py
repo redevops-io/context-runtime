@@ -19,6 +19,7 @@ class OutcomeEvent:
     seq: int = 0                       # monotonic sequence number (ordering / idempotency)
     mode: str = ""                     # exploit | explore | shadow (from the bandit metadata)
     p: float = 1.0                     # selection propensity, for off-policy evaluation
+    p_basis: str = ""                  # what `p` means; "" = an earlier revision's p (optimizer.online.propensity_status)
     abstained: bool = False            # the planner declined to serve
     confidence: float | None = None    # calibrated confidence of the served plan
     # optional operator/verification signals, for a trust sink
@@ -49,6 +50,7 @@ class OutcomeEvent:
             seq=seq,
             mode=b.get("mode", ""),
             p=float(b.get("p", 1.0)),
+            p_basis=str(b.get("p_basis", "")),
             abstained=ab.get("action") == "abstain",
             confidence=ab.get("confidence"),
             **signals,

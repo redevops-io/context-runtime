@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Fixed
+- `BanditOptimizer.select` logged the wrong selection probability whenever two or more plans were eligible: ε/m + (1-ε) for
+  the greedy plan and ε/m for an explored one, although exploration only picks among the other m-1 plans. It now logs
+  1-ε and ε/(m-1). `p` is the probability of the logged arm (the sum over eligible candidates with the same plan key, which
+  is what learning and `offpolicy_values` group by); `p_candidate` is that of the served candidate; `eligible` is m.
+  Choices are unchanged: a seeded run serves the same plans as before.
+- The learning kill switch (`CR_LEARNING_FROZEN=1`, or the bandit's `.frozen`) now stops `BanditOptimizer`'s exploration
+  too, as `learning/registry.py` already stated; before, only learning stopped. A frozen decision is logged with
+  `frozen: true` and probability 1.
+### Added
+- `p_basis` on the logged bandit record and on `OutcomeEvent` says what `p` means (`optimizer.online.P_BASIS`).
+  `optimizer.online.propensity_status(row)` tells a usable probability (`"valid"`) from one logged by an earlier revision
+  (`"invalid"`, unless it is exactly 1) or none (`"missing"`). Earlier records are classified, never corrected: they do
+  not say whether two eligible candidates shared an arm.
+
 ## 0.7.1 — 2026-12-08
 
 Notes: [docs/release-0.7.1.md](docs/release-0.7.1.md).
