@@ -7,6 +7,7 @@ routed through the registry's ApprovalPolicy. Do not list tools at import time.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import logging
@@ -275,6 +276,12 @@ class MCPClient:
                     self._stdio_proc.stdin.flush()
                 except (BrokenPipeError, ValueError) as e:
                     return self._failure(req, f"stdio transport: {e}", sent=False)
+                except OSError as e:
+                    # A pipe whose reader has gone: Windows reports EINVAL (winerror 232) where POSIX raises BrokenPipeError.
+                    # Nothing could have been written, so the request was not sent. Any other OS error stays "unknown".
+                    if e.errno in (errno.EPIPE, errno.EINVAL, errno.EBADF):
+                        return self._failure(req, f"stdio transport: {e}", sent=False)
+                    raise
                 assert self._lines is not None
                 deadline = (time.monotonic() + limit) if limit else None
                 while True:
