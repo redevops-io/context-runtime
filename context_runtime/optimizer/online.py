@@ -28,6 +28,12 @@ from ..plugins.base import CostEstimator, PolicyProvider, TrustProvider, policy_
 from ..types import Candidate, Goal, Intent, Plan, PlanScore
 
 
+#: Marks a logged selection probability as the marginal probability of the logged arm, given the eligible pool and the state
+#: before the decision. Records without it come from earlier revisions, whose `p` used a different formula: see
+#: `propensity_status`.
+P_BASIS = "arm-marginal/1"
+
+
 class _Arm:
     """Minimal Arm (exposes ``.key``) so plan shapes can be registered into the shared bandit."""
     __slots__ = ("key",)
@@ -153,7 +159,12 @@ class BanditOptimizer:
         # greedy (exploit) reference — argmax learned/estimated value
         greedy_i = max(range(m), key=lambda i: self._arm_value(ctx, eff_pool[i][0], eff_pool[i][1], goal))
 
-        explore = m > 1 and self._rand() < self.bandit.epsilon
+        # The bandit's kill switch stops exploration as well as learning (learning/registry.py lists this optimizer under
+        # it); what was already learned still decides. The random draw is still taken, so a seeded run that is not frozen
+        # makes exactly the choices it made before.
+        frozen = self.bandit.is_frozen
+        eps = 0.0 if frozen else self.bandit.epsilon
+        explore = m > 1 and self._rand() < eps
         if explore:
             # Tier 3 (or Tier 2 shadow): pick a NON-greedy feasible arm uniformly.
             others = [i for i in range(m) if i != greedy_i]
@@ -164,16 +175,29 @@ class BanditOptimizer:
 
         chosen, chosen_sc = eff_pool[chosen_i]
 
-        # selection probability (propensity) under this ε-greedy policy — logged for off-policy eval
-        eps = self.bandit.epsilon
-        p = (eps / m) + ((1.0 - eps) if chosen_i == greedy_i else 0.0)
+        # Selection probabilities, logged for off-policy evaluation. Given the eligible pool and the state before this
+        # decision, the greedy candidate is served with probability 1-ε, and the explore branch picks one of the other m-1
+        # uniformly, so each of them has ε/(m-1); with one candidate, or no exploration, the greedy one is certain.
+        # Learning and off-policy values are kept per ARM (plan_key), and two candidates can share an arm, so `p` is the
+        # probability of the logged arm (the sum over its candidates) and `p_candidate` that of the served candidate.
+        def _prob(i: int) -> float:
+            if m == 1 or eps <= 0.0:
+                return 1.0 if i == greedy_i else 0.0
+            return (1.0 - eps) if i == greedy_i else eps / (m - 1)
+
+        arm = plan_key(chosen)
+        p_candidate = _prob(chosen_i)
+        p = sum(_prob(i) for i in range(m) if plan_key(eff_pool[i][0]) == arm)
 
         for i, (cand, sc) in enumerate(eff_pool):
             if i != chosen_i:
                 rejected.append((cand, f"not selected (value rank; mode={mode})"))
 
-        extra = {"bandit": {"context": ctx, "arm": plan_key(chosen), "mode": mode,
-                            "p": round(p, 6), "epsilon": eps}}
+        extra = {"bandit": {"context": ctx, "arm": arm, "mode": mode,
+                            "p": round(p, 6), "p_candidate": round(p_candidate, 6), "p_basis": P_BASIS,
+                            "eligible": m, "epsilon": self.bandit.epsilon}}
+        if frozen:
+            extra["bandit"]["frozen"] = True
         # Gen-5 honest abstention: is the chosen plan confident enough to serve?
         if self.abstain_gate is not None:
             v = self.abstain_gate.evaluate(chosen_sc, goal)
@@ -199,6 +223,24 @@ class BanditOptimizer:
         b = (plan.extra or {}).get("bandit")
         if b:
             self.learn(b["context"], b["arm"], reward)
+
+
+def propensity_status(row) -> str:
+    """Whether a logged selection probability can be used for off-policy estimates: ``"valid"``, ``"invalid"`` or
+    ``"missing"``. ``row`` is a log row or a plan's ``extra['bandit']``.
+
+    Before ``P_BASIS`` existed, ``BanditOptimizer`` logged ε/m + (1-ε) for the greedy plan and ε/m for an explored one,
+    although exploration never picks the greedy plan: the true values are 1-ε and ε/(m-1). Such a ``p`` is right only when
+    it is 1 (one eligible plan, or no exploration). The rest cannot be corrected from the record, because it does not say
+    whether two eligible candidates shared the arm, so they are ``"invalid"``, never repaired."""
+    if "p" not in row or row.get("p") is None:
+        return "missing"
+    if row.get("p_basis") == P_BASIS:
+        return "valid"
+    try:
+        return "valid" if float(row["p"]) == 1.0 else "invalid"
+    except (TypeError, ValueError):
+        return "invalid"
 
 
 def offpolicy_values(logs) -> dict[str, dict[str, tuple[float, float]]]:
