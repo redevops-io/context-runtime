@@ -264,6 +264,76 @@
   {
    "allowed": false,
    "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "a transient-classed export to a third party is still a persistent copy: UNKNOWN denies",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "destination_kind": "third_party_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "EXPORT",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_RETENTION_LIMIT",
+   "name": "a transient-classed export to a file is judged against the retention limit",
+   "request": {
+    "destination_kind": "local_file",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "EXPORT",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "a transient-classed export to a dataset where copies are allowed",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "gamma"
+     }
+    ],
+    "purpose": "EXPORT",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "a transient-classed export to the customer's own system needs no retention right",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "EXPORT",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
    "name": "derived data is gated on derived_aggregated_data when it leaves the loop",
    "request": {
     "conditions": [

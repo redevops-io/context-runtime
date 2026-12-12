@@ -799,6 +799,14 @@ def _required(req: DataUseRequest, label: Label) -> Tuple[List[str], List[str], 
     return list(dict.fromkeys(dims)), notes, ""
 
 
+def _effective_retention(req: DataUseRequest) -> str:
+    """The retention class a use is judged at: an export to a file, dataset or third-party system leaves a copy outside this runtime, so it is
+    persistent whatever class the caller declared (a lower declared class can never relax it)."""
+    if req.purpose is Purpose.EXPORT and req.destination_kind in NON_TRANSIENT_EXPORTS and _rank(req.retention_class) < RETENTION_ORDER["persistent"]:
+        return "persistent"
+    return req.retention_class
+
+
 def _retention_ok(d: DimensionPolicy, eff: Tri, requested: str) -> bool:
     if eff is Tri.ALLOWED:
         return True
@@ -829,15 +837,16 @@ def _eval_leaf(lf: Leaf, req: DataUseRequest, dims: Sequence[str], registry: Opt
         eff, why = d.effective(dim, pol.legal_review)
         base = dict(provider=pol.provider, capability=pol.capability, dimension=dim, recorded=d.value.value, effective=eff.value, clause=d.clause)
         if dim == "retention_persistent_copy":
-            if _rank(req.retention_class) == 0:
+            held = _effective_retention(req)
+            if _rank(held) == 0:
                 continue
             if eff in (Tri.UNKNOWN, Tri.PROHIBITED):
                 out.append(Finding(**base, verdict="deny", code="DIMENSION_" + eff.value,
                                    detail=f"{dim} is {eff.value}: only transient (in-process) handling is allowed" + (f" ({why})" if why else "")))
                 continue
-            if not _retention_ok(d, eff, req.retention_class):
+            if not _retention_ok(d, eff, held):
                 out.append(Finding(**base, verdict="deny", code="RETENTION_LIMIT",
-                                   detail=f"requested retention {req.retention_class!r} exceeds the limit {d.max_retention_class!r}"))
+                                   detail=f"retention {held!r} exceeds the limit {d.max_retention_class!r}"))
                 continue
         if eff is Tri.ALLOWED:
             out.append(Finding(**base, verdict="allow", code="ALLOWED", detail=""))
