@@ -123,3 +123,37 @@ def test_offpolicy_evaluation_surfaces_a_rare_but_better_arm():
     vals = offpolicy_values(logs)["mh"]
     assert vals["graph:cheap"][1] > vals["hybrid:cheap"][1]
     assert abs(vals["hybrid:cheap"][1] - 0.25) < 1e-9   # self-normalized IPS = mean reward here
+
+
+def _frequencies(opt, scored, n=20000):
+    counts, logged = {}, {}
+    for _ in range(n):
+        plan = opt.select(scored, Goal(text="q"), context="c")
+        k = plan_key(plan.chosen)
+        counts[k] = counts.get(k, 0) + 1
+        logged.setdefault(k, set()).add(plan.extra["bandit"]["p"])
+    return {k: c / n for k, c in counts.items()}, logged
+
+
+def test_tied_values_break_to_the_first_and_log_that():
+    """Equal values: the first maximum is greedy (deterministic tie-break), so it is served with 1 - ε and the tied
+    others with ε / (m - 1) — the logged p is the marginal probability of the served plan, not of a branch."""
+    eps = 0.2
+    a, b, c = _cand("premium", "hybrid"), _cand("local", "bm25"), _cand("local", "graph")
+    freq, logged = _frequencies(BanditOptimizer(_Est(), epsilon=eps), [(a, _score(0.7)), (b, _score(0.7)), (c, _score(0.7))])
+    assert logged[plan_key(a)] == {round(1 - eps, 6)}
+    assert logged[plan_key(b)] == logged[plan_key(c)] == {round(eps / 2, 6)}
+    for k, f in freq.items():
+        assert abs(f - next(iter(logged[k]))) < 0.015
+
+
+def test_policy_filtered_plans_are_not_counted():
+    """m is the number of FEASIBLE plans after the policy filter: an infeasible plan is never served and does not
+    dilute the others' probabilities."""
+    eps = 0.3
+    ext, loc1, loc2 = _cand("premium", "hybrid"), _cand("local", "bm25"), _cand("local", "graph")
+    opt = BanditOptimizer(_Est(), epsilon=eps, policy=_LocalOnly())
+    freq, logged = _frequencies(opt, [(ext, _score(0.9)), (loc1, _score(0.6)), (loc2, _score(0.4))])
+    assert plan_key(ext) not in freq
+    assert logged[plan_key(loc1)] == {round(1 - eps, 6)} and logged[plan_key(loc2)] == {round(eps, 6)}
+    assert abs(sum(next(iter(v)) for v in logged.values()) - 1.0) < 1e-6
