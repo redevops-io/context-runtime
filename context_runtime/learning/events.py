@@ -18,7 +18,7 @@ class OutcomeEvent:
     representation: str = ""           # v4: knowledge representation the plan routed to (attribution)
     seq: int = 0                       # monotonic sequence number (ordering / idempotency)
     mode: str = ""                     # exploit | explore | shadow (from the bandit metadata)
-    p: float = 1.0                     # selection propensity, for off-policy evaluation
+    p: float | None = None             # selection propensity, for off-policy evaluation; None = not known
     p_basis: str = ""                  # what `p` means; "" = an earlier revision's p (optimizer.online.propensity_status)
     abstained: bool = False            # the planner declined to serve
     confidence: float | None = None    # calibrated confidence of the served plan
@@ -49,7 +49,7 @@ class OutcomeEvent:
             representation=getattr(getattr(plan, "intent", None), "representation", "") or "",
             seq=seq,
             mode=b.get("mode", ""),
-            p=float(b.get("p", 1.0)),
+            p=None if b.get("p") is None else float(b["p"]),   # no logged propensity: say so, never assume 1
             p_basis=str(b.get("p_basis", "")),
             abstained=ab.get("action") == "abstain",
             confidence=ab.get("confidence"),

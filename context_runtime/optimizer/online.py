@@ -20,7 +20,7 @@ exploration (you never explore an infeasible plan), and a TrustProvider breaks t
 """
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 
 from ..constraints.hard import feasible as _hard_feasible
 from ..integrations.bandit import EpsilonGreedyBandit
@@ -243,24 +243,58 @@ def propensity_status(row) -> str:
         return "invalid"
 
 
-def offpolicy_values(logs) -> dict[str, dict[str, tuple[float, float]]]:
+#: What ``offpolicy_estimate`` / ``offpolicy_values`` may use: only rows whose propensity is ``"valid"`` (the default), or
+#: every row as before this check existed (``"all"``, to reproduce old numbers).
+OFFPOLICY_INCLUDE = ("valid", "all")
+
+
+@dataclass(frozen=True)
+class OffPolicyEstimate:
+    """``values``: ``{context: {arm: (effective_weight, estimated_value)}}``. ``used``: rows weighted. ``skipped``: rows
+    left out, by ``propensity_status`` (``"invalid"`` / ``"missing"``), so a caller can see how much of the log it lost."""
+    values: dict[str, dict[str, tuple[float, float]]]
+    used: int
+    skipped: dict[str, int]
+
+
+def offpolicy_estimate(logs, *, include: str = "valid") -> OffPolicyEstimate:
     """Tier-1 off-policy evaluation: estimate each arm's value per context from already-observed
     executions, WITHOUT running anything. Self-normalized inverse-propensity weighting over the logged
     selection probabilities corrects for the fact that exploratory data isn't uniformly sampled.
 
-    ``logs``: iterable of dicts ``{"context", "arm", "reward", "p"}`` (as recorded in Plan.extra).
-    Returns ``{context: {arm: (effective_weight, estimated_value)}}`` — higher value = better plan,
-    letting the planner rank alternatives it never served on the live path.
+    ``logs``: iterable of dicts ``{"context", "arm", "reward", "p", "p_basis"}`` (as recorded in Plan.extra).
+    With ``include="valid"`` (the default) a row is weighted only when ``propensity_status`` says its ``p`` can be
+    trusted; the others are counted in ``skipped``. ``include="all"`` weights every row the way this function did
+    before that check (a row without ``p`` as if ``p`` were 1), only to reproduce earlier numbers.
     """
+    if include not in OFFPOLICY_INCLUDE:
+        raise ValueError(f"include must be one of {OFFPOLICY_INCLUDE}, not {include!r}")
     acc: dict[str, dict[str, list[float]]] = {}
+    used, skipped = 0, {"invalid": 0, "missing": 0}
     for row in logs:
+        if include == "valid":
+            status = propensity_status(row)
+            if status != "valid":
+                skipped[status] += 1
+                continue
+            p = float(row["p"])
+        else:
+            p = row.get("p")
+            p = 1.0 if p is None else float(p)
         ctx, arm = row["context"], row["arm"]
-        p = max(float(row.get("p", 1.0)), 1e-6)     # guard divide-by-zero
-        w = 1.0 / p
+        w = 1.0 / max(p, 1e-6)     # guard divide-by-zero
         cell = acc.setdefault(ctx, {}).setdefault(arm, [0.0, 0.0])   # [sum_w, sum_w*reward]
         cell[0] += w
         cell[1] += w * float(row["reward"])
+        used += 1
     out: dict[str, dict[str, tuple[float, float]]] = {}
     for ctx, arms in acc.items():
         out[ctx] = {a: (sw, (swr / sw if sw else 0.0)) for a, (sw, swr) in arms.items()}
-    return out
+    return OffPolicyEstimate(values=out, used=used, skipped=skipped)
+
+
+def offpolicy_values(logs, *, include: str = "valid") -> dict[str, dict[str, tuple[float, float]]]:
+    """``offpolicy_estimate(logs, include=include).values``: ``{context: {arm: (effective_weight, estimated_value)}}``,
+    higher value = better plan, letting the planner rank alternatives it never served on the live path. Rows whose
+    propensity cannot be trusted are left out unless ``include="all"``; use ``offpolicy_estimate`` to see how many."""
+    return offpolicy_estimate(logs, include=include).values
