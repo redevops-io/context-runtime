@@ -358,9 +358,13 @@ def test_this_runtime_enforces_the_same_load_rules_as_agentic_os():
 
 # The engine is one file kept byte-identical in agentic-os (agentic_os/integrations/business/data_use.py) and context-runtime
 # (context_runtime/policy/data_use.py). Change both together and update this pin in both repos' tests.
-ENGINE_SHA256 = "4ea7a793d6e46f650a00750c8f72dad242f3806ed7f56f318cc51694d2d432e2"
+ENGINE_SHA256 = "c1208edaa9c4f3e7c2fc48044970c87e8c872a0ed2ccf3fa5b838be905864fcb"
 
 
 def test_the_engine_file_is_the_one_both_repositories_pin():
     import hashlib
     assert hashlib.sha256(ENGINE.read_bytes()).hexdigest() == ENGINE_SHA256, "data_use.py changed: update the sibling copy and both pins"
+
+
+def test_condition_vocabulary_matches_the_one_agentic_os_pins():
+    assert {"associated_user_consent", "provider_use_case_approved", "customer_authorised_connection", "metering_acknowledged"} <= du.CONDITIONS

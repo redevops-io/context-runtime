@@ -107,6 +107,8 @@ CONDITIONS = frozenset({
     "agent_registered",                 # the agent identity is registered with the provider
     "metering_acknowledged",            # the metered cost of the call is acknowledged/budgeted
     "provider_written_clarification",   # the provider clarified this use in writing
+    "associated_user_consent",          # the customer/user the data belongs to consented to passing it on (Xero cl. 7(b)(ii))
+    "provider_use_case_approved",       # the provider approved this app's use case (Xero cl. 8)
 })
 
 RETENTION_ORDER = {"transient": 0, "session": 1, "cache": 2, "persistent": 3}   # unknown class = beyond every limit
