@@ -14,6 +14,10 @@ Layered exploration (paper's "cheapest form that answers the question"):
     a shadow pick; the caller executes it asynchronously and feeds the reward back via ``learn``).
   • Tier 3 — live exploration: the ε-greedy branch actually serves an exploratory plan.
 
+Decision logging (``decision_log=``, off by default; ``optimizer.decision_log``) records each decision and the state it
+was made on before the plan is served, for evidence collection. It is not Tier 2: it serves the production choice and,
+optionally, records what other configurations would have chosen. It never changes a choice.
+
 Reuses the fleet's ``EpsilonGreedyBandit`` as the shared per-(context, arm) value store, and composes
 with the Phase-0 governance seam: a PolicyProvider still filters the feasible space *before* any
 exploration (you never explore an infeasible plan), and a TrustProvider breaks ties.
@@ -79,6 +83,7 @@ class BanditOptimizer:
         abstain_gate=None,
         context_of=None,
         seed: int = 0x1234567,
+        decision_log=None,
     ):
         self.estimator = estimator
         # discount > 0 → recency-weighted learning (tracks a drifting best arm); see EpsilonGreedyBandit.
@@ -91,6 +96,10 @@ class BanditOptimizer:
         self.abstain_gate = abstain_gate
         self.context_of = context_of          # goal -> context str; else the caller passes context=
         self._rng = seed & 0xFFFFFFFF
+        self._seed = seed
+        # Opt-in decision logging (optimizer.decision_log.DecisionLog): records each decision before it is served, for
+        # evidence collection. None (the default) logs nothing; it never changes a choice either way.
+        self.decision_log = decision_log
         self._known: set[str] = {a.key for a in self.bandit.arms}
 
     # ── deterministic rng (xorshift), independent of the bandit's own ──
@@ -198,6 +207,8 @@ class BanditOptimizer:
                             "eligible": m, "epsilon": self.bandit.epsilon}}
         if frozen:
             extra["bandit"]["frozen"] = True
+        if self.decision_log is not None:
+            self._log_decision(extra["bandit"], ctx, eff_pool, greedy_i, frozen)
         # Gen-5 honest abstention: is the chosen plan confident enough to serve?
         if self.abstain_gate is not None:
             v = self.abstain_gate.evaluate(chosen_sc, goal)
@@ -211,6 +222,33 @@ class BanditOptimizer:
             extra=extra,
         )
 
+    def _log_decision(self, b: dict, ctx: str, eff_pool, greedy_i: int, frozen: bool) -> None:
+        """Write the decision record before the plan is returned, and put its id in the plan's bandit record so an
+        outcome can be joined to it. Reads state only; any failure here is counted by the log and never reaches serving."""
+        from .decision_log import policy_version
+        log = self.decision_log
+        try:
+            decision_id = log.new_decision_id()
+            eligible = []
+            for cand, sc in eff_pool:
+                key = plan_key(cand)
+                n, mean = self.bandit.value(ctx, key)
+                eligible.append({"arm": key, "prior": round(float(sc.total), 6), "n": n,
+                                 "mean": round(mean, 6) if n > 0 else None})
+            shadow = log.shadow_choices([e["arm"] for e in eligible], greedy_i, frozen) if log.shadow else None
+            served = {"arm": b["arm"], "mode": b["mode"], "p": b["p"], "p_candidate": b["p_candidate"],
+                      "p_basis": b["p_basis"], "epsilon": self.bandit.epsilon, "discount": self.bandit.discount,
+                      "frozen": frozen}
+            version = policy_version({"optimizer": "BanditOptimizer", "epsilon": self.bandit.epsilon,
+                                      "discount": self.bandit.discount, "trust_weight": self.trust_weight,
+                                      "seed": self._seed, "p_basis": P_BASIS})
+        except Exception:                                    # noqa: BLE001 — a log never breaks serving
+            log._emit_failed()
+            return
+        if log.decision(decision_id=decision_id, context=ctx, eligible=eligible, served=served,
+                        policy_version=version, shadow=shadow):
+            b["decision_id"] = decision_id
+
     # ── learning ──
     def learn(self, context: str, candidate_or_key, reward: float) -> None:
         """Fold a measured reward into the bandit for (context, arm). Accepts a Candidate or an arm key."""
@@ -223,6 +261,16 @@ class BanditOptimizer:
         b = (plan.extra or {}).get("bandit")
         if b:
             self.learn(b["context"], b["arm"], reward)
+            if self.decision_log is not None and b.get("decision_id"):
+                # the runtime's measured reward is not a verification: it is logged as UNVERIFIED (an abstained plan
+                # has no served-arm reward)
+                abstained = ((plan.extra or {}).get("abstention") or {}).get("action") == "abstain"
+                from .decision_log import UNVERIFIED
+                try:
+                    self.decision_log.outcome(b["decision_id"], UNVERIFIED, reward=None if abstained else reward,
+                                              abstained=abstained)
+                except Exception:                            # noqa: BLE001 — a log never breaks serving
+                    self.decision_log._emit_failed()
 
 
 def propensity_status(row) -> str:
