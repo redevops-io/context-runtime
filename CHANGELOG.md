@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.2 — 2026-12-11
+
+Notes: [docs/release-0.7.2.md](docs/release-0.7.2.md).
+
 ### Fixed
 - `BanditOptimizer.select` logged the wrong selection probability whenever two or more plans were eligible: ε/m + (1-ε) for
   the greedy plan and ε/m for an explored one, although exploration only picks among the other m-1 plans. It now logs
