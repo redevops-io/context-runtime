@@ -1,5 +1,7 @@
 # Selector comparison: results (held-out seeds)
 
+**SYNTHETIC.** Every figure below comes from simulated bandit feedback (`eval/selector_eval.py`); none is from real traffic or real decision logs.
+
 Frozen spec: `eval/selector/SPEC.json`, SHA-256 `3ce6c6038aaba5b593c54a9bf018cd4216e98da90868151b4b5e29af90f4a725`, committed before this run. Selector code: `context_runtime/optimizer/online.py` SHA-256 `047736d67a85c688…` (revision `a42267ab`). 300 fresh sequences per scenario, 2,000 decisions each; every policy sees the same worlds (paired).
 
 Policies: **default** = what the runtime constructs today (ε 0.15, sample average); **candidate** = ε 0.02, constant step 0.1; **tuned** = the development-grid optimum (ε 0.05, constant step 0.5). Regret is per decision against the best eligible plan (lower is better); differences are challenger minus default with a 95% interval.

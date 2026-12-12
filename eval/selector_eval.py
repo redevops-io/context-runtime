@@ -245,7 +245,7 @@ def _env() -> dict:
     import subprocess
     here = Path(__file__).resolve().parent.parent
     try:
-        rev = subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        rev = subprocess.run(["git", "-C", str(here), "rev-parse", "HEAD"], capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
     except Exception:  # noqa: BLE001
         rev = "unknown"
     src = (here / "context_runtime" / "optimizer" / "online.py").read_bytes()
@@ -265,7 +265,7 @@ def tune(out: Path, n_dev: int, workers: int) -> Path:
     # the non-inferiority margin for the cold-start guardrail: 10% of the default's development cold-start regret
     cold_default = float(np.mean([summary(res[dname][s], "regret_cold")["mean"] for s in TUNE_SCENARIOS]))
     out.mkdir(parents=True, exist_ok=True)
-    (out / "dev_results.json").write_text(json.dumps({"score": score, "results": res}, indent=1))
+    (out / "dev_results.json").write_text(json.dumps({"score": score, "results": res}, indent=1), encoding="utf-8")
     spec = {
         "version": "selector-eval/1",
         "frozen_before_evaluation": True,
@@ -294,9 +294,10 @@ def tune(out: Path, n_dev: int, workers: int) -> Path:
                    "priors carry no information about the true values (a pessimistic case for the cost model)"],
     }
     path = out / "SPEC.json"
-    path.write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n")
+    path.write_text(json.dumps(spec, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     (out / "tune_usage.json").write_text(json.dumps({"wall_seconds": round(time.time() - t0, 1), **_usage(),
-                                                     "sequences": len(seeds) * len(TUNE_SCENARIOS) * len(configs)}, indent=1))
+                                                     "sequences": len(seeds) * len(TUNE_SCENARIOS) * len(configs)}, indent=1),
+                                            encoding="utf-8")
     return path
 
 
@@ -305,7 +306,7 @@ def evaluate(spec_path: Path, out: Path, workers: int, extra: dict | None = None
     """Run the frozen comparison. ``extra`` adds named policy FACTORIES (e.g. a private comparator) under the same worlds;
     they are reported beside the existing policies and are not part of the promotion criterion."""
     t0 = time.time()
-    spec_bytes = spec_path.read_bytes()
+    spec_bytes = check_frozen(spec_path)
     spec = json.loads(spec_bytes)
     pol = spec["policies"]
     configs = {"default": pol["default"], "candidate": pol["candidate"], "tuned": pol["tuned"]}
@@ -343,12 +344,27 @@ def evaluate(spec_path: Path, out: Path, workers: int, extra: dict | None = None
     report["usage"] = {"wall_seconds": round(time.time() - t0, 1), **_usage(),
                        "sequences": sum(len(v) for r in results.values() for d in r.values() for v in d.values())}
     out.mkdir(parents=True, exist_ok=True)
-    (out / "eval_results.json").write_text(json.dumps({"results": results}, indent=1))
-    (out / "REPORT.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n")
+    (out / "eval_results.json").write_text(json.dumps({"results": results}, indent=1), encoding="utf-8")
+    (out / "REPORT.json").write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     return report
 
 
+def check_frozen(spec_path: Path) -> bytes:
+    """Return the spec's bytes after checking them against the SHA-256 committed beside it (``<spec>.sha256``), so a spec
+    edited after it was frozen cannot be evaluated by mistake. A spec without that file is refused."""
+    spec_bytes = spec_path.read_bytes()
+    pin = spec_path.with_name(spec_path.name + ".sha256")
+    if not pin.exists():
+        raise SystemExit(f"{spec_path}: no committed {pin.name}; freeze the spec (commit its SHA-256) before evaluating")
+    want = pin.read_text(encoding="utf-8").split()[0]
+    got = hashlib.sha256(spec_bytes).hexdigest()
+    if got != want:
+        raise SystemExit(f"{spec_path}: SHA-256 {got} does not match the frozen {want} in {pin.name}")
+    return spec_bytes
+
+
 def smoke() -> None:
+    check_frozen(Path(__file__).resolve().parent / "selector" / "SPEC.json")
     for s in BASE + STRESS:
         r = run(existing(DEFAULT), s, _seed("smoke", s))
         assert 0.0 <= r["regret"] <= 1.0, (s, r)
