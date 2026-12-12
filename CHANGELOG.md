@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Added
+- `MCPClient` hooks for governed execution, all backwards compatible (`mount_mcp` and every existing call are unchanged):
+  `discover()` returns the server's `initialize` result and its complete, paginated tool list (`MCPDiscovery`, typed
+  `MCPToolDescriptor` with `fingerprint()`: a SHA-256 over name, title, description, both schemas and annotations, for
+  pinning a tool and refusing it when it changes). `stdio(..., timeout=, max_response_bytes=)`, `http(..., timeout=,
+  max_response_bytes=)` and `call_tool(..., timeout=)` bound the wait for an answer and its size. Failures are typed and
+  still `RuntimeError`s with the same message: `MCPTransportError` carries `sent` (False = the request was never written,
+  True/None = it may have been executed: the outcome is unknown), `timed_out`, `oversize`; `MCPProtocolError` carries the
+  JSON-RPC `code` and `request_rejected`. `list_tools()` follows `nextCursor`. Every descriptor field, `readOnlyHint`
+  included, remains the server's own claim and is never used to classify risk.
+
 ## 0.7.2 — 2026-12-11
 
 Notes: [docs/release-0.7.2.md](docs/release-0.7.2.md).
