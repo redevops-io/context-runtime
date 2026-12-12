@@ -1,0 +1,753 @@
+{
+ "cases": [
+  {
+   "allowed": false,
+   "code": "DENY_UNKNOWN_PROVIDER_OR_CAPABILITY",
+   "name": "unknown provider denies",
+   "request": {
+    "destination_kind": "external_model",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "nope"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "listed-but-unreviewed provider denies (all UNKNOWN)",
+   "request": {
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "epsilon"
+     }
+    ],
+    "purpose": "EXPORT"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_UNKNOWN_PROVIDER_OR_CAPABILITY",
+   "name": "empty capability denies",
+   "request": {
+    "leaves": [
+     {
+      "capability": "",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "session"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "reviewed provider, external model, condition attested",
+   "request": {
+    "conditions": [
+     "destination_no_training"
+    ],
+    "destination_kind": "external_model",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_CONDITIONS_UNMET",
+   "name": "same without the condition",
+   "request": {
+    "destination_kind": "external_model",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_PROHIBITED",
+   "name": "training is PROHIBITED",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "TRAINING",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_PROHIBITED",
+   "name": "adaptive learning is PROHIBITED",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "ADAPTIVE_LEARNING"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "cross-customer pooling UNKNOWN denies",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "CROSS_CUSTOMER_POOL",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "RESTRICTED on a high-risk dimension is not honoured while UNREVIEWED",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection",
+     "written_agreement_with_recipient"
+    ],
+    "destination_kind": "external_model",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "UNREVIEWED RESTRICTED operational use is honoured with its condition",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "EXPORT"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "in-boundary model needs only operational use",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "destination_kind": "in_boundary_model",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "retention within the limit",
+   "request": {
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "session"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_RETENTION_LIMIT",
+   "name": "retention beyond the limit",
+   "request": {
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "retention with UNKNOWN dimension allows only transient",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "session"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "transient handling needs no retention right",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "transient"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_BAD_REQUEST",
+   "name": "unknown retention class fails closed",
+   "request": {
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "RETAIN",
+    "retention_class": "forever"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "derived data is gated on derived_aggregated_data when it leaves the loop",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "derived": true,
+    "destination_kind": "local_file",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "EXPORT",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_PROHIBITED",
+   "name": "derived from two providers: the strictest input decides",
+   "request": {
+    "derived": true,
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     },
+     {
+      "capability": "cap.read",
+      "provider": "gamma"
+     }
+    ],
+    "purpose": "ADAPTIVE_LEARNING"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW_SYNTHETIC_EXEMPT",
+   "name": "synthetic only is exempt",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "synthetic": "gen-1"
+     }
+    ],
+    "purpose": "TRAINING",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_PROHIBITED",
+   "name": "synthetic mixed with real is not exempt",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "synthetic": "gen-1"
+     },
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "TRAINING",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_UNTAGGED",
+   "name": "no label denies",
+   "request": {
+    "destination_kind": "customer_system",
+    "leaves": null,
+    "purpose": "EXPORT"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW_UNTAGGED_LOCAL",
+   "name": "no label allowed only where the point says so",
+   "request": {
+    "destination_kind": "customer_system",
+    "leaves": null,
+    "purpose": "EXPORT",
+    "untagged": "allow"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW_NO_PROVIDER_DATA",
+   "name": "declared local data has no provider policy",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [],
+    "purpose": "TRAINING",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_TAG_INTEGRITY",
+   "name": "a label that fails its seal is refused",
+   "request": {
+    "corrupt_seal": true,
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "EXPORT"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "clarified-in-writing provider allows learning, training and pooling",
+   "request": {
+    "destination_kind": "dataset",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "gamma"
+     }
+    ],
+    "purpose": "TRAINING",
+    "retention_class": "persistent"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_DIMENSION_UNKNOWN",
+   "name": "another customer's data in this customer's export",
+   "request": {
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha",
+      "tenant": "cust-a"
+     }
+    ],
+    "purpose": "EXPORT",
+    "tenant": "cust-b"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "same customer's data in this customer's export",
+   "request": {
+    "destination_kind": "customer_system",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha",
+      "tenant": "cust-a"
+     }
+    ],
+    "purpose": "EXPORT",
+    "tenant": "cust-a"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_AGENT_NOT_REGISTERED",
+   "name": "invoke over MCP where registration is required and missing",
+   "request": {
+    "channel": "mcp",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "delta"
+     }
+    ],
+    "purpose": "INVOKE"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "invoke directly where it is not",
+   "request": {
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "delta"
+     }
+    ],
+    "purpose": "INVOKE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_METERING_NOT_ACKNOWLEDGED",
+   "name": "invoke where registered but metering is unacknowledged",
+   "request": {
+    "conditions": [
+     "agent_registered"
+    ],
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "gamma"
+     }
+    ],
+    "purpose": "INVOKE"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "invoke where registered and metering acknowledged",
+   "request": {
+    "conditions": [
+     "agent_registered",
+     "metering_acknowledged"
+    ],
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "gamma"
+     }
+    ],
+    "purpose": "INVOKE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_AGENT_REGISTRATION_UNKNOWN",
+   "name": "invoke where registration is UNKNOWN denies",
+   "request": {
+    "conditions": [
+     "customer_authorised_connection"
+    ],
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "beta"
+     }
+    ],
+    "purpose": "INVOKE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_BAD_REQUEST",
+   "name": "telemetry that carries content is not telemetry",
+   "request": {
+    "data_form": "content",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "TELEMETRY"
+   }
+  },
+  {
+   "allowed": true,
+   "code": "ALLOW",
+   "name": "content-free telemetry",
+   "request": {
+    "data_form": "content_free",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "TELEMETRY"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_BAD_REQUEST",
+   "name": "a model destination must be named",
+   "request": {
+    "destination_kind": "",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "MODEL_INFERENCE"
+   }
+  },
+  {
+   "allowed": false,
+   "code": "DENY_BAD_REQUEST",
+   "name": "an export destination must be named",
+   "request": {
+    "destination_kind": "somewhere",
+    "leaves": [
+     {
+      "capability": "cap.read",
+      "provider": "alpha"
+     }
+    ],
+    "purpose": "EXPORT"
+   }
+  }
+ ],
+ "note": "Run by tests/test_provider_data_use.py in agentic-os and tests/test_data_use_policy.py in context-runtime: the same engine must give the same answers.",
+ "registry": {
+  "contract_version": "provider-data-use/v1",
+  "providers": {
+   "alpha": {
+    "agent_registration": {
+     "required": "NO",
+     "status": "NOT_APPLICABLE"
+    },
+    "data_use": {
+     "cross_customer_learning": {
+      "value": "UNKNOWN"
+     },
+     "derived_aggregated_data": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "external_model_provider_disclosure": {
+      "clause": "c",
+      "conditions": [
+       "destination_no_training"
+      ],
+      "confidence": "CONFIRMED",
+      "value": "RESTRICTED"
+     },
+     "inference_with_external_models": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "model_training_fine_tuning": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "PROHIBITED"
+     },
+     "operational_use": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "retention_persistent_copy": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "max_retention_class": "session",
+      "value": "RESTRICTED"
+     },
+     "runtime_adaptive_learning": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "PROHIBITED"
+     }
+    },
+    "last_reviewed": "2026-12-01",
+    "legal_review": "REVIEWED",
+    "metered_api": {
+     "mode": "NONE"
+    },
+    "official_url": "https://example.test/terms"
+   },
+   "beta": {
+    "data_use": {
+     "external_model_provider_disclosure": {
+      "clause": "c",
+      "conditions": [
+       "written_agreement_with_recipient"
+      ],
+      "confidence": "CONFIRMED",
+      "value": "RESTRICTED"
+     },
+     "inference_with_external_models": {
+      "clause": "c",
+      "conditions": [
+       "written_agreement_with_recipient"
+      ],
+      "confidence": "CONFIRMED",
+      "value": "RESTRICTED"
+     },
+     "operational_use": {
+      "clause": "c",
+      "conditions": [
+       "customer_authorised_connection"
+      ],
+      "confidence": "CONFIRMED",
+      "value": "RESTRICTED"
+     }
+    },
+    "legal_review": "UNREVIEWED",
+    "official_url": "https://example.test/beta"
+   },
+   "delta": {
+    "agent_registration": {
+     "by_channel": {
+      "mcp": {
+       "required": "YES",
+       "status": "UNREGISTERED"
+      }
+     },
+     "required": "NO",
+     "status": "NOT_APPLICABLE"
+    },
+    "data_use": {
+     "operational_use": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     }
+    },
+    "last_reviewed": "2026-12-03",
+    "legal_review": "REVIEWED",
+    "metered_api": {
+     "mode": "PLANNED"
+    },
+    "official_url": "https://example.test/delta"
+   },
+   "gamma": {
+    "agent_registration": {
+     "required": "YES",
+     "status": "REGISTERED"
+    },
+    "data_use": {
+     "cross_customer_learning": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "derived_aggregated_data": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "external_model_provider_disclosure": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "inference_with_external_models": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "model_training_fine_tuning": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "operational_use": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "retention_persistent_copy": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     },
+     "runtime_adaptive_learning": {
+      "clause": "c",
+      "confidence": "CONFIRMED",
+      "value": "ALLOWED"
+     }
+    },
+    "last_reviewed": "2026-12-02",
+    "legal_review": "CLARIFIED_IN_WRITING",
+    "metered_api": {
+     "mode": "ACTIVE"
+    },
+    "official_url": "https://example.test/gamma"
+   }
+  },
+  "providers_unreviewed": [
+   "epsilon"
+  ]
+ },
+ "schema": "data-use-conformance/v1"
+}

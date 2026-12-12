@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+- Provider data-use enforcement (`context_runtime.policy`, docs/PROVIDER_DATA_USE.md): a deterministic `decide()` over a tri-state per
+  dimension (ALLOWED / RESTRICTED / PROHIBITED / UNKNOWN, UNKNOWN denies), provenance labels that travel with hits and only tighten
+  (derived data inherits the strictest input), and `DataUseGuard` wired into `ContextRuntime(data_use=...)`: provider data is checked
+  before it reaches a model (typed `Limitation("data_use_denied")`), before an outcome enters the online optimizer, and before chat
+  memory keeps a turn. Off by default; synthetic data is exempt and the receipt says so. `RunResult.provenance` carries the answer's label.
+
 ## 0.7.2 — 2026-12-11
 
 Notes: [docs/release-0.7.2.md](docs/release-0.7.2.md).

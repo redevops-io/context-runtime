@@ -62,7 +62,7 @@ class ContextRuntime:
     def __init__(self, *, models, retriever, estimator=None, config: Config | None = None,
                  intent=None, candidates=None, optimizer=None, compressor=None,
                  scheduler=None, verifier=None, plan_cache=None, exporter=None,
-                 learning: bool = False, reward=None, freshness_policy=None):
+                 learning: bool = False, reward=None, freshness_policy=None, data_use=None):
         self.config = config or Config()
         # models: a dict tier->ModelPlugin, or a single ModelPlugin used for all tiers
         if not isinstance(models, dict):
@@ -99,6 +99,9 @@ class ContextRuntime:
         # None / disabled → freshness stays 1.0 and execute() is byte-for-byte the legacy path; set a
         # FreshnessPolicy to derive freshness from retrieved evidence and gate REFRESH at serve time.
         self.freshness_policy = freshness_policy
+        # Provider data-use policy (context_runtime.policy.data_use_guard.DataUseGuard). None = off: nothing changes. With a guard, hits that carry a
+        # provider label (meta["data_use"]) are checked before they reach a model and before the outcome of answering them enters a learner.
+        self.data_use = data_use
 
     # ──────────────────────────── construction ────────────────────────────
 
@@ -508,6 +511,19 @@ class ContextRuntime:
         # The two strategy namespaces are disjoint, so one classification routes unambiguously.
         tier = ctx.plan.chosen.model_tier
         model = self.models.get(tier) or next(iter(self.models.values()))
+        answer_label = None
+        if self.data_use is not None:
+            dec = self.data_use.check_model(ctx.hits, model)
+            if dec is not None:
+                tb.span("data_use", "verify", {"point": "model-egress", "allowed": dec.allowed, "code": dec.code,
+                                               "decision_id": dec.decision_id, "clause": dec.clause_ref}, t0, traces.now())
+                if not dec.allowed:       # provider data does not go to this model: no call is made, and the reason is typed
+                    return RunResult(answer="", plan=ctx.plan, trace=tb.finalize(), freshness=ctx.plan.score.freshness,
+                                     limitation=Limitation("data_use_denied", dec.reason, (dec.decision_id, dec.code, dec.clause_ref)))
+                answer_label = self.data_use.answer_label(ctx.hits)
+                if answer_label is not None:      # every model call below (sub-calls of multi-shot reasoners included) is checked again at the call
+                    from ..policy.data_use_guard import DataUseGuardedModel
+                    model = DataUseGuardedModel(model, self.data_use)
         _rstep = next((s for s in ctx.plan.chosen.steps if s.type == "reason"), None)
         strategy = (_rstep.params.get("strategy") if _rstep else None) or "single_shot"
         if strategy == "single_shot":
@@ -520,8 +536,19 @@ class ContextRuntime:
                                         verify=bool(_rstep and _rstep.params.get("verify")),
                                         samples=int(_rstep.params.get("self_consistency") or 0) if _rstep else 0)
         t1 = traces.now()
-        result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
-                                               constraints=(goal.constraints if goal else Constraints())))
+        if self.data_use is not None and answer_label is not None:      # second line: every model call in here is checked against the hits' label
+            from ..policy.data_use_guard import DataUseDenied, provenance_scope
+            try:
+                with provenance_scope(self.data_use.label_of(ctx.hits)):
+                    result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
+                                                           constraints=(goal.constraints if goal else Constraints())))
+            except DataUseDenied as e:
+                return RunResult(answer="", plan=ctx.plan, trace=tb.finalize(), freshness=ctx.plan.score.freshness,
+                                 limitation=Limitation("data_use_denied", e.decision.reason,
+                                                       (e.decision.decision_id, e.decision.code, e.decision.clause_ref)))
+        else:
+            result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
+                                                   constraints=(goal.constraints if goal else Constraints())))
         narration = None
         facts = facts_from_hits(ctx.hits) if self.config.verify_narration else []
         if facts:   # a provider attached facts: the narration may not omit or change them (serve the structured rendering otherwise)
@@ -548,11 +575,19 @@ class ContextRuntime:
         tb.set_citations(citations)
         trace = tb.finalize()
 
-        # close the loop: record estimate-vs-actual into the cost-model statistics
-        self.estimator.observe(ctx.plan, trace)
+        # close the loop: record estimate-vs-actual into the cost-model statistics. These are content-free numbers (cost, tokens, latency):
+        # operational telemetry, gated only on operational use when provider data was involved.
+        tel = self.data_use.check_telemetry(ctx.hits) if self.data_use is not None else None
+        if tel is None or tel.allowed:
+            self.estimator.observe(ctx.plan, trace)
         # and — when learning is on — fold a measured reward back into the online optimizer, so the
-        # DEFAULT serving path learns which (retrieval × tier × strategy) arm wins per bucket.
-        if self.learning and hasattr(self.optimizer, "learn_from_plan"):
+        # DEFAULT serving path learns which (retrieval × tier × strategy) arm wins per bucket. Runtime-level adaptive learning
+        # on provider data needs the provider's terms to allow it (docs/PROVIDER_DATA_USE.md); otherwise the update is skipped.
+        learn = self.data_use.check_learning(ctx.hits, kind="adaptive") if (self.data_use is not None and self.learning) else None
+        if learn is not None:
+            trace = replace(trace, extra={**trace.extra, "data_use": {"learning": {"allowed": learn.allowed, "code": learn.code,
+                                                                                   "decision_id": learn.decision_id}}})
+        if self.learning and hasattr(self.optimizer, "learn_from_plan") and (learn is None or learn.allowed):
             self.optimizer.learn_from_plan(ctx.plan, self.reward.reward(trace, verdict))
         if self.config.trace_dir:
             traces.save_trace(trace, self.config.trace_dir)
@@ -565,6 +600,7 @@ class ContextRuntime:
         return RunResult(
             answer=result.text, plan=ctx.plan, trace=trace, citations=citations,
             cost_usd=trace.actual_cost_usd, verdict=verdict, freshness=ctx.plan.score.freshness, narration=narration,
+            provenance=answer_label,
         )
 
     def verify(self, result: RunResult) -> RunResult:

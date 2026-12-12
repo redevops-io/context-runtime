@@ -84,10 +84,18 @@ class ChatMemoryStore:
     the runtime can choose among (recency | semantic | entity). Storage-agnostic — a
     DuckDB/Postgres StorePlugin implements the same three methods against real indices."""
 
-    def __init__(self, turns: Iterable[Turn] | None = None):
+    def __init__(self, turns: Iterable[Turn] | None = None, *, data_use=None):
         self.turns: list[Turn] = list(turns or [])
+        # Optional provider data-use guard (context_runtime.policy.DataUseGuard). With one, a turn derived from provider data
+        # (``provenance`` = RunResult.provenance) is kept only if the provider's terms allow a session-long copy.
+        self.data_use = data_use
 
-    def add(self, turn: Turn) -> None:
+    def add(self, turn: Turn, *, provenance=None) -> None:
+        if self.data_use is not None and (provenance is not None or getattr(self.data_use, "strict", False)):
+            d = self.data_use.check_persist(provenance, retention_class="session", store_id="chat-memory")
+            if not d.allowed:
+                from ..policy.data_use_guard import DataUseDenied
+                raise DataUseDenied(d)
         self.turns.append(turn)
 
     # -- index 1: recency --------------------------------------------------
