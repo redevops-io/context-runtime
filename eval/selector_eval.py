@@ -59,7 +59,7 @@ GOAL = Goal(text="q")
 # the existing selector's settings: what the runtime constructs today, the externally proposed candidate, and the sweep
 DEFAULT = {"epsilon": 0.15, "discount": 0.0}
 CANDIDATE = {"epsilon": 0.02, "discount": 0.1}
-SWEEP = [{"epsilon": e, "discount": d} for e in (0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3) for d in (0.0, 0.02, 0.05, 0.1, 0.2)]
+SWEEP = [{"epsilon": e, "discount": d} for e in (0.01, 0.02, 0.05, 0.1, 0.15, 0.2, 0.3) for d in (0.0, 0.02, 0.05, 0.1, 0.2, 0.3, 0.5, 0.7, 1.0)]
 
 
 # ── scenarios ───────────────────────────────────────────────────────────────────────────────────────────────────────────
