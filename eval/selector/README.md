@@ -14,7 +14,7 @@ Run the harness:
 
 ```bash
 PYTHONPATH=. python eval/selector_eval.py --smoke                                         # quick check, checks the spec hash
-PYTHONPATH=. python eval/selector_eval.py evaluate --spec eval/selector/SPEC.json --out <dir>   # the frozen comparison
+PYTHONPATH=. python eval/selector_eval.py evaluate --spec eval/selector/SPEC.json --out "$OUT"   # the frozen comparison; OUT is a new output directory
 ```
 
 ## What passing means

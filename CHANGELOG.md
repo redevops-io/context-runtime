@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.3 — 2026-12-12
+
+Notes: [docs/release-0.7.3.md](docs/release-0.7.3.md).
+
 ### Fixed
 - The off-policy estimate now leaves out rows it cannot trust. `offpolicy_values` weighted every row, and read a row
   without `p` as `p = 1`, so a probability logged by an earlier revision, or none at all, counted as if the choice had
@@ -14,14 +18,15 @@
 
 ### Added
 - Decision logging for the online selector, off by default (`optimizer.decision_log`, `BanditOptimizer(decision_log=...)`,
-  [docs/decision-log.md](docs/decision-log.md)). Each decision is recorded before it is served: a random id, a salted
-  digest of the context (never the context), the eligible arms with their cost-model prior and learned `(n, mean)`, the
+  [docs/decision-log.md](docs/decision-log.md)). Each decision is recorded before it is served: a random id, a digest
+  of the context (never the context; salted with a secret when one is given), the eligible arms with their cost-model prior and learned `(n, mean)`, the
   served arm with `p`, `p_candidate`, `p_basis`, ε, discount and the kill-switch state, and a policy version. Outcomes are
   joined by id: `PENDING` (no outcome; never a zero reward), `UNVERIFIED`, `VERIFIED_SUCCESS`, `VERIFIED_FAILURE`, or
   `CENSORED` (with a reason). Optional shadow candidates record what another ε would have served, from their own random
   stream. Reference stores (memory, JSON Lines) apply a retention limit and delete by tenant or by decision. Choices are
   unchanged with logging on: a seeded run serves the same plans with the same `p`. A failing sink never reaches serving;
   it is counted and logged once. `learning=True` does not turn logging on, and the kill switch does not turn it off.
+<<<<<<< HEAD
 - Provider data-use enforcement (`context_runtime.policy`, docs/PROVIDER_DATA_USE.md): a deterministic `decide()` over a tri-state per
   dimension (ALLOWED / RESTRICTED / PROHIBITED / UNKNOWN, UNKNOWN denies), provenance labels that travel with hits and only tighten
   (derived data inherits the strictest input), and `DataUseGuard` wired into `ContextRuntime(data_use=...)`: provider data is checked
@@ -36,6 +41,11 @@
   True/None = it may have been executed: the outcome is unknown), `timed_out`, `oversize`; `MCPProtocolError` carries the
   JSON-RPC `code` and `request_rejected`. `list_tools()` follows `nextCursor`. Every descriptor field, `readOnlyHint`
   included, remains the server's own claim and is never used to classify risk.
+=======
+- `eval/selector/`: the frozen selector benchmark (`SPEC.json`, its committed SHA-256, synthetic `RESULTS.md`) and
+  `eval/selector_eval.py`, which drives the real `BanditOptimizer`. It is the regression gate for any change to how the
+  selector chooses (`eval/selector/README.md`). Not part of the installed package.
+>>>>>>> origin/main
 
 ## 0.7.2 — 2026-12-11
 

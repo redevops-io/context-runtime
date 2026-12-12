@@ -33,7 +33,7 @@ The record is a plain dict with schema `cr.decision-log/1` and `kind: "decision"
 | `decision_id` | random (`d-` + 24 hex digits), never derived from content; also put in `plan.extra["bandit"]` to join outcomes |
 | `at` | seconds since the epoch, from the log's clock |
 | `tenant` | the opaque reference the caller gave `DecisionLog`, or `null` |
-| `context_digest` | `sha256:` of the salted selection context; never the context itself |
+| `context_digest` | `sha256:` of the selection context, mixed with `salt` when one is given; never the context itself |
 | `eligible` | one entry per eligible candidate: `arm` (plan key), `prior` (cost-model total, the value an unseen arm is ranked by), `n` and `mean` learned so far (`mean` is `null` when `n` is 0) |
 | `m` | number of eligible candidates |
 | `arm`, `mode`, `p`, `p_candidate`, `p_basis` | exactly what the optimizer logged in `plan.extra["bandit"]`, so `propensity_status(record)` is `"valid"` |
