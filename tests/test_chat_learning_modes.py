@@ -1,0 +1,295 @@
+"""The chat tenants' learning modes (docs/chat-demo-learning-modes.md), through the control plane's real chat path.
+
+* standard (CR_LEARNING_FROZEN=1, CR_FROZEN_POLICY=default, CR_QUALITY_ROUTING=0, CR_LLM_JUDGE=0): a fixed declared
+  strategy is served; learned files already in the state directory are neither read nor changed; no learned value moves.
+* frozen on learned state (CR_FROZEN_POLICY=learned): the saved policy decides, and still nothing is written.
+* shadow evaluation (standard + CR_DECISION_LOG=1): decision and outcome records are written, no learned value moves.
+* adaptive research (CR_QUALITY_ROUTING=1, CR_LEARNING_FROZEN=0): the policy, the quality ledger and the cost-model
+  statistics learn and persist, as before.
+
+Each conversation goes through /v1/chat/completions, so LibreChat's implicit signals (a follow-up question marks the
+previous answer kept, an identical resend marks it regenerated) and the background judge all run. Offline: the judge is
+the heuristic one and there is no upstream model.
+"""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("httpx")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from context_runtime.adapters.store_inmemory import InMemoryStore  # noqa: E402
+from context_runtime.control_plane import app as cp  # noqa: E402
+from context_runtime.integrations.librechat import DEFAULT_STRATEGIES, RetrievalStrategy  # noqa: E402
+from context_runtime.optimizer.decision_log import context_digest  # noqa: E402
+from context_runtime.types import Goal  # noqa: E402
+
+KEY = "learning-modes-test-key"
+TENANT = "t"
+DOCS = {
+    "steroid.txt": "Steroid profile: testosterone, cortisol and DHEA measured by LC-MS/MS.",
+    "lipid.txt": "Lipid profile: total cholesterol, LDL, HDL and triglycerides panel.",
+    "hormones.txt": "Reproductive hormones: FSH, LH and prolactin reference ranges.",
+}
+Q1 = "what were the steroid profile testosterone results"
+Q2 = "lipid profile cholesterol LDL values"
+Q3 = "reproductive hormones FSH LH ranges"
+FAVOURED = DEFAULT_STRATEGIES[0]            # what the learned state left in the state directory prefers (bm25:k3)
+DEFAULT = RetrievalStrategy()               # the declared default (hybrid:k5:norr)
+LEARNED_FILES = (f"librechat_bandit_{TENANT}.json", f"librechat_quality_{TENANT}.json",
+                 f"librechat_calibration_{TENANT}.json")
+OFF = ("CR_QUALITY_ROUTING", "CR_QUALITY", "CR_LLM_JUDGE", "CR_LEARNING_FROZEN", "CR_FROZEN_POLICY", "CR_DECISION_LOG",
+       "CR_DECISION_LOG_SALT", "CR_DECISION_LOG_MAX_AGE_DAYS", "CR_CALIBRATE")
+STANDARD = {"CR_QUALITY_ROUTING": "0", "CR_LLM_JUDGE": "0", "CR_LEARNING_FROZEN": "1", "CR_FROZEN_POLICY": "default"}
+# the three flags set back for research; CR_FROZEN_POLICY keeps the compose default, which has no effect while learning is on
+RESEARCH = {"CR_QUALITY_ROUTING": "1", "CR_LEARNING_FROZEN": "0", "CR_FROZEN_POLICY": "default"}
+
+
+def _bucket(text: str) -> str:
+    return cp.fleet.runtime.plan(Goal(text=text)).intent.bucket
+
+
+def _seed_learned_state(state) -> None:
+    """Files an earlier learning period left behind: every one of them prefers FAVOURED, and the calibration map would
+    turn every score into a confidence of 0.01."""
+    buckets = {_bucket(q) for q in (Q1, Q2, Q3)}
+    bandit = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1] for s in DEFAULT_STRATEGIES} for b in buckets}
+    ledger = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1, 0.0] for s in DEFAULT_STRATEGIES} for b in buckets}
+    calib = {s.method: {"breakpoints": [[0.0, 0.01]], "n": 50} for s in DEFAULT_STRATEGIES}
+    for name, data in zip(LEARNED_FILES, (bandit, ledger, calib), strict=True):
+        (state / name).write_text(json.dumps(data), encoding="utf-8")
+
+
+def _files(root) -> dict[str, bytes]:
+    return {str(p.relative_to(root)): p.read_bytes() for p in sorted(root.rglob("*")) if p.is_file()}
+
+
+def _estimator():
+    stats = cp.fleet.runtime.estimator.stats
+    on_disk = stats.path.read_bytes() if stats.path and stats.path.exists() else None
+    return stats.samples(), {f: a.n for f, a in stats._accum.items()}, on_disk
+
+
+def _observations(tenant) -> int:
+    return sum(int(v[0]) for arms in tenant.bandit.stats.values() for v in arms.values())
+
+
+@pytest.fixture
+def chat(monkeypatch, tmp_path):
+    """Build the control plane's tenant for a mode (the same _make_tenant the service uses at start-up) over a state
+    directory of its own, and return (tenant, client, state directory)."""
+    cp._drain_learning()                                   # nothing from an earlier test may still be learning
+    state = tmp_path / "state"
+    state.mkdir()
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name, text in DOCS.items():
+        (corpus / name).write_text(text, encoding="utf-8")
+    monkeypatch.setenv("CONTEXT_RUNTIME_API_KEY", KEY)
+    monkeypatch.setattr(cp.fleet, "home", state)
+    monkeypatch.setattr(cp, "_shim_seen", {})              # resend detection starts empty
+
+    def build(env: dict[str, str], *, seed: bool = True):
+        for name in OFF:
+            monkeypatch.delenv(name, raising=False)
+        for name, value in env.items():
+            monkeypatch.setenv(name, value)
+        monkeypatch.setattr(cp, "_quality_routing", env.get("CR_QUALITY_ROUTING") == "1")   # as read at start-up
+        if seed:
+            _seed_learned_state(state)
+        tenant = cp._make_tenant(InMemoryStore([]), tenant_id=TENANT)
+        tenant.ingest(str(corpus))
+        monkeypatch.setitem(cp._TENANTS, cp._DEFAULT_TENANT_ID, tenant)
+        return tenant, TestClient(cp.app, headers={"X-API-Key": KEY}), state
+    return build
+
+
+def _turn(client, messages) -> dict:
+    r = client.post("/v1/chat/completions", json={"messages": messages})
+    assert r.status_code == 200, r.text
+    cp._drain_learning()
+    return r.json()
+
+
+def _converse(client) -> list[str]:
+    """Five turns: a question, a follow-up (the first answer was kept), an identical resend (regenerated), another
+    follow-up and a resend of the first question. Returns the strategy served on each."""
+    u = lambda text: {"role": "user", "content": text}               # noqa: E731
+    a = lambda reply: {"role": "assistant", "content": reply["choices"][0]["message"]["content"]}   # noqa: E731
+    served = []
+    r1 = _turn(client, [u(Q1)])
+    served.append(r1["context_runtime"]["strategy"])
+    second = [u(Q1), a(r1), u(Q2)]
+    r2 = _turn(client, second)
+    served.append(r2["context_runtime"]["strategy"])
+    served.append(_turn(client, second)["context_runtime"]["strategy"])          # Regenerate
+    served.append(_turn(client, second + [a(r2), u(Q3)])["context_runtime"]["strategy"])
+    served.append(_turn(client, [u(Q1)])["context_runtime"]["strategy"])         # Regenerate of the first turn
+    return served
+
+
+def test_standard_mode_serves_the_default_strategy_and_adapts_nothing(chat):
+    tenant, client, state = chat(STANDARD)
+    before_files, before_estimator = _files(state), _estimator()
+    assert tenant.bandit.persist_path is None and tenant.quality_ledger is None and tenant.calibration is None
+
+    served = _converse(client)
+
+    assert served == [DEFAULT.key] * len(served), served          # not FAVOURED, which the files on disk prefer
+    assert _observations(tenant) == 0                              # the policy learned nothing
+    assert tenant.bandit.refused_while_frozen >= 6                 # feedback and judgments arrived and were refused
+    assert _estimator() == before_estimator                        # the cost-model statistics did not move
+    assert _files(state) == before_files                           # no learned file written, the old ones byte-identical
+    r = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert r["decision"]["chosen"]["key"] == DEFAULT.key
+    assert r["reward"]["learning_frozen"] is True and r["reward"]["fixed_strategy"] == DEFAULT.key
+    assert client.get("/librechat/policy").json()["policy"] == {}
+    assert _files(state) == before_files
+
+
+def test_standard_mode_is_not_influenced_by_learned_state_even_with_quality_routing_on(chat):
+    tenant, client, state = chat({**STANDARD, "CR_QUALITY_ROUTING": "1"})
+    before_files, before_estimator = _files(state), _estimator()
+    assert tenant.quality_ledger is not None and tenant.quality_ledger.path is None    # in memory: nothing loaded
+    served = _converse(client)
+    assert served == [DEFAULT.key] * len(served)
+    assert tenant.quality_ledger.to_dict() == {} and tenant.quality_ledger.refused_while_frozen == 0  # never reached
+    assert _observations(tenant) == 0 and _estimator() == before_estimator and _files(state) == before_files
+
+
+def test_frozen_on_learned_state_serves_the_saved_policy_and_writes_nothing(chat):
+    """CR_FROZEN_POLICY=learned (the code default): what an earlier learning period saved decides, through the ledger
+    and the bandit, but nothing is learned or written."""
+    tenant, client, state = chat({**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"})
+    before_files, before_estimator = _files(state), _estimator()
+    ledger_before = tenant.quality_ledger.to_dict()
+    bandit_before = json.dumps(tenant.bandit.stats, sort_keys=True)
+
+    served = _converse(client)
+
+    assert served == [FAVOURED.key] * len(served), served          # the saved state decides
+    assert tenant.quality_ledger.to_dict() == ledger_before        # the ledger did not learn ...
+    assert tenant.quality_ledger.refused_while_frozen == 0         # ... because the tenant stopped before reaching it
+    assert json.dumps(tenant.bandit.stats, sort_keys=True) == bandit_before
+    assert _estimator() == before_estimator
+    assert _files(state) == before_files
+
+
+def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat):
+    salt = "test-salt-not-a-secret"
+    tenant, client, state = chat({**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": salt})
+    before_files, before_estimator = _files(state), _estimator()
+
+    served = _converse(client)
+
+    assert served == [DEFAULT.key] * len(served)
+    assert _observations(tenant) == 0 and _estimator() == before_estimator
+    after = _files(state)
+    log_name = f"librechat_decisions_{TENANT}.jsonl"
+    assert set(after) - {f"{log_name}.lock"} == set(before_files) | {log_name}   # the only new file is the record (+ its lock)
+    assert {k: after[k] for k in before_files} == before_files     # learned files byte-identical
+    raw = after[log_name].decode("utf-8")
+    for word in ("testosterone", "cholesterol", "prolactin", "steroid", "lipid", "hormones"):
+        assert word not in raw.lower()                             # no request or retrieved text
+    records = [json.loads(line) for line in raw.splitlines()]
+    decisions = [r for r in records if r["kind"] == "decision"]
+    outcomes = [r for r in records if r["kind"] == "outcome"]
+    assert len(decisions) == len(served)
+    assert all(d["arm"] == DEFAULT.key and d["mode"] == "fixed" and d["p"] == 1.0 and d["frozen"] for d in decisions)
+    assert all(d["tenant"] == TENANT for d in decisions)
+    assert {d["context_digest"] for d in decisions} <= {context_digest(_bucket(q), salt) for q in (Q1, Q2, Q3)}
+    ids = {d["decision_id"] for d in decisions}
+    assert outcomes and all(o["decision_id"] in ids and o["status"] == "UNVERIFIED" for o in outcomes)
+    reasons = {o["reason"] for o in outcomes}
+    assert {"librechat-judgment", "librechat-feedback:kept", "librechat-feedback:regenerated"} <= reasons, reasons
+    assert all(isinstance(o["reward"], float) for o in outcomes)
+
+
+def test_shadow_evaluation_refuses_to_start_without_a_salt(chat, monkeypatch):
+    with pytest.raises(RuntimeError, match="CR_DECISION_LOG_SALT"):
+        chat({**STANDARD, "CR_DECISION_LOG": "1"})
+
+
+def test_an_unknown_frozen_policy_is_refused(chat):
+    with pytest.raises(RuntimeError, match="CR_FROZEN_POLICY"):
+        chat({**STANDARD, "CR_FROZEN_POLICY": "baseline"})
+
+
+def test_research_mode_learns_and_persists_as_before(chat):
+    tenant, client, state = chat(RESEARCH, seed=False)
+    samples_before = _estimator()[0]
+    assert getattr(tenant, "fixed_strategy", None) is None
+    assert tenant.quality_ledger is not None and tenant.bandit.persist_path
+
+    _converse(client)
+
+    assert _observations(tenant) > 0
+    files = _files(state)
+    policy = json.loads(files[f"librechat_bandit_{TENANT}.json"])
+    assert sum(v[0] for arms in policy.values() for v in arms.values()) == _observations(tenant)
+    assert f"librechat_bandit_{TENANT}.json.ledger.jsonl" in files
+    ledger = json.loads(files[f"librechat_quality_{TENANT}.json"])
+    assert sum(row[0] for rows in ledger.values() for row in rows.values()) > 0
+    assert _estimator()[0] > samples_before                        # the cost-model statistics learned too
+
+
+def test_research_mode_continues_from_the_saved_state(chat):
+    """With learning on, the files already in the state directory are loaded and extended, exactly as before."""
+    tenant, client, state = chat(RESEARCH)
+    assert _observations(tenant) == 50 * len(DEFAULT_STRATEGIES) * len({_bucket(q) for q in (Q1, Q2, Q3)})
+    before = _observations(tenant)
+    _converse(client)
+    assert _observations(tenant) > before
+    assert json.loads((state / f"librechat_bandit_{TENANT}.json").read_text(encoding="utf-8")) == tenant.bandit.stats
+
+
+def test_a_frozen_tenant_writes_no_learned_state(tmp_path, monkeypatch):
+    """The kill switch on a chat tenant built directly (no control plane): its bandit, quality ledger and cost-model
+    statistics all live in files, and none of them changes while frozen, whatever feedback and judgments arrive."""
+    from context_runtime.costmodel.estimators import HeuristicEstimator
+    from context_runtime.integrations.librechat import LibreChatTenant
+    from context_runtime.quality import QualityLedger
+    from context_runtime.runtime.runtime import ContextRuntime
+    corpus = tmp_path / "corpus"
+    corpus.mkdir()
+    for name, text in DOCS.items():
+        (corpus / name).write_text(text, encoding="utf-8")
+    state = tmp_path / "state"
+    state.mkdir()
+
+    def build():
+        runtime = ContextRuntime.default([], estimator=HeuristicEstimator(stats_path=str(state / "costmodel_stats.json")))
+        return LibreChatTenant(corpus_dir=str(corpus), runtime=runtime, persist_path=str(state / "bandit.json"),
+                               quality_ledger=QualityLedger(path=state / "quality.json"), quality_routing=True)
+    learning = build()                                     # learn a little first, so there is state to protect
+    for q in (Q1, Q2, Q3):
+        learning.retrieve(q)
+        learning.record_judgment(q, 0.8)
+    before = _files(state)
+    assert {"bandit.json", "quality.json", "costmodel_stats.json"} <= set(before)
+
+    monkeypatch.setenv("CR_LEARNING_FROZEN", "1")
+    tenant = build()
+    for q in (Q1, Q2, Q3, Q1):
+        tenant.retrieve(q)
+        tenant.record_feedback(q, "kept")
+        tenant.record_feedback(q, "regenerated")
+        tenant.record_judgment(q, 0.1)
+    assert _files(state) == before
+    assert tenant.bandit.refused_while_frozen == 12
+
+
+def test_the_quality_ledger_honours_the_kill_switch(tmp_path, monkeypatch):
+    from context_runtime.quality import QualityLedger
+    path = tmp_path / "q.json"
+    ledger = QualityLedger(path=path)
+    monkeypatch.setenv("CR_LEARNING_FROZEN", "1")
+    ledger.observe("ctx", "a", 0.9, 0.1)
+    assert ledger.to_dict() == {} and not path.exists() and ledger.refused_while_frozen == 1
+    monkeypatch.delenv("CR_LEARNING_FROZEN")
+    ledger.observe("ctx", "a", 0.9, 0.1)
+    assert ledger.stat("ctx", "a").n == 1 and path.exists()

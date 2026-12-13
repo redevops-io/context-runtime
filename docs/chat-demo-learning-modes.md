@@ -1,0 +1,139 @@
+# Learning modes for the chat tenants
+
+The control plane's chat tenants (`LibreChatTenant`, one per model in `CR_TENANTS`) can learn which retrieval strategy
+to serve from what happens in a conversation. This page says what learns, what is read at start-up, and how to run a
+chat deployment in one of three modes. `deploy/proxmox-demo/chat-demo.compose.yml` defaults to the standard mode.
+
+| Mode | What it does |
+|---|---|
+| **standard** (the default) | Serves a fixed default strategy. Nothing adapts, and no learned file is read or written. |
+| **shadow evaluation** | Like standard, and also writes decision and outcome records for offline evaluation. No policy is updated. |
+| **adaptive research** | Explicit opt-in. The policy, the quality ledger and the cost-model statistics learn from every turn and persist. |
+
+## What a chat turn learns from
+
+`/v1/chat/completions` answers first, then runs `_learn_in_background` off the response path
+(`context_runtime/control_plane/app.py`):
+
+- **Implicit feedback** (`_infer_feedback`). A new question after an answer marks that answer `kept`, and an identical
+  resend marks it `regenerated` (`LibreChatTenant.record_feedback`).
+- **A judgment** of the retrieved context (`record_judgment`). This is the LLM judge when `CR_LLM_JUDGE=1` and a judge
+  model can be built, and the local heuristic judge otherwise.
+
+Both reach `LibreChatTenant._learn` (`context_runtime/integrations/librechat.py`), which can change these:
+
+| Learned value | File under the state directory | What it influences |
+|---|---|---|
+| ε-greedy bandit policy | `librechat_bandit_<tenant>.json`, plus `<that>.ledger.jsonl` | the strategy served (`_select`) |
+| quality ledger (only with `CR_QUALITY_ROUTING=1` or `CR_QUALITY=1`) | `librechat_quality_<tenant>.json` | the strategy served, when quality routing is on |
+| cost-model statistics (`estimator.observe`) | `costmodel_stats.json` (shared by the whole process) | see below |
+| calibration rows (only with `CR_CALIBRATE=1`) | `librechat_calib_log_<tenant>.jsonl` | nothing until someone fits a calibration map from them |
+
+**The cost-model statistics do not choose plans or strategies.** `HeuristicEstimator.estimate()`
+(`context_runtime/costmodel/estimators.py`) scores candidates from fixed priors. It reads no statistics, except the
+observations of local `graph.closure` providers, which a chat turn never records. The statistics written by a chat turn
+(`StatisticsStore`) are read only by `ContextRuntime.explain()` (reported as-is) and by `ContextRuntime.simulate()`
+(the width of the predicted intervals). Chat routing does not call either. They are still learned values, so a frozen
+chat tenant does not write them (see below).
+
+A calibration map (`librechat_calibration_<tenant>.json`) is only ever written by an operator running
+`context_runtime/scripts/fit_calibration.py`. When present, it changes the confidence shown for each hit, the reward and,
+if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
+
+## The switches
+
+| Variable | Default in code | Effect |
+|---|---|---|
+| `CR_LEARNING_FROZEN` | off | The kill switch. When it is on, the bandit learns nothing and explores nothing. A frozen chat tenant also leaves its quality ledger and the cost-model statistics untouched, and `QualityLedger.observe` refuses anywhere in the process. |
+| `CR_FROZEN_POLICY` | `learned` | What decides while frozen. `learned` serves what earlier learning saved in the state directory. `default` serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. It has no effect while learning is on. |
+| `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
+| `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
+| `CR_DECISION_LOG` | off | Write decision and outcome records (shadow evaluation). Needs `CR_DECISION_LOG_SALT`. |
+| `CR_DECISION_LOG_SALT` | none | A secret mixed into the context digests. The control plane refuses to start with `CR_DECISION_LOG=1` and no salt. |
+| `CR_DECISION_LOG_MAX_AGE_DAYS` | 30 | Retention. Older records are removed at start-up. |
+| `CONTEXT_RUNTIME_HOME` | platform state directory | The state directory. The chat compose file sets it from `CR_STATE_DIR` (default `/data`). |
+
+All of these are read once, at start-up. A change needs a restart of the control plane.
+
+## Standard (the default)
+
+```bash
+CR_QUALITY_ROUTING=0
+CR_LLM_JUDGE=0
+CR_LEARNING_FROZEN=1
+CR_FROZEN_POLICY=default
+```
+
+- **Served:** the default strategy for every request. `/librechat/explain` reports `learning_frozen: true` and
+  `fixed_strategy` in its `reward` block, and `/librechat/policy` is empty.
+- **Read at start-up:** no bandit policy, no quality ledger, no calibration map. Files left by earlier learning stay
+  where they are, byte for byte, and do not influence what is served.
+- **Written:** nothing learned. Feedback and judgments still arrive. The bandit refuses them (`refused_while_frozen`),
+  and the tenant stops before the quality ledger and the cost-model statistics. Nothing is sent to a judge model.
+- **Still read:** the cost-model statistics. They are shared by the whole process and loaded with it, and they
+  influence only `explain`/`simulate` intervals, as described above.
+
+To freeze while serving what was learned before, set `CR_FROZEN_POLICY=learned`. The saved bandit policy then decides,
+and with `CR_QUALITY_ROUTING=1` the saved quality ledger decides, without exploring. Nothing is written in either case.
+A policy file that cannot be read is still set aside at start-up, as it is in every mode that reads it
+([LEARNERS.md](LEARNERS.md)).
+
+## Shadow evaluation
+
+Standard, plus:
+
+```bash
+CR_DECISION_LOG=1
+CR_DECISION_LOG_SALT=...     # a secret, from your secret store
+# CR_DECISION_LOG_MAX_AGE_DAYS=30
+```
+
+Each turn writes one **decision record** to `librechat_decisions_<tenant>.jsonl` (mode 0600) in the state directory.
+The record holds the served arm, the mode (`fixed`), `p = 1`, the bandit's view of every arm and whether learning was
+frozen. Each judgment or implicit signal on that turn adds an **outcome record** with the reward the learner would
+have received (`UNVERIFIED`), with the signal's name as `reason` (`librechat-judgment`, `librechat-feedback:kept`, …).
+No policy is updated. The records use the decision-log format and its reference store
+(`context_runtime/optimizer/decision_log.py`, [decision-log.md](decision-log.md)):
+
+- **Privacy.** A record holds no request, retrieved or answer text. The context (intent bucket) is kept only as a salted
+  sha256 digest, and the tenant is the model id.
+- **Retention.** Records older than `CR_DECISION_LOG_MAX_AGE_DAYS` are purged at start-up. A long-running service should
+  also call `JsonlDecisionStore.purge_expired()` on a schedule. `delete_by_tenant` and `delete_by_decision_id` work as
+  documented.
+- **The judge.** It stays the local heuristic unless `CR_LLM_JUDGE=1` is also set. Set that only where the deployment's
+  data-use terms allow sending requests and retrieved context to the judge model. It is a separate decision from
+  turning on the records.
+- **Shadow candidates.** The decision log's ε-candidates are a `BanditOptimizer` feature and are not wired here. While
+  frozen they would all equal the served arm anyway. Comparing other strategies offline uses the records together with
+  the read-only `/librechat/compare` view.
+
+The records are evidence and nothing reads them back. Turning them on in a public deployment is a data-use decision.
+
+## Adaptive research (explicit opt-in)
+
+```bash
+CR_QUALITY_ROUTING=1
+CR_LLM_JUDGE=1          # optional; needs a judge model and data-use terms that allow it
+CR_LEARNING_FROZEN=0
+```
+
+`CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at the compose default is fine. Behaviour is what
+it was before these modes existed. The tenant loads the policy and the quality ledger from the state directory. It
+explores, learns from every turn's feedback and judgment, and persists after each update, including the cost-model
+statistics.
+
+### Starting from a clean slate without deleting anything
+
+Point the state directory at a new, empty directory, for example `CR_STATE_DIR=/data/research-2027-01` with the chat
+compose file (or `CONTEXT_RUNTIME_HOME` directly). The tenants then start with no learned state, and everything already
+under the old directory stays as it was. This moves the whole state directory, including the cost-model statistics and
+the control plane's other state. Paths that are configured absolutely, such as `CR_DIVER_DB_DIR`, do not move. To go
+back, point it at the old directory again.
+
+## Keeping deployments consistent
+
+A deployment that keeps its own copy of the chat compose file should carry the same defaults:
+`CR_QUALITY_ROUTING=${CR_QUALITY_ROUTING:-0}`, `CR_LLM_JUDGE=${CR_LLM_JUDGE:-0}`,
+`CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}` and `CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}`. Without a control plane
+image that includes this change, `CR_FROZEN_POLICY` is ignored. A frozen tenant then serves the saved policy, and the
+cost-model statistics keep being written.

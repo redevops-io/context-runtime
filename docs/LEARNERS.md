@@ -7,8 +7,9 @@ learns is not on it. Nothing here optimizes the optimizer, and nothing promotes 
 
 Two things the registry says plainly:
 
-* Most learners go through the shared bandit and so have its switch, reset, rollback and ledger. The cost model, the quality
-  ledger, pattern memory and the zoning population governor have **no kill switch and no ledger**.
+* Most learners go through the shared bandit and so have its switch, reset, rollback and ledger. The cost model, pattern
+  memory and the zoning population governor have **no kill switch and no ledger**. The quality ledger has no ledger, but
+  `CR_LEARNING_FROZEN=1` stops it.
 * `LearningAggregator` is the one learner whose set of arms is not fixed in code: an outcome event naming an unknown plan
   shape adds it. Whoever can publish to its bus can add an arm.
 
@@ -26,7 +27,9 @@ An observation nobody attributed is recorded as `unattributed`. A policy learned
 baseline. The ledger is bounded (20 MB, then one older file; history restarts from a baseline).
 
 **Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`): nothing is learned and nothing is explored; what was already
-learned still decides. To stop the learned values deciding, reset them.
+learned still decides. To stop the learned values deciding, reset them. A frozen chat tenant (`LibreChatTenant`) also stops
+feeding its quality ledger and the cost-model statistics. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
+default strategy instead and reads no learned file (see [chat-demo-learning-modes.md](chat-demo-learning-modes.md)).
 
 **Undo.** With the service stopped:
 

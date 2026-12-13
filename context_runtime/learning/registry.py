@@ -91,7 +91,8 @@ LEARNERS: tuple[Learner, ...] = (
     Learner("costmodel/profile.py:CostProfile", "measured stage latency", "cost estimate used in planning",
             "JSON file at its path", "none", "delete its file", "none"),
     Learner("quality.py:QualityLedger", "quality and cost per (context, choice)", "statistic that informs a choice",
-            "JSON file, where given a path", "none", "delete its file", "none"),
+            "JSON file, where given a path", "CR_LEARNING_FROZEN=1 (observe records and writes nothing)", "delete its file",
+            "none"),
 )
 
 #: classes that have a method with one of the names above and learn nothing from it
