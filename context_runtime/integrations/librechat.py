@@ -527,8 +527,8 @@ class LibreChatTenant:
                                if abstain else None),
         }
         reward = {
-            "policy": ("native implicit signal (kept/regenerated/thumbs) is the primary reward; "
-                       "the LLM judge is a cold-start bootstrap only"),
+            "policy": ("when learning is on, the native implicit signal (kept/regenerated/thumbs) is the primary "
+                       "reward and the LLM judge a cold-start bootstrap; learning_frozen says whether it is on"),
             "calibrated": self.calibration is not None,
             "reward_beta": self.reward_beta,
             "quality_routing": self.quality_routing and self.quality_ledger is not None,
