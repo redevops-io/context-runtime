@@ -31,7 +31,7 @@ EXPECTED: dict[tuple[str, str], str] = {
     ("POST", "/up"): ADMIN, ("POST", "/down"): ADMIN, ("GET", "/approvals"): ADMIN,
     ("POST", "/approvals/{approval_id}/{decision}"): ADMIN, ("POST", "/dispatch"): ADMIN,
     ("GET", "/jobs/{job_id}"): ADMIN,
-    ("POST", "/memory/fact"): ADMIN, ("GET", "/memory/fact"): READER, ("GET", "/memory/changes"): READER,
+    ("POST", "/memory/fact"): ADMIN, ("GET", "/memory/fact"): ADMIN, ("GET", "/memory/changes"): ADMIN,
     ("POST", "/agent/run"): ADMIN, ("POST", "/agent/outcome"): ADMIN,
     ("GET", "/agent/policy/{module}"): ADMIN,
     ("GET", "/vibex/criteria"): ADMIN, ("POST", "/vibex/scenario"): ADMIN, ("POST", "/vibex/plan"): ADMIN,

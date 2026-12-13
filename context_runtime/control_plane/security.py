@@ -182,6 +182,30 @@ def authorize(access: Access, credential: str | None) -> tuple[int, str] | None:
     return 401, "invalid or missing credential"
 
 
+# ───────────────────────────── who may change learned state ─────────────────────────────
+
+LEARNING_KEYS_ENV = "CR_LEARNING_KEYS"
+
+
+def may_learn(credential: str | None) -> bool:
+    """Whether a request authenticated with ``credential`` may change learned state (bandit policy, quality ledger,
+    cost-model statistics, calibration rows). Only the control-plane key may, and any credential listed in
+    ``CR_LEARNING_KEYS`` (``;``-separated, for a research deployment that must not hand out the control-plane key). A
+    tenant key that is not listed there is read-only, whatever the learning switches say. The answer is about learning
+    only: the credential still has to pass ``authorize`` for the route, and its tenants still come from ``CR_TENANT_KEYS``."""
+    if not credential:
+        return False
+    ok = False
+    key = admin_key()
+    if key is not None and digest_equal(key, credential):
+        ok = True
+    for entry in os.environ.get(LEARNING_KEYS_ENV, "").split(";"):   # no early exit: constant work per key
+        entry = entry.strip()
+        if entry and digest_equal(entry, credential):
+            ok = True
+    return ok
+
+
 # ───────────────────────────── ingestion: corpus root ─────────────────────────────
 
 class CorpusError(Exception):
