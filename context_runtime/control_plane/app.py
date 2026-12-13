@@ -1128,7 +1128,7 @@ def vibex_scoreboard() -> dict:
     return {"leaderboard": vibex.leaderboard(), "by_context": vibex.scoreboard()}
 
 
-# ──────────────────────────── LibreChat — self-learning retrieval (LLM-judged) ────────────────────────────
+# ──────────────────────────── LibreChat — retrieval tenants (learning opt-in; docs/chat-demo-learning-modes.md) ────────────────────────────
 from ..integrations.librechat import LibreChatTenant   # noqa: E402
 
 # ── Nemotron embedding arm (opt-in, CR_NEMOTRON=1) ────────────────────────────────────────
@@ -1748,12 +1748,12 @@ def librechat_policy(request: Request, model: str | None = None) -> dict:
     return {"policy": _tenant_for(model, request).policy()}
 
 
-# ──────────────────────────── OpenAI-compatible shim (LibreChat self-learning bridge) ────────────────────────────
+# ──────────────────────────── OpenAI-compatible shim (LibreChat bridge) ────────────────────────────
 # LibreChat (and any OpenAI-compatible client) points a custom endpoint at /v1 here.
 # Every chat turn: Context Runtime plans + retrieves context for the user's message
 # (its learned strategy), injects it, forwards to an upstream model (or answers from the
-# context), then judges retrieval quality and learns — so the DEPLOYED chat app becomes
-# a self-learning Context Runtime tenant. Config via env:
+# context), then, when learning is on, judges retrieval quality and learns. With learning frozen
+# it learns nothing (CR_DECISION_LOG=1 adds evaluation records only). Config via env:
 #   CR_UPSTREAM_BASE_URL / CR_UPSTREAM_API_KEY / CR_UPSTREAM_MODEL  (OpenAI-compatible upstream)
 import contextlib  # noqa: E402
 import json  # noqa: E402
@@ -1924,7 +1924,7 @@ def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx)
 
 
 def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
-    """The self-learning chat turn: retrieve → augment → answer (learning is deferred).
+    """One chat turn: retrieve → augment → answer (any learning runs afterwards, off the response path).
     Routes to the corpus tenant named by req.model (finance / medical / mixed)."""
     tenant = _tenant_for(req.model, request)
     user_msgs = [m for m in req.messages if m.role == "user"]
@@ -1968,7 +1968,7 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
 
 @app.post("/v1/chat/completions")
 def v1_chat_completions(req: ChatCompletionReq, request: Request):
-    """OpenAI-compatible chat completions — the LibreChat self-learning entry point."""
+    """OpenAI-compatible chat completions — the LibreChat entry point."""
     result = _chat_core(req, request)
     if not req.stream:
         return result

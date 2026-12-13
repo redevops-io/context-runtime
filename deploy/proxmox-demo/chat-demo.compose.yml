@@ -12,7 +12,7 @@
 #   • Context Runtime · MedicalBench  — PubMedQA biomedical abstracts (/medical)
 #   • Context Runtime · Mixed         — a heterogeneous shard mix of both, coverage-routed
 #                                       (the whitepaper's cross-domain-noise-22→0 win)
-# Each model is its own tenant with its own learned policy + Query Board; the panel and the
+# Each model is its own tenant with its own retrieval policy (learned only in adaptive research mode) + Query Board; the panel and the
 # chat shim both route by the selected model id, so the transparency view reflects the corpus
 # the visitor picked.
 #

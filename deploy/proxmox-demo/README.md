@@ -5,6 +5,9 @@ Query Board** panel) in **no-login guest mode**, plus the Context Runtime contro
 serving **three corpus-scoped models** from one process (multi-tenant, `CR_TENANTS`) — all
 fronted by one Caddy so the browser talks to a single origin.
 
+Public description: **Adaptive RAG — governed retrieval with optional feedback-driven learning.**
+By default nothing adapts online (the standard mode below); learning is an explicit research opt-in.
+
 | Model (dropdown) | Corpus | Public source |
 |---|---|---|
 | Context Runtime · FinanceBench | real SEC 10-K pages (`/corpus`) | Patronus AI FinanceBench |
@@ -97,7 +100,8 @@ curl -s localhost:8092/librechat/compare -H 'content-type: application/json' \
 - The control plane image installs `fastembed` (CPU MiniLM, no torch); ~a few GB RAM total
   with LibreChat + mongo. Fits alongside the agentic-os stack.
 - The three models are served by ONE control plane via `CR_TENANTS` (no second container).
-  Each corpus is its own tenant with its own learned policy + Query Board. Add/remove a model
+  Each corpus is its own tenant with its own retrieval policy and Query Board. The policy is fixed in the default
+  (standard) mode and learned only in adaptive research mode. Add/remove a model
   by editing `CR_TENANTS` (`id=/path` for a single corpus, `id=shards(a:/p1,b:/p2)` for a
   coverage-routed mix) — no code change.
 - Tenant access is bound server-side. `CR_TENANT_KEYS="key1=tenantA,tenantB;key2=*"` maps API keys
