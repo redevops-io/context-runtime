@@ -95,13 +95,23 @@ class HeuristicEstimator:
         # (the analytical and temporal branches above already applied it).
         if gprior is not None and bucket != "multi_hop" and want not in ("graph", "analytical") and bucket != "temporal":
             recall = recall * 0.6
+        # Evidence-informed estimate (adaptive execution, after a first retrieval pass): the caller measured how much of the
+        # question the evidence in hand covers and passes this candidate's expected recall, which then replaces the method
+        # prior above. A candidate that spends model calls inside retrieval (DIVER's expansion and rerank) declares them, with
+        # a configured price per call and the latency it adds. Without these params the estimate is exactly as before.
+        rp = steps.get("retrieve", {})
+        if "expected_recall" in rp:
+            recall = max(0.0, min(0.99, float(rp["expected_recall"])))
+        retrieval_calls = max(0, int(rp.get("upstream_calls", 0) or 0))
+        retrieval_cost = retrieval_calls * max(0.0, float(rp.get("call_cost_usd", 0.0) or 0.0))
+        retrieval_latency = max(0.0, float(rp.get("extra_latency_s", 0.0) or 0.0))
 
         base_acc = TIER_ACCURACY.get(tier, 0.7)
         accuracy = min(0.99, base_acc * (0.7 + 0.3 * recall) + (0.04 if reranked else 0.0))
 
         # graph retrieval pays for the KG build + Personalized PageRank hop
         cost = (TIER_COST.get(tier, 0.1) + (0.01 if reranked else 0.0) + (0.03 if is_graph else 0.0)
-                + (gprior.cost_usd if gprior is not None else 0.0))
+                + (gprior.cost_usd if gprior is not None else 0.0) + retrieval_cost)
         # Base model latency: measured (profiled) when available, else the tier prior.
         base_lat = TIER_LATENCY.get(tier, 8.0)
         if self.profile is not None:
@@ -110,7 +120,7 @@ class HeuristicEstimator:
                 base_lat = measured
         latency = (base_lat + (2.0 if reranked else 0.0)
                    + (3.0 if verified else 0.0) + (5.0 if is_graph else 0.0)
-                   + (gprior.latency_seconds if gprior is not None else 0.0))
+                   + (gprior.latency_seconds if gprior is not None else 0.0) + retrieval_latency)
 
         hallucination = TIER_HALLUCINATION.get(tier, 0.12) * (0.5 if verified else 1.0)
         risk = {"low": 0.1, "medium": 0.3, "high": 0.6}.get(goal.constraints.sensitivity, 0.1)

@@ -126,8 +126,9 @@ def test_v1_chat_abstain_branch_shapes_response(monkeypatch):
         max_p_rel = 0.1
         strategy = strat
         plan = types.SimpleNamespace(id="plan_test_abstain")
+        trace = {}
 
-    monkeypatch.setattr(cpapp.librechat, "retrieve", lambda text: _AbstainCtx())
+    monkeypatch.setattr(cpapp.librechat, "retrieve", lambda text, **kw: _AbstainCtx())
     r = client.post("/v1/chat/completions",
                     json={"model": "x", "messages": [{"role": "user", "content": "what is alpha"}]})
     j = r.json()

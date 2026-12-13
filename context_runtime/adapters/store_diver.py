@@ -34,9 +34,34 @@ def _score(d: dict) -> float:
     return 0.0
 
 
+def _row_id(d: dict) -> str:
+    """The evidence id of a redevops-rag row: the chunk id the served Hit carries."""
+    return str(d.get("chunk_id") or d.get("id") or "")
+
+
+def _ms(since: float) -> float:
+    return round((time.perf_counter() - since) * 1000.0, 1)
+
+
 # The reasoning calls made by the search running in this context: (system prompt, output). Set only while
 # DiverTemporalRetriever.search runs, so concurrent searches on other threads keep separate traces.
 _CALLS: contextvars.ContextVar[list | None] = contextvars.ContextVar("diver_reason_calls", default=None)
+# Token usage the reasoning upstream reported for those calls (a reason_llm that sees the usage calls note_usage).
+_USAGE: contextvars.ContextVar[list | None] = contextvars.ContextVar("diver_reason_usage", default=None)
+
+
+def note_usage(usage: Any) -> None:
+    """Record the token usage of one reasoning call for the search running in this context (no-op outside a search)."""
+    acc = _USAGE.get()
+    if acc is not None and isinstance(usage, dict):
+        acc.append({k: int(v) for k, v in usage.items()
+                    if k in ("prompt_tokens", "completion_tokens", "total_tokens") and isinstance(v, (int, float))})
+
+
+class DiverExecutionError(RuntimeError):
+    """DIVER was asked to answer a request and could not do what it is for: its index is empty, no reasoning upstream is
+    configured, or the query expansion came back empty (the upstream failed). Raised instead of answering with a single
+    retrieval round under DIVER's name; the caller chooses the fallback and records it."""
 
 
 def _recorded(reason_llm: Callable[[str, str], str]) -> Callable[[str, str], str]:
@@ -142,6 +167,92 @@ class DiverTemporalRetriever:
             _CALLS.reset(token)
         trace = self._trace(calls, time.perf_counter() - started)
         return [self._hit(d, trace) for d in rows]
+
+    @property
+    def reasoning(self) -> bool:
+        """Whether a reasoning upstream drives expansion and rerank (without one this arm is plain hybrid)."""
+        return self._reasoning
+
+    def search_traced(self, query: str, k: int = 5, *, scope=None) -> tuple[list[Hit], dict]:
+        """DIVER with a per-hop trace and the evidence scope applied on every hop.
+
+        The same pipeline, in the same order and with the same redevops-rag calls, as ``diver_search``: expand the
+        question into sub-queries, hybrid-retrieve the question (instruction mode) and each sub-query (plain mode) with the
+        pool size, union by document, listwise-rerank the union down to ``k`` (skipped when the union is not larger).
+        What it adds: ``scope`` (an EvidenceScope, optional) filters every round's rows before they join the union, so a
+        row outside the tenant's scope never reaches the rerank prompt sent upstream nor the result, and the result is
+        filtered once more; and the trace records each hop's evidence ids, the rows the scope dropped, the reasoning calls,
+        token usage when the upstream reports it, and per-stage time.
+
+        Raises DiverExecutionError when it cannot run as DIVER (empty index, no reasoning upstream, empty expansion),
+        rather than returning a single-round result under DIVER's name. A failed rerank call (empty reply) keeps the union
+        order and is recorded as ``rerank_failed``: the evidence is still multi-round."""
+        from redevops_rag import retrieve as rag
+
+        if self._store.count() == 0:
+            raise DiverExecutionError("the DIVER index is empty")
+        if not self._reasoning:
+            raise DiverExecutionError("no reasoning upstream is configured for DIVER")
+        pool, n_sub = self._plug.pool, self._plug.n_subqueries
+        reason = self._plug.reason_llm
+        calls: list = []
+        usage: list = []
+        tok_c, tok_u = _CALLS.set(calls), _USAGE.set(usage)
+        started = time.perf_counter()
+        hops: list[dict] = []
+        stage_ms: dict[str, float] = {}
+        try:
+            t = time.perf_counter()
+            subs = rag._expand_query(reason, query, n_sub)
+            stage_ms["expand"] = _ms(t)
+            hops.append({"hop": 0, "kind": "expand", "upstream_calls": 1, "subqueries": [s[:300] for s in subs],
+                         "latency_ms": stage_ms["expand"]})
+            if not subs:
+                raise DiverExecutionError("the DIVER query expansion returned no sub-queries (the reasoning upstream "
+                                          "failed or replied empty)")
+            cand: dict[Any, dict] = {}
+            rounds = [(query, "instruct", "question")] + [(s, "plain", "subquery") for s in subs]
+            t_rounds = time.perf_counter()
+            for i, (q, mode, kind) in enumerate(rounds, start=1):
+                t = time.perf_counter()
+                rows = rag.hybrid_search(self._store, q, limit=pool, pool=pool, document_ids=None,
+                                         recency_half_life_days=0.0, query_mode=mode)
+                dropped = 0
+                if scope is not None:
+                    rows, dropped = scope.filter_rows(rows)
+                for r in rows:
+                    cand.setdefault(rag._ID(r), r)
+                hops.append({"hop": i, "kind": "retrieve", "query_kind": kind, "query": q[:300],
+                             "evidence": [_row_id(r) for r in rows], "dropped_by_scope": dropped,
+                             "latency_ms": _ms(t)})
+            stage_ms["retrieve_rounds"] = _ms(t_rounds)
+            candidates = list(cand.values())
+            hops.append({"hop": len(rounds) + 1, "kind": "union", "evidence": [_row_id(r) for r in candidates]})
+            t = time.perf_counter()
+            n_before = len(calls)
+            ranked = rag._listwise_rerank(reason, query, candidates, k)
+            reranked = len(calls) > n_before
+            rerank_failed = reranked and not (calls[-1][1] or "").strip()
+            stage_ms["rerank"] = _ms(t)
+            dropped = 0
+            if scope is not None:
+                ranked, dropped = scope.filter_rows(ranked)
+            hops.append({"hop": len(rounds) + 2, "kind": "rerank", "upstream_calls": 1 if reranked else 0,
+                         "skipped": not reranked, "rerank_failed": rerank_failed,
+                         "input": [_row_id(r) for r in candidates], "evidence": [_row_id(r) for r in ranked],
+                         "dropped_by_scope": dropped, "latency_ms": stage_ms["rerank"]})
+        finally:
+            _CALLS.reset(tok_c)
+            _USAGE.reset(tok_u)
+        summary = self._trace(calls, time.perf_counter() - started)
+        tokens = None
+        if usage:
+            tokens = {key: sum(u.get(key, 0) for u in usage) for key in ("prompt_tokens", "completion_tokens", "total_tokens")}
+        trace = {**summary, "engine": "diver", "pool": pool, "hops": hops, "stage_ms": stage_ms, "tokens": tokens,
+                 "rerank_failed": hops[-1]["rerank_failed"],
+                 "dropped_by_scope": sum(h.get("dropped_by_scope", 0) for h in hops),
+                 "evidence": hops[-1]["evidence"]}
+        return [self._hit(d, summary) for d in ranked], trace
 
     def info(self) -> PluginInfo:
         return PluginInfo(name="diver_temporal", kind="retriever",

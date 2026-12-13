@@ -45,8 +45,10 @@ def test_explain_structure_and_render():
     cands = exp["decision"]["candidates"]
     assert len(cands) == 3 and cands[0]["chosen"] and "reason" in cands[0]
     assert all("bandit" in c and "quality" in c for c in cands)
-    # retrieval trace: methods present, hybrid's hits are the relevant docs, served-marked
-    assert "hybrid" in exp["retrieval"] and "bm25" in exp["retrieval"]
+    # retrieval: the executed strategy's rows only (side by side alternatives are compare's job), served-marked
+    assert list(exp["retrieval"]) == [exp["decision"]["chosen"]["method"]]
+    assert all(r["served"] for r in exp["retrieval"][exp["decision"]["chosen"]["method"]])
+    assert exp["trace"]["execution"]["evidence"] == exp["served"]["citations"]
     # reward provenance names the native-signal-first policy
     assert "native" in exp["reward"]["policy"] and exp["reward"]["quality_routing"] is True
     # the renderer produces the EXPLAIN-ANALYZE-style text
