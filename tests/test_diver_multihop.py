@@ -161,3 +161,32 @@ def test_explain_rows_carry_the_diver_trace_and_fallback_rows_do_not():
         chunk_id="c2", filename="falcon.txt", text="Project Falcon", score=0.5, meta={}))
     assert diver_row["diver"] == trace and diver_row["diver"] is not trace
     assert "diver" not in fallback_row
+
+
+def test_a_sharded_tenant_says_at_start_up_that_diver_does_not_answer_it(monkeypatch, tmp_path, caplog):
+    import context_runtime.adapters.store_semantic as semantic
+
+    class _Single:
+        def index(self, path):
+            return {}
+
+        def search(self, query, k, method="hybrid"):
+            return []
+
+    shard = tmp_path / "notes"
+    shard.mkdir()
+    (shard / "a.txt").write_text("Mara Quill works from Tromso.", encoding="utf-8")
+    monkeypatch.setenv("CR_EMBEDDINGS", "1")
+    monkeypatch.setattr(semantic, "embeddings_available", lambda: True)
+    monkeypatch.setattr(semantic, "HybridRetriever", _Single)
+    monkeypatch.setattr(cp, "_maybe_diver_temporal", lambda tenant_id="": object())   # an arm was built
+
+    with caplog.at_level("WARNING", logger="context_runtime.diver"):
+        cp._build_lc_retriever(f"notes:{shard}", tenant_id="mixed")
+    assert "tenant mixed: CR_DIVER=1 but the tenant is sharded" in caplog.text
+
+    caplog.clear()
+    monkeypatch.setattr(cp, "_maybe_diver_temporal", lambda tenant_id="": None)        # no CR_DIVER: no warning
+    with caplog.at_level("WARNING", logger="context_runtime.diver"):
+        cp._build_lc_retriever(f"notes:{shard}", tenant_id="mixed")
+    assert "sharded" not in caplog.text
