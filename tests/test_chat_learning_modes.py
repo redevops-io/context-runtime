@@ -1,7 +1,9 @@
 """The chat tenants' learning modes (docs/chat-demo-learning-modes.md), through the control plane's real chat path.
 
-* standard (CR_LEARNING_FROZEN=1, CR_FROZEN_POLICY=default, CR_QUALITY_ROUTING=0, CR_LLM_JUDGE=0): a fixed declared
-  strategy is served; learned files already in the state directory are neither read nor changed; no learned value moves.
+* standard (CR_LEARNING_FROZEN=1, CR_FROZEN_POLICY=default, CR_QUALITY_ROUTING=0, CR_LLM_JUDGE=0): the strategy is
+  selected per request by the cost optimizer from signals that are not learned; learned files already in the state
+  directory are neither read nor changed; no learned value moves.
+* fixed (CR_FROZEN_POLICY=fixed): the declared default strategy is served for every request; nothing learned is read.
 * frozen on learned state (CR_FROZEN_POLICY=learned): the saved policy decides, and still nothing is written.
 * shadow evaluation (standard + CR_DECISION_LOG=1): decision and outcome records are written, no learned value moves.
 * adaptive research (CR_QUALITY_ROUTING=1, CR_LEARNING_FROZEN=0): the policy, the quality ledger and the cost-model
@@ -48,6 +50,18 @@ OFF = ("CR_QUALITY_ROUTING", "CR_QUALITY", "CR_LLM_JUDGE", "CR_LEARNING_FROZEN",
 STANDARD = {"CR_QUALITY_ROUTING": "0", "CR_LLM_JUDGE": "0", "CR_LEARNING_FROZEN": "1", "CR_FROZEN_POLICY": "default"}
 # the three flags set back for research; CR_FROZEN_POLICY keeps the compose default, which has no effect while learning is on
 RESEARCH = {"CR_QUALITY_ROUTING": "1", "CR_LEARNING_FROZEN": "0", "CR_FROZEN_POLICY": "default"}
+
+
+def _adaptive(text: str) -> str:
+    """What the non-learning selector picks for a request over the default strategies (no DIVER arm in these tests)."""
+    from context_runtime.integrations.adaptive_retrieval import AdaptiveSelector
+    method = AdaptiveSelector().first_pass(text, DEFAULT_STRATEGIES).method
+    return next(s for s in DEFAULT_STRATEGIES if s.method == method).key
+
+
+def _adaptive_served() -> list[str]:
+    """The conversation's turns: Q1, Q2, Q2 (resend), Q3, Q1 (resend)."""
+    return [_adaptive(q) for q in (Q1, Q2, Q2, Q3, Q1)]
 
 
 def _bucket(text: str) -> str:
@@ -133,8 +147,39 @@ def _converse(client) -> list[str]:
     return served
 
 
-def test_standard_mode_serves_the_default_strategy_and_adapts_nothing(chat):
+def test_standard_mode_selects_per_request_without_reading_or_changing_learned_state(chat):
     tenant, client, state = chat(STANDARD)
+    before_files, before_estimator = _files(state), _estimator()
+    assert tenant.bandit.persist_path is None and tenant.quality_ledger is None and tenant.calibration is None
+    assert tenant.fixed_strategy is None and tenant.selection_mode == "adaptive"
+
+    served = _converse(client)
+
+    assert served == _adaptive_served(), served                   # the static optimizer's choice per request
+    assert _observations(tenant) == 0                              # the policy learned nothing
+    assert tenant.bandit.refused_while_frozen >= 6                 # feedback and judgments arrived and were refused
+    assert _estimator() == before_estimator                        # the cost-model statistics did not move
+    assert _files(state) == before_files                           # no learned file written, the old ones byte-identical
+    r = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert r["decision"]["chosen"]["key"] == _adaptive(Q1) and r["decision"]["mode"] == "adaptive"
+    assert r["reward"]["learning_frozen"] is True and r["reward"]["fixed_strategy"] is None
+    assert r["trace"]["selection"]["learned_state_read"] is False
+    assert all(c["bandit"] is None for c in r["decision"]["candidates"])     # no learned value is exposed
+    assert r["trace_source"] == "query_board"                      # no execution id: an explicit execution of its own
+    assert client.get("/librechat/policy").json()["policy"] == {}
+    assert _files(state) == before_files
+
+
+def test_standard_mode_choice_does_not_depend_on_learned_files(chat, tmp_path):
+    """The same conversation with and without the learned files of an earlier period: the same strategies."""
+    _, client, _ = chat(STANDARD, seed=False)
+    plain = _converse(client)
+    _, client, _ = chat(STANDARD, seed=True)
+    assert _converse(client) == plain
+
+
+def test_fixed_policy_serves_the_default_strategy_and_adapts_nothing(chat):
+    tenant, client, state = chat({**STANDARD, "CR_FROZEN_POLICY": "fixed"})
     before_files, before_estimator = _files(state), _estimator()
     assert tenant.bandit.persist_path is None and tenant.quality_ledger is None and tenant.calibration is None
 
@@ -157,7 +202,7 @@ def test_standard_mode_is_not_influenced_by_learned_state_even_with_quality_rout
     before_files, before_estimator = _files(state), _estimator()
     assert tenant.quality_ledger is not None and tenant.quality_ledger.path is None    # in memory: nothing loaded
     served = _converse(client)
-    assert served == [DEFAULT.key] * len(served)
+    assert served == _adaptive_served()
     assert tenant.quality_ledger.to_dict() == {} and tenant.quality_ledger.refused_while_frozen == 0  # never reached
     assert _observations(tenant) == 0 and _estimator() == before_estimator and _files(state) == before_files
 
@@ -187,7 +232,7 @@ def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat)
 
     served = _converse(client)
 
-    assert served == [DEFAULT.key] * len(served)
+    assert served == _adaptive_served()
     assert _observations(tenant) == 0 and _estimator() == before_estimator
     after = _files(state)
     log_name = f"librechat_decisions_{TENANT}.jsonl"
@@ -200,7 +245,8 @@ def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat)
     decisions = [r for r in records if r["kind"] == "decision"]
     outcomes = [r for r in records if r["kind"] == "outcome"]
     assert len(decisions) == len(served)
-    assert all(d["arm"] == DEFAULT.key and d["mode"] == "fixed" and d["p"] == 1.0 and d["frozen"] for d in decisions)
+    assert [d["arm"] for d in decisions] == served
+    assert all(d["mode"] == "adaptive" and d["p"] == 1.0 and d["frozen"] for d in decisions)
     assert all(d["tenant"] == TENANT for d in decisions)
     assert {d["context_digest"] for d in decisions} <= {context_digest(_bucket(q), salt) for q in (Q1, Q2, Q3)}
     ids = {d["decision_id"] for d in decisions}

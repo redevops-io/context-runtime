@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 from dataclasses import asdict
 from pathlib import Path
@@ -13,9 +14,9 @@ from pathlib import Path
 import httpx
 import yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from ..adapters.store_temporal import TemporalFact
 from ..platform_services import config_file, ensure_private_dir, state_dir
@@ -1138,7 +1139,7 @@ def vibex_scoreboard() -> dict:
 
 
 # ──────────────────────────── LibreChat — retrieval tenants (learning opt-in; docs/chat-demo-learning-modes.md) ────────────────────────────
-from ..integrations.librechat import LibreChatTenant   # noqa: E402
+from ..integrations.librechat import QUERY_BOARD_CONTRACT, ExecutionNotFound, LibreChatTenant   # noqa: E402
 
 # ── Nemotron embedding arm (opt-in, CR_NEMOTRON=1) ────────────────────────────────────────
 # Nemotron-3-Embed-8B (RTEB #1, 4096-d) as the vector encoder, served over an OpenAI-compatible
@@ -1173,8 +1174,14 @@ def _make_reason_llm():
                              {"role": "user", "content": user}],
                 "max_tokens": int(os.getenv("CR_DIVER_MAX_TOKENS", "4096")),
                 "temperature": float(os.getenv("CR_UPSTREAM_TEMPERATURE", "1"))})
-            return (r.json()["choices"][0]["message"]["content"] or "").strip()
-        except Exception:
+            data = r.json()
+            from ..adapters.store_diver import note_usage
+            note_usage(data.get("usage"))                 # token usage for the DIVER trace, when the upstream reports it
+            return (data["choices"][0]["message"]["content"] or "").strip()
+        except Exception as exc:
+            # an empty reply: DIVER's traced path treats an empty expansion as a failure and records the fallback
+            import logging
+            logging.getLogger("context_runtime.diver").warning("DIVER reasoning call failed (%s)", type(exc).__name__)
             return ""
     return _reason
 
@@ -1375,20 +1382,65 @@ if _flag("CR_DIVER"):
 # ── Learning modes for the chat tenants (docs/chat-demo-learning-modes.md) ──
 # CR_LEARNING_FROZEN=1 stops every learned value the chat tenants feed (bandit, quality ledger, cost-model statistics).
 # CR_FROZEN_POLICY says what decides while it is on: `learned` (the default) serves what was already learned, read from
-# the state directory; `default` serves the declared default retrieval strategy and reads no learned state at all (no
-# bandit policy, no quality ledger, no calibration map), so files left by earlier learning neither decide nor change.
+# the state directory; `default` selects per request with the runtime's cost optimizer from signals that are not learned
+# (query features, first-pass evidence sufficiency, configured cost/latency priors; DIVER is a candidate when wired, see
+# CR_ADAPTIVE_DIVER) and reads no learned state at all (no bandit policy, no quality ledger, no calibration map); `fixed`
+# serves the declared default retrieval strategy (hybrid, k=5, no rerank) for every request, also reading no learned
+# state. With `default` and `fixed` files left by earlier learning neither decide nor change.
 # CR_FROZEN_POLICY has no effect while learning is on.
 from ..integrations.librechat import RetrievalStrategy as _RetrievalStrategy  # noqa: E402
 
-_FROZEN_POLICIES = ("learned", "default")
+_FROZEN_POLICIES = ("learned", "default", "fixed")
 
 
-def _frozen_serves_default() -> bool:
+def _frozen_policy() -> str | None:
+    """The frozen policy in force: None while learning is on, else one of _FROZEN_POLICIES."""
     from ..integrations.bandit import learning_frozen
     policy = os.getenv("CR_FROZEN_POLICY", "learned").strip().lower() or "learned"
     if policy not in _FROZEN_POLICIES:
         raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
-    return learning_frozen() and policy == "default"
+    return policy if learning_frozen() else None
+
+
+def _frozen_serves_default() -> bool:
+    """True when no learned state may be read (frozen with CR_FROZEN_POLICY=default or fixed)."""
+    return _frozen_policy() in ("default", "fixed")
+
+
+def _adaptive_selector():
+    """The non-learning, cost-based selector served while frozen with CR_FROZEN_POLICY=default (else None)."""
+    if _frozen_policy() != "default":
+        return None
+    from ..integrations.adaptive_retrieval import AdaptiveSelector
+    return AdaptiveSelector.from_env()
+
+
+def _evidence_scope(tenant_id: str, shards_spec: str = ""):
+    """A tenant's evidence scope: its document policy (CR_DOCUMENT_POLICY_FILE) and, for a sharded tenant, its shards'
+    directories (single-corpus tenants record their corpus when they ingest it)."""
+    from ..integrations.evidence_scope import DocumentPolicy, EvidenceScope
+    policies = _document_policies()
+    scope = EvidenceScope(tenant=tenant_id, policy=policies.get(tenant_id) or policies.get("*") or DocumentPolicy())
+    for _spec in (shards_spec or "").split(","):
+        _spec = _spec.strip()
+        if not _spec:
+            continue
+        _name, _sep, _path = _spec.partition(":")
+        _path = _path if _sep else _name
+        if os.path.isdir(_path):
+            scope.add_corpus(_path)
+    return scope
+
+
+_DOC_POLICIES = None
+
+
+def _document_policies() -> dict:
+    global _DOC_POLICIES
+    if _DOC_POLICIES is None:
+        from ..integrations.evidence_scope import load_document_policies
+        _DOC_POLICIES = load_document_policies()
+    return _DOC_POLICIES
 
 
 def _learned_state_file(name: str) -> str | None:
@@ -1397,8 +1449,8 @@ def _learned_state_file(name: str) -> str | None:
 
 
 def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
-    """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank)."""
-    if not _frozen_serves_default():
+    """The strategy served while frozen with CR_FROZEN_POLICY=fixed: the declared default (hybrid, k=5, no rerank)."""
+    if _frozen_policy() != "fixed":
         return None
     default = _RetrievalStrategy()
     return default if default in strategies else strategies[0]
@@ -1547,6 +1599,9 @@ librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost mod
                             reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
                             quality_ledger=_quality_ledger, quality_routing=_quality_routing,
                             fixed_strategy=_fixed_strategy(_lc_strategies),
+                            adaptive=_adaptive_selector(),
+                            tenant_id=os.getenv("CR_SHIM_MODEL_ID", "context-runtime"),
+                            scope=_evidence_scope(os.getenv("CR_SHIM_MODEL_ID", "context-runtime"), _shards_spec),
                             decision_log=_decision_log_for(os.getenv("CR_SHIM_MODEL_ID", "context-runtime"), ""))
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
@@ -1670,7 +1725,7 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
     return retr
 
 
-def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
+def _make_tenant(retriever, *, tenant_id: str, shards_spec: str = "") -> LibreChatTenant:
     """A LibreChatTenant sharing this deployment's cost/load config but with its OWN policy,
     quality-ledger and calibration files (each corpus learns independently) and its OWN
     cross-language config (CR_TENANT_LANGS, falling back to the global CR_QUERY_LANGS)."""
@@ -1691,7 +1746,8 @@ def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
         abstain_threshold=_abstain_threshold,
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
-        fixed_strategy=_fixed_strategy(_lc_strategies), decision_log=_decision_log_for(tenant_id, sfx))
+        fixed_strategy=_fixed_strategy(_lc_strategies), adaptive=_adaptive_selector(), tenant_id=tenant_id,
+        scope=_evidence_scope(tenant_id, shards_spec), decision_log=_decision_log_for(tenant_id, sfx))
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}
@@ -1700,7 +1756,7 @@ _tenants_spec = os.getenv("CR_TENANTS", "").strip()
 if _tenants_spec:
     _parsed = _parse_tenants_spec(_tenants_spec)
     for _tid, _cdir, _sspec in _parsed:
-        _t = _make_tenant(_build_lc_retriever(_sspec, tenant_id=_tid), tenant_id=_tid)
+        _t = _make_tenant(_build_lc_retriever(_sspec, tenant_id=_tid), tenant_id=_tid, shards_spec=_sspec)
         if _cdir and os.path.isdir(_cdir):
             try:
                 _t.ingest(_cdir)   # single-corpus tenants index at startup; shards self-index
@@ -1745,6 +1801,23 @@ def _tenant_for(model_id: str | None, request: Request) -> LibreChatTenant:
     return _TENANTS.get(_DEFAULT_TENANT_ID) or librechat
 
 
+def _caller(request: Request) -> dict:
+    """Who is asking, for the ephemeral execution cache and the trace: a digest of the credential (never the credential)
+    and whether it may change learned state. Executions are reused only for the same caller."""
+    import hashlib
+    cred = _credential(request)
+    return {"id": hashlib.sha256(cred.encode("utf-8")).hexdigest()[:16] if cred else "anonymous",
+            "scope": "may-learn" if may_learn(cred) else "read-only"}
+
+
+def _with_credential_scope(trace: dict, caller: dict) -> dict:
+    if not trace:
+        return trace
+    perms = dict(trace.get("permissions") or {})
+    perms["credential_scope"] = caller.get("scope")
+    return {**trace, "permissions": perms}
+
+
 def _hits_json(hits) -> list[dict]:
     return [{"chunk_id": h.chunk_id, "filename": h.filename, "score": round(h.score, 4),
              "text": h.text[:600]} for h in hits]
@@ -1785,17 +1858,35 @@ def librechat_ingest(req: LcIngestReq, request: Request) -> dict:
 def librechat_retrieve(req: LcRetrieveReq, request: Request) -> dict:
     """Plan + retrieve context for a request using the learned strategy (no judging yet)."""
     tenant = _tenant_for(req.model, request)
-    ctx = tenant.retrieve(req.request)
+    caller = _caller(request)
+    ctx = tenant.retrieve(req.request, caller=caller)
     return {"request": ctx.request, "strategy": ctx.strategy.key,
             "method": ctx.strategy.method, "final_k": ctx.strategy.final_k,
             "hits": _hits_json(ctx.hits), "context": ctx.context, "plan_id": ctx.plan.id,
-            "suggestion": tenant.suggest(req.request)}
+            "suggestion": tenant.suggest(req.request), "execution_id": ctx.trace.get("execution_id"),
+            "trace": _with_credential_scope(ctx.trace, caller)}
 
 
 class LcCompareReq(BaseModel):
-    request: str
+    request: str = ""          # optional when execution_id is given (then, if sent, it must be that execution's request)
     k: int = 5
     model: str | None = None   # the corpus the Query Board is inspecting (per selected chat model)
+    # compare only: the alternative strategies to execute side by side (method names; `diver` or `temporal` = DIVER).
+    # Unset: the cheap methods and the tenant's modality arms — DIVER runs only when it is asked for by name.
+    strategies: list[str] | None = Field(default=None, max_length=12)
+    # The execution id returned in the response that executed the request (a chat turn's `context_runtime.execution_id`,
+    # or an earlier explain/compare). Only honoured for the same credential, tenant and request and within 120 s;
+    # anything else is a 404. Unset: the request is executed now (trace_source "query_board").
+    execution_id: str | None = Field(default=None, max_length=64)
+
+
+def _execution_not_found() -> HTTPException:
+    return HTTPException(status_code=404, detail="unknown or expired execution")
+
+
+def _require_request_or_execution(req: "LcCompareReq") -> None:
+    if not (req.request or "").strip() and not req.execution_id:
+        raise HTTPException(status_code=422, detail="request or execution_id is required")
 
 
 @app.post("/librechat/compare")
@@ -1803,7 +1894,16 @@ def librechat_compare(req: LcCompareReq, request: Request) -> dict:
     """Retrieval transparency: run every method (bm25/vector/hybrid/community/graph) side by
     side and report what the learned policy chose + served. Powers the LibreChat comparison
     panel that shows users WHY Context Runtime's answer is better than any single method."""
-    return _tenant_for(req.model, request).compare(req.request, k=max(1, min(req.k, 10)))
+    _require_request_or_execution(req)
+    caller = _caller(request)
+    try:
+        out = _tenant_for(req.model, request).compare(req.request, k=max(1, min(req.k, 10)),
+                                                       strategies=req.strategies, caller=caller,
+                                                       execution_id=req.execution_id)
+    except ExecutionNotFound:
+        raise _execution_not_found() from None
+    out["trace"] = _with_credential_scope(out.get("trace") or {}, caller)
+    return out
 
 
 @app.post("/librechat/explain")
@@ -1812,7 +1912,15 @@ def librechat_explain(req: LcCompareReq, request: Request) -> dict:
     candidate arm with its learned value + quality/cost decomposition, the per-method retrieval
     trace with calibrated P(relevant), what was served, the abstention decision, and how the reward
     is computed. Read-only, so inspecting never perturbs the learned policy."""
-    return _tenant_for(req.model, request).explain(req.request, k=max(1, min(req.k, 10)))
+    _require_request_or_execution(req)
+    caller = _caller(request)
+    try:
+        out = _tenant_for(req.model, request).explain(req.request, k=max(1, min(req.k, 10)), caller=caller,
+                                                       execution_id=req.execution_id)
+    except ExecutionNotFound:
+        raise _execution_not_found() from None
+    out["trace"] = _with_credential_scope(out.get("trace") or {}, caller)
+    return out
 
 
 @app.get("/librechat/image")
@@ -2057,6 +2165,92 @@ def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx)
         pass   # learning must never affect the served response
 
 
+def _record_generation(ctx, generation: dict, totals: dict) -> None:
+    """Write what the answer was actually generated with into the execution's trace (the same object explain-by-id
+    returns), with the generation calls' tokens and cost and the request's inference totals."""
+    tr = ctx.trace
+    if not isinstance(tr, dict) or not tr:
+        return
+    tr["generation"] = {**(tr.get("generation") or {}), **generation}
+    costs = tr.setdefault("costs", {})
+    retrieval_tokens = costs.get("tokens") or {}
+    gen_totals = {k: totals.get(k, 0) for k in ("calls", "prompt_tokens", "completion_tokens", "total_tokens")}
+    gen_totals["cost_usd"] = totals.get("cost_usd")
+    gen_totals["usage_complete"] = bool(totals.get("usage_complete", False))
+    costs["generation"] = gen_totals
+    lat = costs.setdefault("latency_ms", {})
+    lat["generation"] = round(sum(float(a.get("latency_ms") or 0.0) for a in generation.get("attempts") or []), 1)
+    from ..integrations.generation import usage_cost
+    retrieval_cost = usage_cost(retrieval_tokens) if retrieval_tokens else None
+    costs["inference"] = {
+        "upstream_calls": int(costs.get("upstream_calls") or 0) + int(gen_totals["calls"] or 0),
+        **{k: int(retrieval_tokens.get(k) or 0) + int(gen_totals[k] or 0)
+           for k in ("prompt_tokens", "completion_tokens", "total_tokens")},
+        "cost_usd": (None if gen_totals["cost_usd"] is None and retrieval_cost is None else
+                     round(float(gen_totals["cost_usd"] or 0.0) + float(retrieval_cost or 0.0), 8)),
+        "usage_reported": bool(totals.get("total_tokens")),
+        "usage_complete": bool(totals.get("usage_complete", False))
+        and (int(costs.get("upstream_calls") or 0) == 0 or bool(retrieval_tokens)),
+    }
+
+
+def _generate_answer(tenant, req: "ChatCompletionReq", ctx) -> tuple[str, dict, str]:
+    """Write the answer with the generation strategy selected for this execution (standard mode), on the same grounded
+    base and the same scoped context as the fixed prompt. The fixed grounded prompt is used when the tenant is not in
+    adaptive mode, when generation is pinned, when selection could not decide, and — counted, with the reason in the
+    trace — when the selected strategy's call fails or returns nothing."""
+    from ..integrations import generation as gen
+    planned = dict(ctx.trace.get("generation") or {}) if isinstance(ctx.trace, dict) else {}
+    adaptive = tenant.selection_mode == "adaptive"
+    strategy = (planned.get("selected") or gen.FIXED) if adaptive else gen.FIXED
+    fallback = planned.get("fallback") if adaptive else None
+    source = planned.get("source") if adaptive else f"fixed grounded prompt ({tenant.selection_mode} mode)"
+    history = [m.model_dump() for m in req.messages if m.role != "system"]
+    # Chat templates of common upstreams (Qwen, Llama) accept one system message, first. The client's own system
+    # messages are appended to the runtime's, after the grounding instructions and the context, in their order.
+    client_system = "\n\n".join(m.content for m in req.messages if m.role == "system" and m.content)
+    totals: dict = {}
+    attempts: list[dict] = []
+
+    def call(name: str):
+        t = _time.perf_counter()
+        try:
+            system = gen.compose_system(ctx.context, name)
+            if client_system:
+                system = f"{system}\n\n{client_system}"
+            out = _forward_to_upstream([{"role": "system", "content": system}] + history, req)
+        except Exception as exc:
+            gen.add_usage(totals, None)
+            attempts.append({"strategy": name, "latency_ms": round((_time.perf_counter() - t) * 1000.0, 1),
+                             "ok": False, "error": type(exc).__name__})
+            raise
+        gen.add_usage(totals, out[1])
+        attempts.append({"strategy": name, "latency_ms": round((_time.perf_counter() - t) * 1000.0, 1),
+                         "usage": {k: (out[1] or {}).get(k) for k in ("prompt_tokens", "completion_tokens")},
+                         "ok": bool((out[0] or "").strip())})
+        return out
+
+    if strategy != gen.FIXED:
+        try:
+            answer, usage, model_name = call(strategy)
+            if (answer or "").strip():
+                _record_generation(ctx, {"selected": strategy, "strategy": strategy, "applied": True,
+                                         "fallback": fallback, "source": source, "attempts": attempts}, totals)
+                return answer, usage, model_name
+            reason = "the selected strategy returned an empty answer"
+        except Exception as exc:  # noqa: BLE001 — the fixed grounded prompt answers instead, and the trace says why
+            reason = f"the selected strategy's call failed ({type(exc).__name__})"
+        fallback = {"from": strategy, "to": gen.FIXED, "reason": reason}
+        logging.getLogger("context_runtime.generation").warning("generation strategy %s fell back to the fixed grounded prompt: %s", strategy, reason)
+    selected = strategy if adaptive else gen.FIXED
+    answer, usage, model_name = call(gen.FIXED)
+    if len(attempts) > 1:                 # the response reports every generation call this turn made
+        usage = {k: totals.get(k, 0) for k in ("prompt_tokens", "completion_tokens", "total_tokens")}
+    _record_generation(ctx, {"selected": selected, "strategy": gen.FIXED, "applied": True, "fallback": fallback,
+                             "source": source, "attempts": attempts}, totals)
+    return answer, usage, model_name
+
+
 def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
     """One chat turn: retrieve → augment → answer (any learning runs afterwards, off the response path).
     Routes to the corpus tenant named by req.model (finance / medical / mixed)."""
@@ -2066,7 +2260,8 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
     # Count this turn as in-flight so the load-aware sizer/bandit see current concurrency.
     tracker = _load_meter.track() if _load_meter is not None else _nullctx()
     with tracker:
-        ctx = tenant.retrieve(request_text)                      # learned retrieval strategy
+        caller = _caller(request)
+        ctx = tenant.retrieve(request_text, caller=caller)       # the selected retrieval strategy (learned/fixed/adaptive)
         if ctx.abstain:
             # Best passage's calibrated P(relevant) is below the floor — answering would be
             # ungrounded. Say so instead of burning an upstream call, and still learn.
@@ -2074,12 +2269,10 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
                       "Try rephrasing or adding detail.")
             usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             model_name = req.model or _SHIM_MODEL_ID
+            _record_generation(ctx, {"strategy": "abstain", "applied": False, "fallback": None, "attempts": [],
+                                     "source": "calibrated relevance below the abstention floor: no model call"}, {})
         else:
-            system = ("You are a helpful assistant. Answer using the RETRIEVED CONTEXT below when "
-                      "relevant, citing [n]. If it is insufficient, say so.\n\n"
-                      f"RETRIEVED CONTEXT:\n{ctx.context[:6000]}")
-            fwd = [{"role": "system", "content": system}] + [m.model_dump() for m in req.messages]
-            answer, usage, model_name = _forward_to_upstream(fwd, req)
+            answer, usage, model_name = _generate_answer(tenant, req, ctx)
     # Fast, pure display metadata (heuristic judge — no LLM round-trip, no I/O); the real
     # judge + bandit update run on the learn pool so they never add to response latency.
     score = _heuristic_judge(request_text, ctx.context, ctx.hits)
@@ -2093,9 +2286,16 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
         "choices": [{"index": 0, "message": {"role": "assistant", "content": answer}, "finish_reason": "stop"}],
         "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
         "context_runtime": {
+            "contract": QUERY_BOARD_CONTRACT,
             "strategy": ctx.strategy.key, "retrieval_score": round(score, 4), "reward": reward,
             "citations": [h.chunk_id for h in ctx.hits], "suggestion": tenant.suggest(request_text),
             "confidence": round(ctx.max_p_rel, 4), "abstained": ctx.abstain,
+            "selection_mode": tenant.selection_mode,
+            "engine": (ctx.trace.get("execution") or {}).get("engine"),
+            # Returned only here, to the caller whose request executed: pass it to /librechat/explain or /compare
+            # (same credential, model and request, within 120 s) to describe exactly this execution.
+            "execution_id": ctx.trace.get("execution_id"),
+            "trace": _with_credential_scope(ctx.trace, caller),
         },
     }
 
@@ -2104,8 +2304,10 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
 def v1_chat_completions(req: ChatCompletionReq, request: Request):
     """OpenAI-compatible chat completions — the LibreChat entry point."""
     result = _chat_core(req, request)
+    # The execution id goes back only in this response (header and context_runtime block), never by question.
+    xid = {"X-CR-Execution-Id": eid} if (eid := (result.get("context_runtime") or {}).get("execution_id")) else {}
     if not req.stream:
-        return result
+        return JSONResponse(result, headers=xid)
     # minimal SSE stream: one content delta + the final stop, OpenAI delta format.
     def _sse():
         content = result["choices"][0]["message"]["content"]
@@ -2118,4 +2320,4 @@ def v1_chat_completions(req: ChatCompletionReq, request: Request):
                 "context_runtime": result["context_runtime"]}
         yield f"data: {json.dumps(last, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
-    return StreamingResponse(_sse(), media_type="text/event-stream")
+    return StreamingResponse(_sse(), media_type="text/event-stream", headers=xid)

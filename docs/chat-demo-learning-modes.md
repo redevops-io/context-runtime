@@ -86,8 +86,14 @@ CR_LEARNING_FROZEN=1
 CR_FROZEN_POLICY=default
 ```
 
-- **Served:** the default strategy for every request. `/librechat/explain` reports `learning_frozen: true` and
-  `fixed_strategy` in its `reward` block, and `/librechat/policy` is empty.
+- **Served:** the strategy the cost optimizer selects for each request from non-learned signals (the request's intent
+  and complexity, how well a first pass covers it, and each candidate's estimated quality, latency and cost), with
+  DIVER as one candidate (`CR_ADAPTIVE_DIVER`). The answer is written with the generation strategy selected for the
+  request, on the fixed grounded prompt's base (`CR_ADAPTIVE_GENERATION`). `/librechat/explain` reports
+  `learning_frozen: true` and `selection_mode: "adaptive"` in its `reward` block, and `/librechat/policy` is empty. See
+  [query-board-contract.md](query-board-contract.md) for the trace and the Query Board routes.
+- **Fixed instead:** `CR_FROZEN_POLICY=fixed` serves the default strategy (`hybrid:k5:norr`) for every request with the
+  fixed grounded prompt, as before adaptive selection.
 - **Read at start-up:** no bandit policy, no quality ledger, no calibration map. Files left by earlier learning stay
   where they are, byte for byte, and do not influence what is served.
 - **Written:** nothing learned. Feedback and judgments still arrive. The bandit refuses them (`refused_while_frozen`),
