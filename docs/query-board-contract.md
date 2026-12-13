@@ -223,7 +223,7 @@ Returned as `trace` by compare and explain, as `context_runtime.trace` in the ch
     "optimizer": "KnapsackOptimizer", "estimator": "HeuristicEstimator (static priors)",
     "diver_policy": "auto | off | always",
     "params_digest": "16 hex: digest of the selector parameters",
-    "params": { "selector": "adaptive-execution/1", "priors": { "diver_gain": 0.5, "...": "..." }, "weights": {},
+    "params": { "selector": "adaptive-execution/1", "priors": { "diver_gain": 0.35, "...": "..." }, "weights": {},
                 "generation": { "policy": "adaptive | fixed", "layer_enabled": true, "ladders": {} } },
     "features": {
       "intent_bucket": "temporal", "representation": "document", "intent_confidence": 0.8,
@@ -339,6 +339,7 @@ compare fields and the 404s.
 | `CR_ADAPTIVE_GENERATION` | `adaptive` | generation in adaptive mode: `adaptive` (the selected strategy) or `fixed` (the fixed grounded prompt) |
 | `CR_GENSTRATEGY` | off | the generation-strategy ladders; off = the fixed grounded prompt |
 | `CR_DIVER_GAIN_PRIOR`, `CR_DIVER_LATENCY_PRIOR_S`, `CR_DIVER_CALL_COST_USD`, `CR_DIVER_UPSTREAM_CALLS_PRIOR`, `CR_DIVER_COMPLEXITY_FLOOR`, `CR_ADAPTIVE_TIER` | see `integrations/adaptive_retrieval.py` | the selector's static priors (recorded in `selection.params`) |
+| `CR_ADAPTIVE_FIRST_PASS_DOMINATED` | `vector` | comma-separated first-pass methods not offered on their own when the tenant has `hybrid`, which fuses their ranking with BM25; `none` offers every method |
 | `CR_TRACE_TTL_S` | 120 | how long an execution id is honoured; capped at 120, 0 disables lookups |
 | `CR_PRICE_PROMPT_PER_MTOK`, `CR_PRICE_COMPLETION_PER_MTOK` | unset | USD per million tokens, for `cost_usd` |
 | `CR_DOCUMENT_POLICY_FILE` | unset | JSON `{"<tenant>" or "*": {"allow": [glob], "deny": [glob]}}` over document paths and file names |

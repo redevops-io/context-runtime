@@ -40,7 +40,7 @@ OTHER = {
 QUESTION = "Which city hosts the base of the Project Falcon principal investigator?"
 SUBQUERIES = ["Project Falcon principal investigator", "Mara Quill research station"]
 SUFFICIENT = "programme budget satellite imaging grew twelve percent"
-PRIORS = AdaptivePriors(diver_gain=0.5, diver_latency_s=3.0, diver_call_cost_usd=0.002)
+PRIORS = AdaptivePriors(diver_gain=0.5, diver_latency_s=3.0, diver_call_cost_usd=0.002, complexity_floor=0.5)
 
 
 # ──────────────────────────── stand-ins ────────────────────────────
@@ -158,6 +158,32 @@ def test_the_selector_escalates_only_when_the_expected_improvement_pays():
     assert not sel.escalate(QUESTION, first, weak, "h", diver_available=False, diver_unavailable_reason="x").use_diver
     assert sel.params_digest() == AdaptiveSelector(priors=PRIORS).params_digest()
     assert sel.params_digest() != AdaptiveSelector(priors=AdaptivePriors(diver_gain=0.4)).params_digest()
+
+
+def test_a_request_without_complexity_signals_is_answered_from_one_pass_under_the_default_priors():
+    sel = AdaptiveSelector()
+    q = "What was the revenue of the company?"
+    first = sel.first_pass(q, DEFAULT_STRATEGIES)
+    assert query_features(q, first.intent)["complexity"] == 0.0
+    assert not sel.escalate(q, first, [], "hybrid:k5:norr", diver_available=True).use_diver     # even with no evidence
+
+
+def test_vector_is_not_offered_on_its_own_when_hybrid_carries_its_ranking(monkeypatch):
+    q = "What does the concept of liquidity mean?"                                 # a conceptual question
+    assert AdaptiveSelector(priors=AdaptivePriors(first_pass_dominated=())).first_pass(q, DEFAULT_STRATEGIES).method \
+        == "vector"
+    first = AdaptiveSelector().first_pass(q, DEFAULT_STRATEGIES)
+    assert first.method == "hybrid"
+    row = next(r for r in first.candidates if r["method"] == "vector")
+    assert not row["chosen"] and "dominated" in row["reason"]
+    only_vector = tuple(s for s in DEFAULT_STRATEGIES if s.method == "vector")    # no hybrid: vector stays eligible
+    assert AdaptiveSelector().first_pass(q, only_vector).method == "vector"
+    monkeypatch.setenv("CR_ADAPTIVE_FIRST_PASS_DOMINATED", "none")
+    assert AdaptivePriors.from_env().first_pass_dominated == ()
+    monkeypatch.setenv("CR_ADAPTIVE_FIRST_PASS_DOMINATED", "vector, bm25")
+    assert AdaptivePriors.from_env().first_pass_dominated == ("vector", "bm25")
+    monkeypatch.delenv("CR_ADAPTIVE_FIRST_PASS_DOMINATED")
+    assert AdaptivePriors.from_env().first_pass_dominated == ("vector",)
 
 
 # ──────────────────────────── the evidence scope ────────────────────────────

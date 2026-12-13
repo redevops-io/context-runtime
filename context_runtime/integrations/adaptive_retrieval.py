@@ -54,6 +54,19 @@ _COMPARATIVE = re.compile(
     r"declin\w*|ratio|relative\s+to|proportion|percentage\s+of|both|each|respectively|over\s+the\s+(period|years?)|"
     r"year[- ]over[- ]year|yoy|from\s+\S+\s+to\s+\S+|between\s+.+\s+and\s+)\b", re.I)
 _YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
+# periods as filings name them: FY2022, FY22, Q2 2023 (each distinct one counts)
+_PERIOD = re.compile(r"\b(?:FY\s?(?:19|20)?\d{2}|Q[1-4](?:\s+(?:of\s+)?(?:FY\s?)?(?:19|20)?\d{2})?|(?:19|20)\d{2})\b", re.I)
+# an answer that combines several values: a total, a difference between alternatives, a choice between named options
+_AGGREGATE = re.compile(
+    r"\b(combined|in\s+total|total\s+of|sum\s+of|together|aggregate\w*|by\s+how\s+(?:much|many)|how\s+(?:much|many)\s+more|"
+    r"(?:larger|smaller|higher|lower|greater|more|less|fewer|bigger)\b[^?]{0,80}\bor\b|which\b[^?]{0,80}\b(?:or)\b)",
+    re.I)
+# named entities as written: capitalised words or spans, and all-caps or alphanumeric tickers (3M, AMD), not the
+# sentence's first word
+_NAMED = re.compile(r"\b(?:[A-Z][a-z]+[A-Za-z&]*(?:\s+[A-Z][a-z]+[A-Za-z&]*)*|[0-9]*[A-Z][A-Z0-9&]{0,6})\b")
+_PARTS = re.compile(r"\(a\)[^?]*\?.*\(b\)|\b(?:both|two)\s+parts\b", re.I | re.S)
+_NAMED_SKIP = {"USD", "FY", "CEO", "CFO", "US", "I", "A", "FDA", "COVID", "January", "February", "March", "April",
+               "May", "June", "July", "August", "September", "October", "November", "December"}
 _NUMBER = re.compile(r"\b\d+(?:[.,]\d+)?%?")
 
 
@@ -62,11 +75,14 @@ class AdaptivePriors:
     """Static, configured priors of the adaptive selector. Not learned; set by environment at start-up."""
 
     tier: str = "cheap"                 # the chat upstream's cost/latency/quality tier in the estimator's tables
-    diver_upstream_calls: int = 2       # one expansion + one listwise rerank
+    diver_upstream_calls: int = 2       # one expansion + one listwise rerank (qualification dev set: mean 1.74 added)
     diver_call_cost_usd: float = 0.002  # price of one reasoning call (configured; the estimator adds it to cost)
-    diver_latency_s: float = 3.0        # added latency of DIVER over the first pass (demo measurement: p50 2.6-3.1 s)
-    diver_gain: float = 0.5             # share of the uncovered part of the request DIVER is expected to recover
-    complexity_floor: float = 0.5       # gain multiplier for a request of complexity 0 (1.0 at complexity 1)
+    diver_latency_s: float = 3.4        # added latency of DIVER over the first pass (qualification dev set: median 3.4 s)
+    diver_gain: float = 0.35            # share of the uncovered part of the request DIVER is expected to recover
+    complexity_floor: float = 0.0       # gain multiplier for a request of complexity 0 (1.0 at complexity 1): a request
+    #                                     with no complexity signal is answered from one pass
+    # first-pass methods not offered on their own when the tenant also has hybrid, which fuses their ranking with BM25
+    first_pass_dominated: tuple[str, ...] = ("vector",)
 
     @classmethod
     def from_env(cls) -> "AdaptivePriors":
@@ -82,7 +98,13 @@ class AdaptivePriors:
                 raise RuntimeError(f"{name} must be between {lo} and {hi}")
             return v
         base = cls()
+        raw = os.getenv("CR_ADAPTIVE_FIRST_PASS_DOMINATED")
+        if raw is None:
+            dominated = base.first_pass_dominated
+        else:
+            dominated = tuple(m for m in (x.strip().lower() for x in raw.split(",")) if m and m != "none")
         return cls(tier=os.getenv("CR_ADAPTIVE_TIER", "").strip() or base.tier,
+                   first_pass_dominated=dominated,
                    diver_upstream_calls=int(num("CR_DIVER_UPSTREAM_CALLS_PRIOR", base.diver_upstream_calls, 0, 16)),
                    diver_call_cost_usd=num("CR_DIVER_CALL_COST_USD", base.diver_call_cost_usd, 0.0, 10.0),
                    diver_latency_s=num("CR_DIVER_LATENCY_PRIOR_S", base.diver_latency_s, 0.0, 600.0),
@@ -115,31 +137,56 @@ def _anchors(text: str, intent: Intent) -> list[str]:
     return list(dict.fromkeys(a.strip(".,%").lower() for a in found if a.strip(".,%")))
 
 
+def _named_entities(request: str, intent: Intent) -> set[str]:
+    """Distinct named things the request mentions, outside parentheses and not counting sentence-initial words,
+    periods, numbers, months or units."""
+    text = re.sub(r"\([^)]*\)", " ", request or "")
+    initial = {m.start(1) for m in re.finditer(r"(?:^|[.?!]\s+)\s*(\w)", text)}
+    named = set()
+    for m in _NAMED.finditer(text):
+        span = m.group(0).strip()
+        if m.start() in initial:                      # a sentence-initial word is capitalised anyway: drop it
+            span = span.partition(" ")[2].strip()
+        if span:
+            named.add(span)
+    named |= {str(e) for e in intent.entities}
+    return {n.lower() for n in named
+            if n not in _NAMED_SKIP and n.upper() not in _NAMED_SKIP and not _PERIOD.fullmatch(n)
+            and not re.fullmatch(r"[\d.,%$]+", n)}
+
+
 def query_features(request: str, intent: Intent) -> dict:
-    """Complexity of the request in [0,1] and the signals behind it."""
-    terms = _terms(request)
+    """Complexity of the request in [0,1] and the signals behind it: what makes one retrieval pass likely to miss part of
+    the answer (several periods, entities or parts, a comparison or a combination of values, a multi-hop intent)."""
+    text = request or ""
+    terms = _terms(text)
     signals: list[str] = []
     c = 0.0
     if intent.bucket in ("multi_hop", "temporal", "synthesis"):
         c += 0.35
         signals.append(f"intent:{intent.bucket}")
-    if len(set(_YEAR.findall(request or ""))) >= 2:
+    periods = {re.sub(r"\s+", " ", p.lower()) for p in _PERIOD.findall(text)}
+    if len(periods) >= 2:
         c += 0.15
         signals.append("several periods")
-    if len(intent.entities) >= 2:
-        c += 0.1
+    entities = _named_entities(text, intent)
+    if len(entities) >= 2:
+        c += 0.15
         signals.append("several entities")
-    if _COMPARATIVE.search(request or ""):
+    if _COMPARATIVE.search(text):
         c += 0.2
         signals.append("comparative or change")
-    if (request or "").count("?") >= 2 or re.search(r"\b(and|then|also)\b.*\?", request or "", re.I):
+    if _AGGREGATE.search(text):
+        c += 0.2
+        signals.append("combines values")
+    if text.count("?") >= 2 or _PARTS.search(text):
         c += 0.1
         signals.append("several parts")
     if len(terms) >= 12:
         c += 0.1
         signals.append("long")
     return {"complexity": round(min(1.0, c), 4), "complexity_signals": signals, "terms": len(terms),
-            "entities": len(intent.entities)}
+            "entities": len(entities)}
 
 
 def evidence_sufficiency(request: str, intent: Intent, hits) -> dict:
@@ -265,6 +312,11 @@ class AdaptiveSelector:
         for s in strategies:                                   # one strategy per method: the first one declared
             if s.method not in FIRST_PASS_EXCLUDED:
                 by_method.setdefault(s.method, s)
+        dominated: list[str] = []
+        if "hybrid" in by_method:                              # hybrid already carries these methods' ranking
+            dominated = [m for m in self.priors.first_pass_dominated if m in by_method and m != "hybrid"]
+            for m in dominated:
+                del by_method[m]
         generated = self.generator.generate(intent, goal)
         planner_methods, gens = [], []
         for c in generated:
@@ -299,7 +351,8 @@ class AdaptiveSelector:
         for m in not_offered:
             rows.append({"key": None, "method": m, "stage": "first_pass", "chosen": False,
                          "reason": ("priced in the escalation step" if m == DIVER_METHOD else
-                                    "not a first-pass strategy of this tenant")})
+                                    "hybrid fuses its ranking with BM25 (configured as dominated)" if m in dominated
+                                    else "not a first-pass strategy of this tenant")})
         return FirstPass(intent, goal, plan, chosen_method, generation, rows)
 
     def _generation(self, intent: Intent, ladder: list[str], chosen: str) -> dict:
