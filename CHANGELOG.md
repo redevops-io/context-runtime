@@ -12,6 +12,11 @@
   or one that is not a whole positive number of days. Before, any number was accepted, including an unbounded one. The
   effective retention and its authorization are logged at start-up and shown in `/librechat/explain` under
   `reward.decision_log`.
+- `CR_DIVER=1` no longer passes silently when the DIVER temporal arm cannot be built. Without the `rag` extra
+  (redevops-rag, sentence-transformers, the bge model) the control plane used to drop the arm and answer `temporal`
+  queries single-hop while the deployment still said `CR_DIVER=1`. Start-up now fails with `DiverUnavailableError`
+  naming the cause. An empty DIVER index, which still falls back to single-hop until the corpus is indexed, is logged
+  once. Without `CR_DIVER` nothing changes.
 - The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
   stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
   turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant

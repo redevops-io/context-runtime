@@ -1143,7 +1143,7 @@ if os.getenv("CR_NEMOTRON", "").strip().lower() in ("1", "true", "yes", "on"):
 # ── DIVER temporal-reasoning arm (opt-in, CR_DIVER=1) ─────────────────────────────────────
 # redevops-rag's diver_search wired as the HopRouter `temporal` slot: query-expand → hybrid →
 # listwise rerank, driven by the reasoning upstream (KIMI). Needs the [rag] extra
-# (sentence-transformers + a bge model); guarded so a deployment without it simply has no arm.
+# (sentence-transformers + a bge model); with CR_DIVER=1 and the extra missing, start-up fails.
 def _make_reason_llm():
     """reason_llm(system, user) -> str bound to the reasoning upstream (KIMI/CR_UPSTREAM_*).
     None when no upstream is configured, so DIVER degrades to plain hybrid."""
@@ -1170,10 +1170,16 @@ def _make_reason_llm():
     return _reason
 
 
+class DiverUnavailableError(RuntimeError):
+    """CR_DIVER=1 asked for the DIVER temporal arm and it cannot be built here."""
+
+
 def _maybe_diver_temporal(tenant_id: str = ""):
-    """The DIVER temporal RetrieverPlugin when CR_DIVER=1, else None. Import + construction are
-    guarded: a deployment without the [rag] extra (sentence-transformers/bge) just gets no arm,
-    and HopRouterRetriever falls its `temporal` route back to single-hop.
+    """The DIVER temporal RetrieverPlugin when CR_DIVER=1, else None.
+
+    With CR_DIVER=1 and the arm impossible to build (the [rag] extra, sentence-transformers or the bge model missing),
+    start-up fails with DiverUnavailableError naming the cause. It used to return None, so the `temporal` route fell back
+    to single-hop while the deployment still said CR_DIVER=1. Without CR_DIVER nothing changes.
 
     When CR_DIVER_DB_DIR is set, each tenant's bge store persists to
     ``<dir>/diver_<tenant>.duckdb`` — so a pre-built index survives restarts and the corpus is
@@ -1188,8 +1194,10 @@ def _maybe_diver_temporal(tenant_id: str = ""):
             os.makedirs(db_dir, exist_ok=True)   # DuckDB won't create a missing parent dir
             db_path = os.path.join(db_dir, f"diver_{tenant_id or 'default'}.duckdb")
         return DiverTemporalRetriever(_make_reason_llm(), db_path=db_path)
-    except Exception:
-        return None
+    except Exception as exc:
+        raise DiverUnavailableError(
+            f"CR_DIVER=1 but the DIVER temporal arm cannot be built ({type(exc).__name__}: {exc}). Install the rag "
+            "extra (redevops-rag with sentence-transformers and its bge model), or unset CR_DIVER.") from exc
 
 
 # Opt into deterministic semantic retrieval (embeddings ⊕ BM25) when CR_EMBEDDINGS=1 and
@@ -1208,6 +1216,7 @@ if os.getenv("CR_EMBEDDINGS") == "1":
 # the transparency panel shows all FIVE methods genuinely diverging. The HopRouter feeds the
 # same corpus to each via index(); community/graph build lazily on first use.
 if _lc_retriever is not None:
+    _lc_temporal = _maybe_diver_temporal()    # outside the guard below: a missing DIVER arm must not pass silently
     try:
         from ..adapters.store_community import CommunityRetriever
         from ..adapters.store_hipporag import SimGraphRetriever
@@ -1215,7 +1224,7 @@ if _lc_retriever is not None:
         _lc_retriever = HopRouterRetriever(single_hop=_lc_retriever,
                                            graph=SimGraphRetriever([]),
                                            community=CommunityRetriever([]),
-                                           temporal=_maybe_diver_temporal())
+                                           temporal=_lc_temporal)
     except Exception:
         pass  # keep the plain hybrid retriever if graph/community can't load
 
@@ -1606,13 +1615,13 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
         except Exception:
             retr = None
     if retr is not None:
+        temporal = _maybe_diver_temporal(tenant_id)    # outside the guard: a missing DIVER arm must not pass silently
         try:
             from ..adapters.store_community import CommunityRetriever
             from ..adapters.store_hipporag import SimGraphRetriever
             from ..adapters.store_router import HopRouterRetriever
             retr = HopRouterRetriever(single_hop=retr, graph=SimGraphRetriever([]),
-                                      community=CommunityRetriever([]),
-                                      temporal=_maybe_diver_temporal(tenant_id))
+                                      community=CommunityRetriever([]), temporal=temporal)
         except Exception:
             pass
     if shards_spec:

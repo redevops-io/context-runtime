@@ -61,6 +61,7 @@ class DiverTemporalRetriever:
                           if _backend == "bge" and embed_model else make_embedder(_backend))
         self._store = Store(self._embedder, db_path)
         self._plug = TemporalReasoningRetriever(reason_llm, pool=pool, n_subqueries=n_subqueries)
+        self._warned_empty = False
 
     # ── ingest ── (HopRouterRetriever.index() fans the corpus dir into this slot)
     def index(self, path: str) -> dict[str, Any]:
@@ -87,8 +88,14 @@ class DiverTemporalRetriever:
         )
 
     def search(self, query: str, k: int = 5, method: Retrieval = "temporal") -> list[Hit]:
-        # Empty store ⇒ return nothing so HopRouterRetriever falls back to single-hop.
+        # Empty store ⇒ return nothing so HopRouterRetriever falls back to single-hop. Said once in the log, so an index
+        # that was never built is not mistaken for DIVER answering.
         if self._store.count() == 0:
+            if not self._warned_empty:
+                self._warned_empty = True
+                import logging
+                logging.getLogger("context_runtime.diver").warning(
+                    "the DIVER index is empty: temporal queries fall back to single-hop until the corpus is indexed")
             return []
         rows = self._plug.search(self._store, query, limit=k)
         return [self._hit(d) for d in rows]
