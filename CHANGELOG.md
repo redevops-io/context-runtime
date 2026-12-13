@@ -29,7 +29,8 @@
   (redevops-rag, sentence-transformers, the bge model) the control plane used to drop the arm and answer `temporal`
   queries single-hop while the deployment still said `CR_DIVER=1`. Start-up now fails with `DiverUnavailableError`
   naming the cause. An empty DIVER index, which still falls back to single-hop until the corpus is indexed, is logged
-  once. Without `CR_DIVER` nothing changes.
+  once. A tenant whose corpus is sharded (`shards(...)` in `CR_TENANTS`) has no DIVER route, since its shards replace
+  the router; with `CR_DIVER=1` that is now logged at start-up. Without `CR_DIVER` nothing changes.
 - The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
   stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
   turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant
@@ -37,6 +38,11 @@
   of exploring an arm whose count can no longer grow.
 
 ### Added
+- The DIVER temporal arm reports what each search did. Every hit it returns carries `meta["diver"]`: `rounds` (the
+  question plus one per sub-query), `subqueries`, `expand_calls`, `rerank_calls`, `upstream_calls` and `elapsed_ms`.
+  `/librechat/explain` and `/librechat/compare` show it on the `temporal` rows, so a deployment can check that DIVER
+  ran more than one round and count its reasoning calls without changing any setting. A `temporal` row without it came
+  from the single-hop fallback. Prompts and model outputs are not kept.
 - `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
   `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
   map), leaving existing files untouched. It has no effect while learning is on.

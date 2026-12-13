@@ -1616,6 +1616,7 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
     (hybrid→HopRouter base, optional coverage-routed shards, optional multimodal wrap) — one per
     tenant so each corpus is indexed independently."""
     retr = None
+    temporal = None
     if os.getenv("CR_EMBEDDINGS") == "1":
         try:
             from ..adapters.store_semantic import HybridRetriever, embeddings_available
@@ -1654,6 +1655,13 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
         if shards:
             retr = ShardedRetriever(shards, router=os.getenv("CR_SHARD_ROUTER", "coverage"),
                                     route_margin=float(os.getenv("CR_ROUTE_MARGIN", "0.15")))
+            if temporal is not None:
+                # The shards replace the router that held the DIVER arm, so this tenant's `temporal` queries are
+                # answered by the shards' own ranking. Said once at start-up, so it is not mistaken for DIVER.
+                import logging
+                logging.getLogger("context_runtime.diver").warning(
+                    "tenant %s: CR_DIVER=1 but the tenant is sharded (shards(...) in CR_TENANTS); its temporal "
+                    "queries use the shards' ranking, not DIVER", tenant_id or "default")
     if _flag("CR_MULTIMODAL"):
         from ..adapters.store_image import ImageRetriever
         from ..adapters.store_inmemory import InMemoryStore as _InMem

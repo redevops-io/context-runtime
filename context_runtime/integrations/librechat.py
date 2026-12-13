@@ -448,6 +448,10 @@ class LibreChatTenant:
             d["start"] = h.meta.get("start")
             d["end"] = h.meta.get("end")
             d["deep_link"] = h.meta.get("deep_link")
+        # the DIVER temporal arm's trace: retrieval rounds, reasoning calls (expansion, rerank) and time taken. A
+        # temporal row without it was answered by the single-hop fallback.
+        if isinstance(h.meta.get("diver"), dict):
+            d["diver"] = dict(h.meta["diver"])
         return d
 
     def explain(self, request: str, k: int = 5) -> dict:
