@@ -24,6 +24,11 @@
   of exploring an arm whose count can no longer grow.
 
 ### Added
+- The DIVER temporal arm reports what each search did. Every hit it returns carries `meta["diver"]`: `rounds` (the
+  question plus one per sub-query), `subqueries`, `expand_calls`, `rerank_calls`, `upstream_calls` and `elapsed_ms`.
+  `/librechat/explain` and `/librechat/compare` show it on the `temporal` rows, so a deployment can check that DIVER
+  ran more than one round and count its reasoning calls without changing any setting. A `temporal` row without it came
+  from the single-hop fallback. Prompts and model outputs are not kept.
 - `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
   `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
   map), leaving existing files untouched. It has no effect while learning is on.

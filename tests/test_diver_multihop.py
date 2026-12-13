@@ -123,3 +123,41 @@ def test_a_temporal_query_runs_more_than_one_retrieval_round(monkeypatch, tmp_pa
     assert reasoner.calls == ["expand", "rerank"]
     assert all(h.meta["source"] == "diver" for h in hits)
     assert "Tromso" in hits[0].text                                    # the two-hop answer is served first
+
+    # the trace /librechat/explain shows: three rounds, two upstream calls (one expansion, one rerank)
+    trace = hits[0].meta["diver"]
+    assert {k: v for k, v in trace.items() if k != "elapsed_ms"} == {
+        "reasoning": True, "rounds": 3, "subqueries": 2, "expand_calls": 1, "rerank_calls": 1, "upstream_calls": 2}
+    assert trace["elapsed_ms"] >= 0
+    assert all(h.meta["diver"] == trace for h in hits)
+
+
+def test_the_trace_counts_rounds_as_the_expansion_is_parsed():
+    from context_runtime.adapters.store_diver import DiverTemporalRetriever
+
+    arm = object.__new__(DiverTemporalRetriever)                      # no store or model needed for the counting
+    arm._reasoning, arm._n_subqueries = True, 3
+    calls = [("Decompose the query into 3 focused sub-queries ...", "- first\n\n* second\nthird\nfourth"),
+             ("Rank the passages by usefulness ...", "2, 0, 1")]
+    trace = arm._trace(calls, 0.0123)
+    assert trace == {"reasoning": True, "rounds": 4, "subqueries": 3, "expand_calls": 1, "rerank_calls": 1,
+                     "upstream_calls": 2, "elapsed_ms": 12.3}
+    assert arm._trace([], 0.0)["rounds"] == 1                         # no reasoning call: the question only
+
+
+def test_explain_rows_carry_the_diver_trace_and_fallback_rows_do_not():
+    from types import SimpleNamespace
+
+    from context_runtime.integrations.librechat import LibreChatTenant
+    from context_runtime.types import Hit
+
+    trace = {"reasoning": True, "rounds": 3, "subqueries": 2, "expand_calls": 1, "rerank_calls": 1,
+             "upstream_calls": 2, "elapsed_ms": 4.0}
+    tenant = SimpleNamespace(calibration=None)
+    diver_row = LibreChatTenant._compare_hit(tenant, "temporal", Hit(
+        chunk_id="c1", filename="quill.txt", text="Mara Quill works from Tromso", score=0.9,
+        meta={"source": "diver", "diver": trace}))
+    fallback_row = LibreChatTenant._compare_hit(tenant, "temporal", Hit(
+        chunk_id="c2", filename="falcon.txt", text="Project Falcon", score=0.5, meta={}))
+    assert diver_row["diver"] == trace and diver_row["diver"] is not trace
+    assert "diver" not in fallback_row
