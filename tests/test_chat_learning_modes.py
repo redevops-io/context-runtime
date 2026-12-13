@@ -43,7 +43,8 @@ DEFAULT = RetrievalStrategy()               # the declared default (hybrid:k5:no
 LEARNED_FILES = (f"librechat_bandit_{TENANT}.json", f"librechat_quality_{TENANT}.json",
                  f"librechat_calibration_{TENANT}.json")
 OFF = ("CR_QUALITY_ROUTING", "CR_QUALITY", "CR_LLM_JUDGE", "CR_LEARNING_FROZEN", "CR_FROZEN_POLICY", "CR_DECISION_LOG",
-       "CR_DECISION_LOG_SALT", "CR_DECISION_LOG_MAX_AGE_DAYS", "CR_CALIBRATE")
+       "CR_DECISION_LOG_SALT", "CR_DECISION_LOG_MAX_AGE_DAYS", "CR_CALIBRATE", "CR_DECISION_LOG_RETENTION_AUTHORIZED_BY",
+       "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT", "CR_DECISION_LOG_RETENTION_REASON")
 STANDARD = {"CR_QUALITY_ROUTING": "0", "CR_LLM_JUDGE": "0", "CR_LEARNING_FROZEN": "1", "CR_FROZEN_POLICY": "default"}
 # the three flags set back for research; CR_FROZEN_POLICY keeps the compose default, which has no effect while learning is on
 RESEARCH = {"CR_QUALITY_ROUTING": "1", "CR_LEARNING_FROZEN": "0", "CR_FROZEN_POLICY": "default"}
@@ -356,7 +357,58 @@ def test_decision_records_past_retention_are_purged_while_the_service_runs(tmp_p
     assert sink.purge_if_due() is False                                    # not again before the interval
 
 
-def test_shadow_evaluation_refuses_an_unbounded_retention(chat):
-    for days in ("inf", "nan", "0"):
-        with pytest.raises(RuntimeError, match="CR_DECISION_LOG_MAX_AGE_DAYS"):
-            chat({**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": "s", "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+SHADOW = {**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": "s"}
+AUTHORIZED = {"CR_DECISION_LOG_RETENTION_AUTHORIZED_BY": "role:data-protection-lead (ticket DP-12)",
+              "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT": "2026-12-01T09:00:00Z",
+              "CR_DECISION_LOG_RETENTION_REASON": "a 60-day shadow comparison across two release cycles"}
+
+
+def _retention_days(tenant) -> float:
+    return tenant.decision_log.sink.store.max_age_s / 86400
+
+
+def test_retention_defaults_to_30_days_and_is_shown(chat, caplog):
+    with caplog.at_level("WARNING", logger="context_runtime.decision_log"):
+        tenant, client, _ = chat({**SHADOW, "CR_DECISION_LOG_SALT": "salt-value-never-logged"})
+    assert _retention_days(tenant) == 30
+    shown = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert shown["reward"]["decision_log"] == {"on": True, "retention_days": 30, "authorization": None}
+    assert "kept 30 days" in caplog.text and "salt-value-never-logged" not in caplog.text + json.dumps(shown)
+    _, client, _ = chat(STANDARD)
+    shown = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert shown["reward"]["decision_log"] is None
+
+
+@pytest.mark.parametrize("days", ["31", "60", "90"])
+def test_retention_over_30_days_without_a_complete_authorization_is_refused(chat, days):
+    with pytest.raises(RuntimeError, match="needs a complete authorization"):
+        chat({**SHADOW, "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+    for missing in AUTHORIZED:                                                # each of who, when, why is required
+        partial = {k: v for k, v in AUTHORIZED.items() if k != missing}
+        with pytest.raises(RuntimeError, match=missing):
+            chat({**SHADOW, **partial, "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+    with pytest.raises(RuntimeError, match="ISO-8601"):
+        chat({**SHADOW, **AUTHORIZED, "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT": "last tuesday",
+              "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+    with pytest.raises(RuntimeError, match="one line"):
+        chat({**SHADOW, **AUTHORIZED, "CR_DECISION_LOG_RETENTION_REASON": "two\nlines", "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+
+
+@pytest.mark.parametrize("days", ["31", "90"])
+def test_retention_up_to_90_days_with_a_complete_authorization_is_accepted(chat, caplog, days):
+    with caplog.at_level("WARNING", logger="context_runtime.decision_log"):
+        tenant, client, _ = chat({**SHADOW, **AUTHORIZED, "CR_DECISION_LOG_MAX_AGE_DAYS": days})
+    assert _retention_days(tenant) == int(days)
+    shown = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert shown["reward"]["decision_log"] == {
+        "on": True, "retention_days": int(days),
+        "authorization": {"authorized_by": AUTHORIZED["CR_DECISION_LOG_RETENTION_AUTHORIZED_BY"],
+                          "authorized_at": AUTHORIZED["CR_DECISION_LOG_RETENTION_AUTHORIZED_AT"],
+                          "reason": AUTHORIZED["CR_DECISION_LOG_RETENTION_REASON"]}}
+    assert f"kept {days} days" in caplog.text and "role:data-protection-lead" in caplog.text
+
+
+@pytest.mark.parametrize("days", ["91", "365", "inf", "nan", "0", "-5", "1.5", "thirty"])
+def test_retention_over_90_days_or_not_a_whole_positive_number_is_refused(chat, days):
+    with pytest.raises(RuntimeError, match="from 1 to 90"):
+        chat({**SHADOW, **AUTHORIZED, "CR_DECISION_LOG_MAX_AGE_DAYS": days})   # an authorization does not lift the cap
