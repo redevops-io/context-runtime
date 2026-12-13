@@ -448,6 +448,10 @@ class LibreChatTenant:
             d["start"] = h.meta.get("start")
             d["end"] = h.meta.get("end")
             d["deep_link"] = h.meta.get("deep_link")
+        # the DIVER temporal arm's trace: retrieval rounds, reasoning calls (expansion, rerank) and time taken. A
+        # temporal row without it was answered by the single-hop fallback.
+        if isinstance(h.meta.get("diver"), dict):
+            d["diver"] = dict(h.meta["diver"])
         return d
 
     def explain(self, request: str, k: int = 5) -> dict:
@@ -530,6 +534,9 @@ class LibreChatTenant:
             "quality_routing": self.quality_routing and self.quality_ledger is not None,
             "learning_frozen": self.bandit.is_frozen,
             "fixed_strategy": self.fixed_strategy.key if self.fixed_strategy is not None else None,
+            # evaluation records (opt-in): whether they are kept, for how long, and who authorized a longer retention
+            "decision_log": (None if self.decision_log is None else
+                             {"on": True, **getattr(self.decision_log.sink, "retention", {})}),
             "note": ("reward = quality − λ·cost; the quality ledger keeps the two terms apart so "
                      "routing can prefer a genuinely better arm at equal cost"),
         }
@@ -558,6 +565,9 @@ class LibreChatTenant:
         """Run the per-passage judge (if configured) and stash labels on hits so the next
         calibration-log write carries per-passage relevance instead of a weak query label."""
         if self.passage_judge is None or not hits:
+            return
+        from .bandit import request_may_learn
+        if not request_may_learn():          # the labels feed calibration only: nothing to do for a caller that may not learn
             return
         try:
             labels = self.passage_judge(request, hits)
@@ -669,6 +679,9 @@ class LibreChatTenant:
         from. Per-passage labels are used when a passage judge annotated the hits (h.meta
         ['rel']); otherwise the per-query judge score is the weak label (fit() falls back)."""
         if self.calib_log is None or not hits:
+            return
+        from .bandit import request_may_learn
+        if not request_may_learn():          # calibration rows are learning input: a caller that may not learn adds none
             return
         rows = [{"chunk_id": h.chunk_id, "score": round(float(h.score), 6),
                  "rel": h.meta.get("rel")} for h in hits]

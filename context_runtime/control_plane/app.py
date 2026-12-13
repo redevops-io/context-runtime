@@ -32,6 +32,7 @@ from .security import (
     authorize,
     credential_from_headers,
     env_flag,
+    may_learn,
     parse_tenant_keys,
     resolve_corpus_dir,
     upstream_api_url,
@@ -59,7 +60,9 @@ def require_api_key(request: Request) -> None:
 # copy of this one, so a new route cannot ship open by accident.
 #
 #   PUBLIC  no credential. Only GET /health, which answers {"status": "ok"} and nothing else.
-#   READER  the control-plane key or a tenant key from CR_TENANT_KEYS (tenant-scoped reads and chat).
+#   READER  the control-plane key or a tenant key from CR_TENANT_KEYS (tenant-scoped reads and chat). A request changes
+#           learned state only when its credential may learn (security.may_learn: the control-plane key, or a key listed
+#           in CR_LEARNING_KEYS); for any other credential the request runs as if learning were frozen.
 #   ADMIN   the control-plane key (CONTEXT_RUNTIME_API_KEY / AGENTIC_OS_API_KEY) only.
 #
 # With the credential a class needs not configured on the server, every caller gets 503.
@@ -85,9 +88,11 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("POST", "/dispatch"): Access.ADMIN,
     ("GET", "/jobs/{job_id}"): Access.ADMIN,
     # narrow memory service (bi-temporal fact store, for an external consumer over HTTP)
+    # The fact store's namespaces are free-form names chosen by whoever writes, with no relation to a corpus tenant, so a
+    # tenant key cannot be scoped to some of them: reading is for the control-plane key only, like writing.
     ("POST", "/memory/fact"): Access.ADMIN,
-    ("GET", "/memory/fact"): Access.READER,
-    ("GET", "/memory/changes"): Access.READER,
+    ("GET", "/memory/fact"): Access.ADMIN,
+    ("GET", "/memory/changes"): Access.ADMIN,
     ("POST", "/agent/run"): Access.ADMIN,
     ("POST", "/agent/outcome"): Access.ADMIN,
     ("GET", "/agent/policy/{module}"): Access.ADMIN,
@@ -162,7 +167,11 @@ class AccessGate:
         if denied is not None:
             await JSONResponse({"detail": denied[1]}, status_code=denied[0])(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        # Learning is authorized by the credential, not only by the learning switches: a read-only caller's request runs
+        # as if learning were frozen, including the learning it queues (see _submit_learn).
+        from ..integrations.bandit import request_learning
+        with request_learning(access is not None and may_learn(credential_from_headers(headers))):
+            await self.app(scope, receive, send)
 
 
 def _build() -> Fleet:
@@ -625,7 +634,7 @@ def memory_write_fact(req: MemoryFactRequest) -> dict:
             "recorded_at": fact.recorded_at, "meta": fact.meta}
 
 
-@app.get("/memory/fact")
+@app.get("/memory/fact", dependencies=[Depends(require_api_key)])
 def memory_read_fact(namespace: str = "default", query: str = "", k: int = 5,
                       at: str | None = None, known_at: str | None = None) -> list[dict]:
     """Point-in-time fact query. ``at`` omitted returns current (not-yet-superseded) facts;
@@ -636,7 +645,7 @@ def memory_read_fact(namespace: str = "default", query: str = "", k: int = 5,
     return [asdict(h) for h in hits]
 
 
-@app.get("/memory/changes")
+@app.get("/memory/changes", dependencies=[Depends(require_api_key)])
 def memory_changes(namespace: str = "default", query: str = "", since: str = "",
                     until: str = "", k: int = 20) -> list[dict]:
     """"What changed, and when?" — a thin pass-through to ``TemporalStore.changes``."""
@@ -1143,7 +1152,7 @@ if os.getenv("CR_NEMOTRON", "").strip().lower() in ("1", "true", "yes", "on"):
 # ── DIVER temporal-reasoning arm (opt-in, CR_DIVER=1) ─────────────────────────────────────
 # redevops-rag's diver_search wired as the HopRouter `temporal` slot: query-expand → hybrid →
 # listwise rerank, driven by the reasoning upstream (KIMI). Needs the [rag] extra
-# (sentence-transformers + a bge model); guarded so a deployment without it simply has no arm.
+# (sentence-transformers + a bge model); with CR_DIVER=1 and the extra missing, start-up fails.
 def _make_reason_llm():
     """reason_llm(system, user) -> str bound to the reasoning upstream (KIMI/CR_UPSTREAM_*).
     None when no upstream is configured, so DIVER degrades to plain hybrid."""
@@ -1170,10 +1179,16 @@ def _make_reason_llm():
     return _reason
 
 
+class DiverUnavailableError(RuntimeError):
+    """CR_DIVER=1 asked for the DIVER temporal arm and it cannot be built here."""
+
+
 def _maybe_diver_temporal(tenant_id: str = ""):
-    """The DIVER temporal RetrieverPlugin when CR_DIVER=1, else None. Import + construction are
-    guarded: a deployment without the [rag] extra (sentence-transformers/bge) just gets no arm,
-    and HopRouterRetriever falls its `temporal` route back to single-hop.
+    """The DIVER temporal RetrieverPlugin when CR_DIVER=1, else None.
+
+    With CR_DIVER=1 and the arm impossible to build (the [rag] extra, sentence-transformers or the bge model missing),
+    start-up fails with DiverUnavailableError naming the cause. It used to return None, so the `temporal` route fell back
+    to single-hop while the deployment still said CR_DIVER=1. Without CR_DIVER nothing changes.
 
     When CR_DIVER_DB_DIR is set, each tenant's bge store persists to
     ``<dir>/diver_<tenant>.duckdb`` — so a pre-built index survives restarts and the corpus is
@@ -1188,8 +1203,10 @@ def _maybe_diver_temporal(tenant_id: str = ""):
             os.makedirs(db_dir, exist_ok=True)   # DuckDB won't create a missing parent dir
             db_path = os.path.join(db_dir, f"diver_{tenant_id or 'default'}.duckdb")
         return DiverTemporalRetriever(_make_reason_llm(), db_path=db_path)
-    except Exception:
-        return None
+    except Exception as exc:
+        raise DiverUnavailableError(
+            f"CR_DIVER=1 but the DIVER temporal arm cannot be built ({type(exc).__name__}: {exc}). Install the rag "
+            "extra (redevops-rag with sentence-transformers and its bge model), or unset CR_DIVER.") from exc
 
 
 # Opt into deterministic semantic retrieval (embeddings ⊕ BM25) when CR_EMBEDDINGS=1 and
@@ -1208,6 +1225,7 @@ if os.getenv("CR_EMBEDDINGS") == "1":
 # the transparency panel shows all FIVE methods genuinely diverging. The HopRouter feeds the
 # same corpus to each via index(); community/graph build lazily on first use.
 if _lc_retriever is not None:
+    _lc_temporal = _maybe_diver_temporal()    # outside the guard below: a missing DIVER arm must not pass silently
     try:
         from ..adapters.store_community import CommunityRetriever
         from ..adapters.store_hipporag import SimGraphRetriever
@@ -1215,7 +1233,7 @@ if _lc_retriever is not None:
         _lc_retriever = HopRouterRetriever(single_hop=_lc_retriever,
                                            graph=SimGraphRetriever([]),
                                            community=CommunityRetriever([]),
-                                           temporal=_maybe_diver_temporal())
+                                           temporal=_lc_temporal)
     except Exception:
         pass  # keep the plain hybrid retriever if graph/community can't load
 
@@ -1386,22 +1404,117 @@ def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
     return default if default in strategies else strategies[0]
 
 
+class _RetainedDecisionStore:
+    """A decision store whose retention holds while the service runs. ``JsonlDecisionStore`` drops expired records only
+    when ``purge_expired()`` is called, so a store purged only at start-up kept them for as long as the process ran.
+    This purges every ``every_s`` seconds (a daemon thread) and after a write once that interval has passed. A failed
+    purge is logged, retried at the next interval, and never loses the record that was just written."""
+
+    def __init__(self, store, every_s: float, clock=None, start: bool = True):
+        import threading
+        import time
+        self.store = store
+        self.every_s = float(every_s)
+        self.clock = clock or time.time
+        self._next = self.clock() + self.every_s
+        self._lock = threading.Lock()
+        if start:
+            threading.Thread(target=self._run, name="cr-decision-retention", daemon=True).start()
+
+    def __call__(self, record: dict) -> None:
+        self.store(record)
+        self.purge_if_due()
+
+    def purge_if_due(self) -> bool:
+        now = self.clock()
+        with self._lock:
+            if now < self._next:
+                return False
+            self._next = now + self.every_s
+        try:
+            self.store.purge_expired()
+        except Exception:                                       # noqa: BLE001 — retention never breaks serving
+            import logging
+            logging.getLogger("context_runtime.decision_log").warning(
+                "purging expired decision records failed; retried at the next interval", exc_info=True)
+        return True
+
+    def _run(self) -> None:
+        import time
+        while True:
+            time.sleep(self.every_s)
+            self.purge_if_due()
+
+
+DECISION_RETENTION_DEFAULT_DAYS = 30
+DECISION_RETENTION_MAX_DAYS = 90
+_RETENTION_AUTH_ENV = ("CR_DECISION_LOG_RETENTION_AUTHORIZED_BY", "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT",
+                       "CR_DECISION_LOG_RETENTION_REASON")
+
+
+def _decision_retention() -> dict:
+    """The retention policy for evaluation records, from the environment. 30 days by default. Up to 90 days only with a
+    complete authorization: who (a role or ticket, not a personal address), when (ISO-8601) and why, one line each, in
+    CR_DECISION_LOG_RETENTION_AUTHORIZED_BY / _AUTHORIZED_AT / CR_DECISION_LOG_RETENTION_REASON. Anything else is
+    refused, so the service does not start with a retention nobody approved."""
+    import math
+    from datetime import datetime
+    raw = os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "").strip() or str(DECISION_RETENTION_DEFAULT_DAYS)
+    try:
+        days = float(raw)
+    except ValueError:
+        days = math.nan
+    if not (math.isfinite(days) and days == int(days) and 1 <= days <= DECISION_RETENTION_MAX_DAYS):
+        raise RuntimeError(f"CR_DECISION_LOG_MAX_AGE_DAYS must be a whole number of days from 1 to "
+                           f"{DECISION_RETENTION_MAX_DAYS}; the default is {DECISION_RETENTION_DEFAULT_DAYS}")
+    days = int(days)
+    values = {name: os.getenv(name, "").strip() for name in _RETENTION_AUTH_ENV}
+    authorization = None
+    if days > DECISION_RETENTION_DEFAULT_DAYS:
+        problems = []
+        for name, value in values.items():
+            if not value:
+                problems.append(f"{name} is required")
+            elif "\n" in value or "\r" in value or len(value) > 500:
+                problems.append(f"{name} must be one line of at most 500 characters")
+        at = values["CR_DECISION_LOG_RETENTION_AUTHORIZED_AT"]
+        if at and not problems:
+            try:
+                datetime.fromisoformat(at.replace("Z", "+00:00"))
+            except ValueError:
+                problems.append("CR_DECISION_LOG_RETENTION_AUTHORIZED_AT must be an ISO-8601 time")
+        if problems:
+            raise RuntimeError(f"CR_DECISION_LOG_MAX_AGE_DAYS={days} is over {DECISION_RETENTION_DEFAULT_DAYS} days and "
+                               "needs a complete authorization (who, when, why): " + "; ".join(problems))
+        by, at, reason = (values[n] for n in _RETENTION_AUTH_ENV)
+        authorization = {"authorized_by": by, "authorized_at": at, "reason": reason}
+    return {"retention_days": days, "authorization": authorization}
+
+
 def _decision_log_for(tenant_id: str, sfx: str):
     """Opt-in evaluation records for a chat tenant (CR_DECISION_LOG=1): decisions and judged outcomes, no learning.
-    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests); records older than
-    CR_DECISION_LOG_MAX_AGE_DAYS (default 30) are purged at start-up."""
+    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests). Records older than the retention
+    (``_decision_retention``: 30 days, up to 90 with an authorization) are purged at start-up and at least once an hour
+    while the service runs. The effective retention and its authorization are logged at start-up and shown by
+    /librechat/explain; the salt never is."""
     if not _flag("CR_DECISION_LOG"):
         return None
     salt = os.getenv("CR_DECISION_LOG_SALT", "")
     if not salt:
         raise RuntimeError("CR_DECISION_LOG=1 needs CR_DECISION_LOG_SALT: decision records keep contexts only as salted digests")
-    days = float(os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "30"))
-    if not days > 0:
-        raise RuntimeError("CR_DECISION_LOG_MAX_AGE_DAYS must be a positive number of days")
+    retention = _decision_retention()
     from ..optimizer.decision_log import DecisionLog, JsonlDecisionStore
-    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=days * 86400)
+    max_age_s = retention["retention_days"] * 86400
+    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=max_age_s)
     store.purge_expired()
-    return DecisionLog(store, tenant=tenant_id, salt=salt)
+    sink = _RetainedDecisionStore(store, every_s=min(3600.0, max_age_s))
+    sink.retention = retention
+    auth = retention["authorization"]
+    import logging
+    logging.getLogger("context_runtime.decision_log").warning(
+        "evaluation records on for tenant %s: kept %d days%s", tenant_id, retention["retention_days"],
+        f" (authorized by {auth['authorized_by']} at {auth['authorized_at']}: {auth['reason']})" if auth else "")
+    return DecisionLog(sink, tenant=tenant_id, salt=salt)
 
 
 # ── DSpark-inspired opt-in: score calibration + load-aware depth (all default-off) ──
@@ -1503,6 +1616,7 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
     (hybrid→HopRouter base, optional coverage-routed shards, optional multimodal wrap) — one per
     tenant so each corpus is indexed independently."""
     retr = None
+    temporal = None
     if os.getenv("CR_EMBEDDINGS") == "1":
         try:
             from ..adapters.store_semantic import HybridRetriever, embeddings_available
@@ -1511,13 +1625,13 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
         except Exception:
             retr = None
     if retr is not None:
+        temporal = _maybe_diver_temporal(tenant_id)    # outside the guard: a missing DIVER arm must not pass silently
         try:
             from ..adapters.store_community import CommunityRetriever
             from ..adapters.store_hipporag import SimGraphRetriever
             from ..adapters.store_router import HopRouterRetriever
             retr = HopRouterRetriever(single_hop=retr, graph=SimGraphRetriever([]),
-                                      community=CommunityRetriever([]),
-                                      temporal=_maybe_diver_temporal(tenant_id))
+                                      community=CommunityRetriever([]), temporal=temporal)
         except Exception:
             pass
     if shards_spec:
@@ -1541,6 +1655,13 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
         if shards:
             retr = ShardedRetriever(shards, router=os.getenv("CR_SHARD_ROUTER", "coverage"),
                                     route_margin=float(os.getenv("CR_ROUTE_MARGIN", "0.15")))
+            if temporal is not None:
+                # The shards replace the router that held the DIVER arm, so this tenant's `temporal` queries are
+                # answered by the shards' own ranking. Said once at start-up, so it is not mistaken for DIVER.
+                import logging
+                logging.getLogger("context_runtime.diver").warning(
+                    "tenant %s: CR_DIVER=1 but the tenant is sharded (shards(...) in CR_TENANTS); its temporal "
+                    "queries use the shards' ranking, not DIVER", tenant_id or "default")
     if _flag("CR_MULTIMODAL"):
         from ..adapters.store_image import ImageRetriever
         from ..adapters.store_inmemory import InMemoryStore as _InMem
@@ -1776,7 +1897,15 @@ _pending_learn: set = set()   # in-flight learning futures (for drain / graceful
 
 
 def _submit_learn(fn, *args) -> None:
-    fut = _LEARN_POOL.submit(fn, *args)
+    """Queue learning work. It runs with the learning authorization of the request that queued it: a pool thread does
+    not inherit the request's context, so the decision is captured here and applied around the job."""
+    from ..integrations.bandit import request_learning, request_may_learn
+    allowed = request_may_learn()
+
+    def job():
+        with request_learning(allowed):
+            return fn(*args)
+    fut = _LEARN_POOL.submit(job)
     _pending_learn.add(fut)
     fut.add_done_callback(_pending_learn.discard)
 
@@ -1913,7 +2042,12 @@ def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str) -> None
 
 def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx) -> None:
     """The learning half of a chat turn — off the response path. Infers implicit feedback,
-    runs the (possibly LLM) judge, and records the reward (bandit update + persist)."""
+    runs the (possibly LLM) judge, and records the reward (bandit update + persist). For a caller that may not learn it
+    learns nothing: with evaluation records on, the outcome is still recorded; without them there is nothing to do, and
+    no judge model is called."""
+    from ..integrations.bandit import request_may_learn
+    if not request_may_learn() and tenant.decision_log is None:
+        return
     try:
         _infer_feedback(tenant, req, request_text)               # native implicit reward (primary)
         tenant.annotate_relevance(request_text, ctx.hits)        # per-passage calibration labels (opt-in)

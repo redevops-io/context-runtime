@@ -10,16 +10,42 @@ select/update/reward seam, so swapping in River later is a drop-in.
 """
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 from typing import Protocol
 
 _log = logging.getLogger("context_runtime.learning")
 
+# Whether the work running in this context may change learned state. A service sets it per request from the caller's
+# credential (the control plane: only a credential authorized to learn may; a read-only tenant key may not), and a queued
+# learning job carries the value of the request that caused it. Outside any request (a library user, a script, a test
+# that builds a tenant directly) nothing sets it and learning is governed by the kill switch alone.
+_REQUEST_MAY_LEARN: contextvars.ContextVar[bool] = contextvars.ContextVar("context_runtime_request_may_learn", default=True)
+
+
+def request_may_learn() -> bool:
+    """False while running for a caller that is not authorized to change learned state."""
+    return _REQUEST_MAY_LEARN.get()
+
+
+@contextlib.contextmanager
+def request_learning(allowed: bool):
+    """Run the enclosed work as a caller that may (``True``) or may not (``False``) change learned state."""
+    token = _REQUEST_MAY_LEARN.set(bool(allowed))
+    try:
+        yield
+    finally:
+        _REQUEST_MAY_LEARN.reset(token)
+
 
 def learning_frozen() -> bool:
-    """True when the process-wide learning kill switch is on (``CR_LEARNING_FROZEN=1``). Every learner that honours the
-    switch reads it here, so they all agree on what "frozen" means."""
+    """True when nothing may be learned here: the process-wide kill switch is on (``CR_LEARNING_FROZEN=1``), or the work
+    runs for a caller that is not authorized to change learned state (``request_learning(False)``). Every learner that
+    honours the switch reads it here, so they all agree on what "frozen" means."""
     import os
+    if not _REQUEST_MAY_LEARN.get():
+        return True
     return os.environ.get("CR_LEARNING_FROZEN", "").strip().lower() in ("1", "true", "yes", "on")
 
 

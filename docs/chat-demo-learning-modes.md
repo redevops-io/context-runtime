@@ -8,7 +8,25 @@ chat deployment in one of three modes. `deploy/proxmox-demo/chat-demo.compose.ym
 |---|---|
 | **standard** (the default) | Serves a fixed default strategy. Nothing adapts, and no learned file is read or written. |
 | **shadow evaluation** | Like standard, and also writes decision and outcome records for offline evaluation. No policy is updated. |
-| **adaptive research** | Explicit opt-in. The policy, the quality ledger and the cost-model statistics learn from every turn and persist. |
+| **adaptive research** | Explicit opt-in. The policy, the quality ledger and the cost-model statistics learn from every turn made with a credential that may learn, and persist. |
+
+## Who may change learned state
+
+The switches below say whether a deployment learns. The caller's credential says whether a given request may
+(`security.may_learn`, `context_runtime/control_plane/security.py`): only the control-plane key
+(`CONTEXT_RUNTIME_API_KEY`) and a key listed in `CR_LEARNING_KEYS`. Any other credential, such as a tenant key from
+`CR_TENANT_KEYS` that a public proxy adds, is read-only in every mode. Its request runs as if `CR_LEARNING_FROZEN=1` were
+set for that request alone (`request_learning`, `context_runtime/integrations/bandit.py`, set by the control plane's
+access gate):
+
+- no bandit update, and no exploration: the bandit and the quality ledger serve what they learned;
+- no quality-ledger observation and no cost-model statistics;
+- no calibration rows and no passage judge;
+- the learning queued for the background pool carries the same answer (`_submit_learn`), and without evaluation records
+  it is skipped, so no judge model is called.
+
+What is served is what the mode selects, without exploring. Evaluation records (`CR_DECISION_LOG`) are not learned state:
+a reader's turns still write decision and outcome records, with the decision recorded as `frozen`.
 
 ## What a chat turn learns from
 
@@ -48,9 +66,13 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 | `CR_FROZEN_POLICY` | `learned` | What decides while frozen. `learned` serves what earlier learning saved in the state directory. `default` serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. It has no effect while learning is on. |
 | `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
+| `CR_LEARNING_KEYS` | none | Credentials, `;`-separated, that may change learned state besides the control-plane key. A key listed here still needs `CR_TENANT_KEYS` for its tenants and never opens an admin route. |
 | `CR_DECISION_LOG` | off | Write decision and outcome records (shadow evaluation). Needs `CR_DECISION_LOG_SALT`. |
 | `CR_DECISION_LOG_SALT` | none | A secret mixed into the context digests. The control plane refuses to start with `CR_DECISION_LOG=1` and no salt. |
-| `CR_DECISION_LOG_MAX_AGE_DAYS` | 30 | Retention. Older records are removed at start-up. |
+| `CR_DECISION_LOG_MAX_AGE_DAYS` | 30 | Retention in whole days. 1 to 30 needs nothing more. 31 to 90 needs the three authorization variables below. Over 90, or not a whole positive number, is refused. Older records are removed at start-up and at least once an hour while running. |
+| `CR_DECISION_LOG_RETENTION_AUTHORIZED_BY` | none | Who authorized a retention over 30 days: a role or a ticket reference, not a personal address. |
+| `CR_DECISION_LOG_RETENTION_AUTHORIZED_AT` | none | When, as an ISO-8601 time. |
+| `CR_DECISION_LOG_RETENTION_REASON` | none | Why, in one line. |
 | `CONTEXT_RUNTIME_HOME` | platform state directory | The state directory. The chat compose file sets it from `CR_STATE_DIR` (default `/data`). |
 
 All of these are read once, at start-up. A change needs a restart of the control plane.
@@ -85,7 +107,7 @@ Standard, plus:
 ```bash
 CR_DECISION_LOG=1
 CR_DECISION_LOG_SALT=...     # a secret, from your secret store
-# CR_DECISION_LOG_MAX_AGE_DAYS=30
+# CR_DECISION_LOG_MAX_AGE_DAYS=30   # over 30 (at most 90) needs CR_DECISION_LOG_RETENTION_AUTHORIZED_BY/_AT/_REASON
 ```
 
 Each turn writes one **decision record** to `librechat_decisions_<tenant>.jsonl` (mode 0600) in the state directory.
@@ -97,9 +119,14 @@ No policy is updated. The records use the decision-log format and its reference 
 
 - **Privacy.** A record holds no request, retrieved or answer text. The context (intent bucket) is kept only as a salted
   sha256 digest, and the tenant is the model id.
-- **Retention.** Records older than `CR_DECISION_LOG_MAX_AGE_DAYS` are purged at start-up. A long-running service should
-  also call `JsonlDecisionStore.purge_expired()` on a schedule. `delete_by_tenant` and `delete_by_decision_id` work as
-  documented.
+- **Retention.** 30 days by default. Up to 90 days only with a complete authorization: who, when (ISO-8601) and why, one
+  line each, in the three `CR_DECISION_LOG_RETENTION_*` variables. Over 90 days is refused even with one. A retention over
+  30 days without a complete authorization stops the control plane at start-up. Records older than the retention are
+  purged at start-up and at least once an hour while the service runs. `delete_by_tenant` and `delete_by_decision_id`
+  work as documented.
+- **Visible to the operator.** The start-up log has one line per tenant with the retention and, when there is one, the
+  authorization (logger `context_runtime.decision_log`). `/librechat/explain` shows the same under
+  `reward.decision_log`. Neither ever shows the salt.
 - **The judge.** It stays the local heuristic unless `CR_LLM_JUDGE=1` is also set. Set that only where the deployment's
   data-use terms allow sending requests and retrieved context to the judge model. It is a separate decision from
   turning on the records.
@@ -117,8 +144,14 @@ CR_LLM_JUDGE=1          # optional; needs a judge model and data-use terms that 
 CR_LEARNING_FROZEN=0
 ```
 
-`CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at the compose default is fine. Behaviour is what
-it was before these modes existed. The tenant loads the policy and the quality ledger from the state directory. It
+`CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at the compose default is fine. For a request made
+with a credential that may learn (the control-plane key, or a key in `CR_LEARNING_KEYS`), behaviour is what it was
+before these modes existed.
+
+A deployment whose chat traffic arrives through a proxy that adds a read-only tenant key learns nothing from that traffic,
+even with these switches on. To run research over it, the operator lists that key in `CR_LEARNING_KEYS` as well
+(`CR_LEARNING_KEYS=<the proxy's key>`), or gives the research traffic a separate key that is listed there and bound in
+`CR_TENANT_KEYS`. Either is an explicit decision; take it back out of `CR_LEARNING_KEYS` when the research ends. The tenant loads the policy and the quality ledger from the state directory. It
 explores, learns from every turn's feedback and judgment, and persists after each update, including the cost-model
 statistics.
 

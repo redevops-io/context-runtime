@@ -2,7 +2,35 @@
 
 ## Unreleased
 
+### Security
+- A read-only credential can no longer change learned state. A chat or retrieval request made with a tenant key from
+  `CR_TENANT_KEYS` used to update the bandit policy, the quality ledger, the cost-model statistics and the calibration
+  rows whenever learning was on (`CR_LEARNING_FROZEN=0`, for example in adaptive research). Learning is now authorized by
+  the credential as well as by the switches: only the control-plane key, and keys listed in the new `CR_LEARNING_KEYS`,
+  may change learned state. Any other request runs as if learning were frozen, and so does the background learning it
+  queues. Evaluation records (`CR_DECISION_LOG`) are written as before. A deployment that runs research over traffic
+  carrying a tenant key must now list that key in `CR_LEARNING_KEYS`.
+- `GET /memory/fact` and `GET /memory/changes` need the control-plane key. They were `reader` routes, so any tenant key
+  could read every fact-store namespace, including one written for another consumer. The fact store's namespaces are not
+  tied to tenants, so a tenant key cannot be scoped to some of them; it is now refused (`401`). Writing already needed the
+  control-plane key.
+
 ### Fixed
+- The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
+  Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
+  They are now purged at least once an hour.
+- The retention of those records follows a fixed policy: 30 days by default, up to 90 days only with a complete
+  authorization (`CR_DECISION_LOG_RETENTION_AUTHORIZED_BY`, `_AUTHORIZED_AT` as ISO-8601, `CR_DECISION_LOG_RETENTION_REASON`),
+  never more. The control plane refuses to start with a retention over 90 days, over 30 days without the authorization,
+  or one that is not a whole positive number of days. Before, any number was accepted, including an unbounded one. The
+  effective retention and its authorization are logged at start-up and shown in `/librechat/explain` under
+  `reward.decision_log`.
+- `CR_DIVER=1` no longer passes silently when the DIVER temporal arm cannot be built. Without the `rag` extra
+  (redevops-rag, sentence-transformers, the bge model) the control plane used to drop the arm and answer `temporal`
+  queries single-hop while the deployment still said `CR_DIVER=1`. Start-up now fails with `DiverUnavailableError`
+  naming the cause. An empty DIVER index, which still falls back to single-hop until the corpus is indexed, is logged
+  once. A tenant whose corpus is sharded (`shards(...)` in `CR_TENANTS`) has no DIVER route, since its shards replace
+  the router; with `CR_DIVER=1` that is now logged at start-up. Without `CR_DIVER` nothing changes.
 - The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
   stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
   turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant
@@ -10,6 +38,11 @@
   of exploring an arm whose count can no longer grow.
 
 ### Added
+- The DIVER temporal arm reports what each search did. Every hit it returns carries `meta["diver"]`: `rounds` (the
+  question plus one per sub-query), `subqueries`, `expand_calls`, `rerank_calls`, `upstream_calls` and `elapsed_ms`.
+  `/librechat/explain` and `/librechat/compare` show it on the `temporal` rows, so a deployment can check that DIVER
+  ran more than one round and count its reasoning calls without changing any setting. A `temporal` row without it came
+  from the single-hop fallback. Prompts and model outputs are not kept.
 - `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
   `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
   map), leaving existing files untouched. It has no effect while learning is on.

@@ -15,6 +15,8 @@ is wired only behind the flag. Same ``RetrieverPlugin`` seam (index / search / i
 """
 from __future__ import annotations
 
+import contextvars
+import time
 from typing import Any, Callable
 
 from ..types import Hit, PluginInfo, Retrieval
@@ -30,6 +32,23 @@ def _score(d: dict) -> float:
         if isinstance(v, (int, float)):
             return float(v)
     return 0.0
+
+
+# The reasoning calls made by the search running in this context: (system prompt, output). Set only while
+# DiverTemporalRetriever.search runs, so concurrent searches on other threads keep separate traces.
+_CALLS: contextvars.ContextVar[list | None] = contextvars.ContextVar("diver_reason_calls", default=None)
+
+
+def _recorded(reason_llm: Callable[[str, str], str]) -> Callable[[str, str], str]:
+    """``reason_llm`` that also notes each call in the running search's trace. Prompts and outputs are not kept
+    beyond the search, and only counts leave it."""
+    def call(system: str, user: str) -> str:
+        out = reason_llm(system, user)
+        calls = _CALLS.get()
+        if calls is not None:
+            calls.append((system, out))
+        return out
+    return call
 
 
 class DiverTemporalRetriever:
@@ -60,7 +79,11 @@ class DiverTemporalRetriever:
         self._embedder = (make_embedder("bge", model_name=embed_model)
                           if _backend == "bge" and embed_model else make_embedder(_backend))
         self._store = Store(self._embedder, db_path)
-        self._plug = TemporalReasoningRetriever(reason_llm, pool=pool, n_subqueries=n_subqueries)
+        self._reasoning = reason_llm is not None
+        self._n_subqueries = n_subqueries
+        self._plug = TemporalReasoningRetriever(_recorded(reason_llm) if reason_llm is not None else None,
+                                                pool=pool, n_subqueries=n_subqueries)
+        self._warned_empty = False
 
     # ── ingest ── (HopRouterRetriever.index() fans the corpus dir into this slot)
     def index(self, path: str) -> dict[str, Any]:
@@ -77,21 +100,48 @@ class DiverTemporalRetriever:
         n = self._store.count()
         return res if isinstance(res, dict) else {"indexed_chunks": n}
 
-    def _hit(self, d: dict) -> Hit:
+    def _hit(self, d: dict, trace: dict) -> Hit:
         return Hit(
             chunk_id=str(d.get("chunk_id") or d.get("id") or ""),
             filename=d.get("filename") or "temporal",
             text=d.get("text") or "",
             score=round(_score(d), 4),
-            meta={"source": "diver", "arm": "temporal", **(d.get("metadata") or {})},
+            meta={"source": "diver", "arm": "temporal", **(d.get("metadata") or {}), "diver": dict(trace)},
         )
 
+    def _trace(self, calls: list, elapsed_s: float) -> dict:
+        """What one search did, from the reasoning calls it made. ``rounds`` counts the retrieval rounds: the question,
+        then one per sub-query the expansion returned (parsed as redevops-rag's ``_expand_query`` does). The listwise
+        rerank is skipped when the union has no more candidates than asked for, so ``rerank_calls`` can be 0."""
+        expand = [out for system, out in calls if system.startswith("Decompose")]
+        rerank = [system for system, _ in calls if system.startswith("Rank the passages")]
+        subqueries = sum(len([ln.strip("-•* ").strip() for ln in (out or "").splitlines() if ln.strip()]
+                             [:self._n_subqueries]) for out in expand)
+        return {"reasoning": self._reasoning, "rounds": 1 + subqueries, "subqueries": subqueries,
+                "expand_calls": len(expand), "rerank_calls": len(rerank), "upstream_calls": len(calls),
+                "elapsed_ms": round(elapsed_s * 1000.0, 1)}
+
     def search(self, query: str, k: int = 5, method: Retrieval = "temporal") -> list[Hit]:
-        # Empty store ⇒ return nothing so HopRouterRetriever falls back to single-hop.
+        # Empty store ⇒ return nothing so HopRouterRetriever falls back to single-hop. Said once in the log, so an index
+        # that was never built is not mistaken for DIVER answering.
         if self._store.count() == 0:
+            if not self._warned_empty:
+                self._warned_empty = True
+                import logging
+                logging.getLogger("context_runtime.diver").warning(
+                    "the DIVER index is empty: temporal queries fall back to single-hop until the corpus is indexed")
             return []
-        rows = self._plug.search(self._store, query, limit=k)
-        return [self._hit(d) for d in rows]
+        # Each hit carries meta["diver"]: the rounds, the reasoning calls (expansion, rerank) and the time this search
+        # took, so /librechat/explain shows whether DIVER ran more than one round and what it cost upstream.
+        calls: list = []
+        token = _CALLS.set(calls)
+        started = time.perf_counter()
+        try:
+            rows = self._plug.search(self._store, query, limit=k)
+        finally:
+            _CALLS.reset(token)
+        trace = self._trace(calls, time.perf_counter() - started)
+        return [self._hit(d, trace) for d in rows]
 
     def info(self) -> PluginInfo:
         return PluginInfo(name="diver_temporal", kind="retriever",

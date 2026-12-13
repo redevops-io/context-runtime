@@ -86,6 +86,9 @@ services:
       - CR_DECISION_LOG=${CR_DECISION_LOG:-0}
       - CR_DECISION_LOG_SALT=${CR_DECISION_LOG_SALT:-}
       - CR_DECISION_LOG_MAX_AGE_DAYS=${CR_DECISION_LOG_MAX_AGE_DAYS:-30}
+      # Who may change learned state. Empty: only CONTEXT_RUNTIME_API_KEY. The public read key added by the proxy never
+      # does, so in adaptive research the public chat learns nothing unless the operator lists a key here explicitly.
+      - CR_LEARNING_KEYS=${CR_LEARNING_KEYS:-}
       # also allow the redevops.io origins (cross-origin pages that call the read routes through the proxy)
       - CR_CORS_ORIGINS=https://${CHAT_HOST:-chat.redevops.io},https://redevops.io,https://www.redevops.io
       # Model plane: the shared Qwen3.6-35B-A3B via the host shim (Kimi fallback lives in the shim).
