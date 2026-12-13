@@ -293,3 +293,70 @@ def test_the_quality_ledger_honours_the_kill_switch(tmp_path, monkeypatch):
     monkeypatch.delenv("CR_LEARNING_FROZEN")
     ledger.observe("ctx", "a", 0.9, 0.1)
     assert ledger.stat("ctx", "a").n == 1 and path.exists()
+
+
+# ── shadow evaluation turns on nothing but the salted records ──────────────────────────────────────────────────────────
+
+DECISION_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "context_digest", "eligible", "m", "arm", "mode", "p",
+                 "p_candidate", "p_basis", "epsilon", "discount", "frozen", "policy_version"}
+OUTCOME_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "status", "reward", "abstained", "reason"}
+SIGNALS = {"librechat-judgment", "librechat-feedback:kept", "librechat-feedback:regenerated"}
+
+
+def test_shadow_evaluation_turns_on_no_judge_no_network_and_no_other_processing(chat, monkeypatch):
+    """CR_DECISION_LOG=1 with the LLM judge off: the judge stays the local heuristic, there is no passage judge and no
+    calibration log, nothing goes over the network, outcomes are still recorded (from the heuristic judgment and the
+    implicit signals), and the records hold exactly the documented fields and no text."""
+    import socket
+
+    import httpx
+
+    from context_runtime.integrations.librechat import heuristic_judge
+    opened = []
+
+    def no_network(*a, **k):
+        opened.append(1)
+        raise AssertionError("shadow evaluation must not reach the network")
+    # the real transports (the test client has its own, in-process one); and any raw socket
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", no_network)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    tenant, client, state = chat({**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": "s"})
+    assert tenant.judge is heuristic_judge and tenant.passage_judge is None
+    assert tenant.calib_log is None and tenant.quality_ledger is None
+    sink = tenant.decision_log.sink
+    assert getattr(sink, "store", sink).max_age_s == 30 * 86400          # the default retention, not extended
+
+    _converse(client)
+
+    assert opened == []
+    records = [json.loads(line) for line in
+               (state / f"librechat_decisions_{TENANT}.jsonl").read_text(encoding="utf-8").splitlines()]
+    decisions = [r for r in records if r["kind"] == "decision"]
+    outcomes = [r for r in records if r["kind"] == "outcome"]
+    assert decisions and all(set(d) == DECISION_KEYS for d in decisions)
+    assert outcomes and all(set(o) == OUTCOME_KEYS for o in outcomes)
+    assert {o["reason"] for o in outcomes} == SIGNALS                     # judge off: outcomes still recorded
+    raw = json.dumps(records).lower()
+    for text in (*DOCS, *(w for q in (Q1, Q2, Q3) for w in q.lower().split() if len(w) > 4)):
+        assert text.lower() not in raw, text                               # no request text, no document names
+
+
+def test_decision_records_past_retention_are_purged_while_the_service_runs(tmp_path):
+    from context_runtime.optimizer.decision_log import JsonlDecisionStore
+    now = [1_000_000.0]
+    store = JsonlDecisionStore(str(tmp_path / "d.jsonl"), max_age_s=7200, clock=lambda: now[0])
+    sink = cp._RetainedDecisionStore(store, every_s=3600, clock=lambda: now[0], start=False)
+    sink({"kind": "decision", "decision_id": "d-old", "at": now[0]})
+    now[0] += 7200 + 3600 + 1                                              # past retention, a purge interval later
+    sink({"kind": "decision", "decision_id": "d-new", "at": now[0]})       # a write purges what expired
+    assert [r["decision_id"] for r in store.records()] == ["d-new"]
+    now[0] += 7200 + 3600 + 1                                              # an idle service: the periodic purge
+    assert sink.purge_if_due() is True and store.records() == []
+    assert sink.purge_if_due() is False                                    # not again before the interval
+
+
+def test_shadow_evaluation_refuses_an_unbounded_retention(chat):
+    for days in ("inf", "nan", "0"):
+        with pytest.raises(RuntimeError, match="CR_DECISION_LOG_MAX_AGE_DAYS"):
+            chat({**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": "s", "CR_DECISION_LOG_MAX_AGE_DAYS": days})

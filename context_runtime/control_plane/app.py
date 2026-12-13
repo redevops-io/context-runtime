@@ -1386,22 +1386,66 @@ def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
     return default if default in strategies else strategies[0]
 
 
+class _RetainedDecisionStore:
+    """A decision store whose retention holds while the service runs. ``JsonlDecisionStore`` drops expired records only
+    when ``purge_expired()`` is called, so a store purged only at start-up kept them for as long as the process ran.
+    This purges every ``every_s`` seconds (a daemon thread) and after a write once that interval has passed. A failed
+    purge is logged, retried at the next interval, and never loses the record that was just written."""
+
+    def __init__(self, store, every_s: float, clock=None, start: bool = True):
+        import threading
+        import time
+        self.store = store
+        self.every_s = float(every_s)
+        self.clock = clock or time.time
+        self._next = self.clock() + self.every_s
+        self._lock = threading.Lock()
+        if start:
+            threading.Thread(target=self._run, name="cr-decision-retention", daemon=True).start()
+
+    def __call__(self, record: dict) -> None:
+        self.store(record)
+        self.purge_if_due()
+
+    def purge_if_due(self) -> bool:
+        now = self.clock()
+        with self._lock:
+            if now < self._next:
+                return False
+            self._next = now + self.every_s
+        try:
+            self.store.purge_expired()
+        except Exception:                                       # noqa: BLE001 — retention never breaks serving
+            import logging
+            logging.getLogger("context_runtime.decision_log").warning(
+                "purging expired decision records failed; retried at the next interval", exc_info=True)
+        return True
+
+    def _run(self) -> None:
+        import time
+        while True:
+            time.sleep(self.every_s)
+            self.purge_if_due()
+
+
 def _decision_log_for(tenant_id: str, sfx: str):
     """Opt-in evaluation records for a chat tenant (CR_DECISION_LOG=1): decisions and judged outcomes, no learning.
-    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests); records older than
-    CR_DECISION_LOG_MAX_AGE_DAYS (default 30) are purged at start-up."""
+    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests). Records older than
+    CR_DECISION_LOG_MAX_AGE_DAYS (default 30) are purged at start-up and at least once an hour while the service runs."""
     if not _flag("CR_DECISION_LOG"):
         return None
     salt = os.getenv("CR_DECISION_LOG_SALT", "")
     if not salt:
         raise RuntimeError("CR_DECISION_LOG=1 needs CR_DECISION_LOG_SALT: decision records keep contexts only as salted digests")
+    import math
     days = float(os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "30"))
-    if not days > 0:
-        raise RuntimeError("CR_DECISION_LOG_MAX_AGE_DAYS must be a positive number of days")
+    if not (math.isfinite(days) and days > 0):
+        raise RuntimeError("CR_DECISION_LOG_MAX_AGE_DAYS must be a positive, finite number of days")
     from ..optimizer.decision_log import DecisionLog, JsonlDecisionStore
-    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=days * 86400)
+    max_age_s = days * 86400
+    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=max_age_s)
     store.purge_expired()
-    return DecisionLog(store, tenant=tenant_id, salt=salt)
+    return DecisionLog(_RetainedDecisionStore(store, every_s=min(3600.0, max_age_s)), tenant=tenant_id, salt=salt)
 
 
 # ── DSpark-inspired opt-in: score calibration + load-aware depth (all default-off) ──

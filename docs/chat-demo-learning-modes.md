@@ -50,7 +50,7 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
 | `CR_DECISION_LOG` | off | Write decision and outcome records (shadow evaluation). Needs `CR_DECISION_LOG_SALT`. |
 | `CR_DECISION_LOG_SALT` | none | A secret mixed into the context digests. The control plane refuses to start with `CR_DECISION_LOG=1` and no salt. |
-| `CR_DECISION_LOG_MAX_AGE_DAYS` | 30 | Retention. Older records are removed at start-up. |
+| `CR_DECISION_LOG_MAX_AGE_DAYS` | 30 | Retention, a positive finite number of days. Older records are removed at start-up and at least once an hour while running. |
 | `CONTEXT_RUNTIME_HOME` | platform state directory | The state directory. The chat compose file sets it from `CR_STATE_DIR` (default `/data`). |
 
 All of these are read once, at start-up. A change needs a restart of the control plane.
@@ -97,9 +97,9 @@ No policy is updated. The records use the decision-log format and its reference 
 
 - **Privacy.** A record holds no request, retrieved or answer text. The context (intent bucket) is kept only as a salted
   sha256 digest, and the tenant is the model id.
-- **Retention.** Records older than `CR_DECISION_LOG_MAX_AGE_DAYS` are purged at start-up. A long-running service should
-  also call `JsonlDecisionStore.purge_expired()` on a schedule. `delete_by_tenant` and `delete_by_decision_id` work as
-  documented.
+- **Retention.** Records older than `CR_DECISION_LOG_MAX_AGE_DAYS` are purged at start-up and at least once an hour
+  while the service runs (more often when the retention is shorter than an hour). `delete_by_tenant` and
+  `delete_by_decision_id` work as documented.
 - **The judge.** It stays the local heuristic unless `CR_LLM_JUDGE=1` is also set. Set that only where the deployment's
   data-use terms allow sending requests and retrieved context to the judge model. It is a separate decision from
   turning on the records.
