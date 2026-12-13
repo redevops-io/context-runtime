@@ -20,6 +20,9 @@ count. Two uses:
 
 Opt-in and side-effect-free where unused; JSON-persistable; thread-safe (the control plane serves
 concurrently). Deterministic ⇒ trivially unit-testable.
+
+The learning kill switch (``CR_LEARNING_FROZEN=1``) stops it like it stops the bandit: ``observe`` records nothing and
+writes nothing while it is on. Reading (``route``, ``best``, ``stats``) is unaffected.
 """
 from __future__ import annotations
 
@@ -56,11 +59,16 @@ class QualityLedger:
         # ctx -> choice -> [n, mean_quality, mean_cost]
         self._m: dict[str, dict[str, list[float]]] = {}
         self._lock = threading.Lock()
+        self.refused_while_frozen = 0
         if self.path:
             self._load()
 
     # ── learning ──
     def observe(self, ctx: str, choice: str, quality: float, cost: float) -> None:
+        from .integrations.bandit import learning_frozen
+        if learning_frozen():            # the kill switch: nothing is learned, nothing is written
+            self.refused_while_frozen += 1
+            return
         q = max(0.0, min(1.0, float(quality)))
         c = max(0.0, min(1.0, float(cost)))
         with self._lock:

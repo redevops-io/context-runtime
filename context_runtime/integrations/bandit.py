@@ -16,6 +16,13 @@ from typing import Protocol
 _log = logging.getLogger("context_runtime.learning")
 
 
+def learning_frozen() -> bool:
+    """True when the process-wide learning kill switch is on (``CR_LEARNING_FROZEN=1``). Every learner that honours the
+    switch reads it here, so they all agree on what "frozen" means."""
+    import os
+    return os.environ.get("CR_LEARNING_FROZEN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
 class Arm(Protocol):
     @property
     def key(self) -> str: ...
@@ -63,8 +70,7 @@ class EpsilonGreedyBandit:
     # ── the kill switch (learning and exploration stop; what was already learned still decides) ──
     @property
     def is_frozen(self) -> bool:
-        import os
-        return self.frozen or os.environ.get("CR_LEARNING_FROZEN", "").strip().lower() in ("1", "true", "yes", "on")
+        return self.frozen or learning_frozen()
 
     def _rand(self) -> float:
         x = self._rng

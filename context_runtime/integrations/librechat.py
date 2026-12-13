@@ -241,7 +241,8 @@ class LibreChatTenant:
                  passage_judge=None, cost_profile=None, load_aware: bool = False,
                  abstain_threshold: float | None = None, reward_beta: float = 0.0,
                  query_classifier=None, quality_ledger=None, quality_routing: bool = False,
-                 quality_min_samples: int = 3):
+                 quality_min_samples: int = 3, fixed_strategy: RetrievalStrategy | None = None,
+                 decision_log=None):
         self.runtime = runtime or ContextRuntime.default([])
         self.retriever = retriever or InMemoryStore([])
         # optional query rewrite applied to the RETRIEVAL query only (e.g. cross-language
@@ -270,6 +271,16 @@ class LibreChatTenant:
         self.quality_ledger = quality_ledger
         self.quality_routing = quality_routing
         self.quality_min_samples = int(quality_min_samples)
+        # fixed_strategy: serve this one declared arm for every request; neither the bandit nor the quality ledger chooses.
+        # The control plane sets it when learning is frozen and learned state must not decide (CR_FROZEN_POLICY=default).
+        if fixed_strategy is not None and fixed_strategy not in strategies:
+            raise ValueError(f"the fixed strategy {fixed_strategy.key} is not one of this tenant's strategies")
+        self.fixed_strategy = fixed_strategy
+        # decision_log (optimizer.decision_log.DecisionLog, opt-in): one decision record per retrieve and one outcome record
+        # per judgment or feedback, joined by a random id. Records only: it changes no choice and learns nothing, and the
+        # kill switch does not stop it, so a frozen tenant can still be evaluated offline (see docs/chat-demo-learning-modes.md).
+        self.decision_log = decision_log
+        self._decisions: dict[str, tuple[str, bool]] = {}   # request key -> (decision id, abstained)
         # pending/last hold everything a later reward needs: plan, arm, hits (for calibration
         # logging), and the exact bandit context used at select time (so update matches).
         self._pending: dict[str, tuple[Plan, RetrievalStrategy, tuple[Hit, ...], str]] = {}
@@ -300,10 +311,17 @@ class LibreChatTenant:
     def _select(self, ctx_key: str) -> RetrievalStrategy:
         """Pick the arm. Quality routing (opt-in) explores under-sampled arms then exploits the
         best learned QUALITY (not the cost-blended scalar reward the bandit maximizes), so a
-        genuinely better method/provider isn't locked out by cheapness. Default ⇒ the bandit."""
+        genuinely better method/provider isn't locked out by cheapness. Default ⇒ the bandit.
+        A fixed strategy, when set, is served as is. While learning is frozen the ledger is not
+        explored (it no longer learns, so exploring would repeat the same arm): what it learned decides."""
+        if self.fixed_strategy is not None:
+            return self.fixed_strategy
         if self.quality_routing and self.quality_ledger is not None:
-            key = self.quality_ledger.route(ctx_key, [s.key for s in self.strategies],
-                                            min_samples=self.quality_min_samples)
+            keys = [s.key for s in self.strategies]
+            if self.bandit.is_frozen:
+                key = self.quality_ledger.best(ctx_key, keys)          # None ⇒ the bandit's (frozen) choice below
+            else:
+                key = self.quality_ledger.route(ctx_key, keys, min_samples=self.quality_min_samples)
             chosen = next((s for s in self.strategies if s.key == key), None)
             if chosen is not None:
                 return chosen
@@ -334,9 +352,14 @@ class LibreChatTenant:
 
         context = "\n\n".join(f"[{i+1}] {h.text}" for i, h in enumerate(hits))
         key = self._key(request)
+        decision = self._log_decision(ctx_key, strategy, abstain) if self.decision_log is not None else None
         with self._maps_lock:
             self._pending[key] = (plan, strategy, hits, ctx_key)
             self._last[key] = (plan, strategy, hits, ctx_key)   # persists for late implicit feedback
+            if decision is not None:
+                if len(self._decisions) > 4096:
+                    self._decisions.clear()
+                self._decisions[key] = decision
         return ChatContext(request, strategy, hits, context, plan,
                            probs=probs, max_p_rel=max_p, abstain=abstain)
 
@@ -382,8 +405,9 @@ class LibreChatTenant:
             per[m] = [self._compare_hit(m, h) for h in hits]
         plan = self.runtime.plan(Goal(text=request))
         bucket = plan.intent.bucket
-        key = self.bandit.policy().get(self._select_ctx(plan, request))
-        chosen = next((s for s in self.strategies if s.key == key), None) or self.strategies[1]
+        key = None if self.fixed_strategy is not None else self.bandit.policy().get(self._select_ctx(plan, request))
+        chosen = (self.fixed_strategy or next((s for s in self.strategies if s.key == key), None)
+                  or self.strategies[1])
         hits = self.retriever.search(rq, k=chosen.final_k, method=chosen.method)
         if chosen.rerank:
             hits = hits[:chosen.final_k]
@@ -455,7 +479,9 @@ class LibreChatTenant:
             })
         candidates.sort(key=lambda c: (not c["chosen"], -c["bandit"]["value"]))
         for c in candidates:
-            if c["chosen"]:
+            if c["chosen"] and self.fixed_strategy is not None:
+                c["reason"] = "fixed default strategy: learning is frozen and learned state is not used"
+            elif c["chosen"]:
                 c["reason"] = ("quality-routed: best learned quality"
                                if self.quality_routing and self.quality_ledger is not None
                                else f"highest learned reward ({c['bandit']['value']})")
@@ -502,6 +528,8 @@ class LibreChatTenant:
             "calibrated": self.calibration is not None,
             "reward_beta": self.reward_beta,
             "quality_routing": self.quality_routing and self.quality_ledger is not None,
+            "learning_frozen": self.bandit.is_frozen,
+            "fixed_strategy": self.fixed_strategy.key if self.fixed_strategy is not None else None,
             "note": ("reward = quality − λ·cost; the quality ledger keeps the two terms apart so "
                      "routing can prefer a genuinely better arm at equal cost"),
         }
@@ -559,14 +587,73 @@ class LibreChatTenant:
             score, strategy, self.strategies, rel_signal=self._served_relevance(hits), beta=self.reward_beta)
         from ..learning.ledger import default_provenance
         with default_provenance(source="librechat-score"):      # a caller that did not say more (the judge path names itself)
-            self.bandit.update(ctx, strategy, reward)
+            self.bandit.update(ctx, strategy, reward)            # refused (and counted) while frozen
+        self._log_outcome(request, reward)                       # evaluation record (opt-in): never learns
+        self._log_calibration(plan, strategy, score, hits)
+        if self.bandit.is_frozen:
+            # The kill switch stops every learned value this tenant feeds, not only the bandit's: the quality ledger and the
+            # cost-model statistics are left exactly as they were, in memory and on disk.
+            return reward
         if self.quality_ledger is not None:   # keep quality apart from cost, for routing + EXPLAIN
             self.quality_ledger.observe(ctx, strategy.key, quality, cost_norm)
         self.runtime.estimator.observe(plan, Trace(
             plan_id=plan.id, goal_text=request, actual_tokens=strategy.final_k * 200,
             verification_passed=score >= 0.6))
-        self._log_calibration(plan, strategy, score, hits)
         return reward
+
+    def _log_decision(self, ctx_key: str, strategy: RetrievalStrategy, abstain: bool) -> tuple[str, bool] | None:
+        """Write a decision record for the arm just chosen; return (decision id, abstained), or None if it was not written.
+        Reads state only. The record holds a (salted) digest of the context key, arm keys and numbers: no request text."""
+        log = self.decision_log
+        try:
+            from ..optimizer.decision_log import policy_version
+            from ..optimizer.online import P_BASIS
+            frozen = self.bandit.is_frozen
+            eligible = []
+            for s in self.strategies:
+                n, mean = self.bandit.value(ctx_key, s.key)
+                eligible.append({"arm": s.key, "prior": self.bandit.optimistic, "n": n,
+                                 "mean": round(mean, 6) if n > 0 else None})
+            if self.fixed_strategy is not None:
+                mode, p = "fixed", 1.0
+            elif self.quality_routing and self.quality_ledger is not None:
+                mode, p = "quality", 1.0          # deterministic given the ledger
+            elif frozen:
+                mode, p = "exploit", 1.0          # a frozen bandit does not explore
+            else:
+                mode, p = "bandit", None          # a live ε-greedy draw: its propensity is not recorded
+            served = {"arm": strategy.key, "mode": mode, "p": p, "p_candidate": p,
+                      "p_basis": P_BASIS if p is not None else None, "epsilon": self.bandit.epsilon,
+                      "discount": self.bandit.discount, "frozen": frozen}
+            version = policy_version({"selector": "LibreChatTenant", "mode": mode, "epsilon": self.bandit.epsilon,
+                                      "strategies": [s.key for s in self.strategies]})
+            decision_id = log.new_decision_id()
+        except Exception:                                       # noqa: BLE001 — a log never breaks serving
+            log._emit_failed()
+            return None
+        if log.decision(decision_id=decision_id, context=ctx_key, eligible=eligible, served=served,
+                        policy_version=version):
+            return decision_id, bool(abstain)
+        return None
+
+    def _log_outcome(self, request: str, reward: float) -> None:
+        """Write an outcome record (UNVERIFIED: a judge or an implicit signal, not a verification) for the decision this
+        request was served under. Nothing is written without a decision log or without a logged decision."""
+        if self.decision_log is None:
+            return
+        with self._maps_lock:
+            decision = self._decisions.get(self._key(request))
+        if decision is None:
+            return
+        from ..learning.ledger import clean_provenance
+        from ..optimizer.decision_log import UNVERIFIED
+        decision_id, abstained = decision
+        source = clean_provenance(None)["source"]      # the signal's name (e.g. librechat-feedback:kept), never its text
+        try:
+            self.decision_log.outcome(decision_id, UNVERIFIED, reward=None if abstained else reward,
+                                      abstained=abstained, reason=source)
+        except Exception:                                       # noqa: BLE001 — a log never breaks serving
+            self.decision_log._emit_failed()
 
     def _served_relevance(self, hits: tuple[Hit, ...]) -> float | None:
         """Mean calibrated P(relevant) of the served hits — the retrieval-quality signal the
@@ -614,10 +701,15 @@ class LibreChatTenant:
 
     def suggest(self, request: str) -> str:
         """The retrieval strategy LibreChat has learned for this kind of request."""
+        if self.fixed_strategy is not None:
+            return self.fixed_strategy.key
         plan = self.runtime.plan(Goal(text=request))
         return self.bandit.policy().get(plan.intent.bucket, "(unlearned)")
 
     def policy(self) -> dict[str, str]:
+        """The learned strategy per context. Empty while a fixed strategy is served: no learned value decides then."""
+        if self.fixed_strategy is not None:
+            return {}
         return self.bandit.policy()
 
     @staticmethod

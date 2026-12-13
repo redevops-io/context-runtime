@@ -1354,13 +1354,63 @@ if _flag("CR_DIVER"):
     _lc_strategies = _lc_strategies + (_TEMPORAL_STRATEGY,)  # give the bandit the DIVER temporal arm
 
 
+# ── Learning modes for the chat tenants (docs/chat-demo-learning-modes.md) ──
+# CR_LEARNING_FROZEN=1 stops every learned value the chat tenants feed (bandit, quality ledger, cost-model statistics).
+# CR_FROZEN_POLICY says what decides while it is on: `learned` (the default) serves what was already learned, read from
+# the state directory; `default` serves the declared default retrieval strategy and reads no learned state at all (no
+# bandit policy, no quality ledger, no calibration map), so files left by earlier learning neither decide nor change.
+# CR_FROZEN_POLICY has no effect while learning is on.
+from ..integrations.librechat import RetrievalStrategy as _RetrievalStrategy  # noqa: E402
+
+_FROZEN_POLICIES = ("learned", "default")
+
+
+def _frozen_serves_default() -> bool:
+    from ..integrations.bandit import learning_frozen
+    policy = os.getenv("CR_FROZEN_POLICY", "learned").strip().lower() or "learned"
+    if policy not in _FROZEN_POLICIES:
+        raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
+    return learning_frozen() and policy == "default"
+
+
+def _learned_state_file(name: str) -> str | None:
+    """The path of a chat tenant's learned-state file under the state directory, or None when learned state is not used."""
+    return None if _frozen_serves_default() else str(fleet.home / name)
+
+
+def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
+    """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank)."""
+    if not _frozen_serves_default():
+        return None
+    default = _RetrievalStrategy()
+    return default if default in strategies else strategies[0]
+
+
+def _decision_log_for(tenant_id: str, sfx: str):
+    """Opt-in evaluation records for a chat tenant (CR_DECISION_LOG=1): decisions and judged outcomes, no learning.
+    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests); records older than
+    CR_DECISION_LOG_MAX_AGE_DAYS (default 30) are purged at start-up."""
+    if not _flag("CR_DECISION_LOG"):
+        return None
+    salt = os.getenv("CR_DECISION_LOG_SALT", "")
+    if not salt:
+        raise RuntimeError("CR_DECISION_LOG=1 needs CR_DECISION_LOG_SALT: decision records keep contexts only as salted digests")
+    days = float(os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "30"))
+    if not days > 0:
+        raise RuntimeError("CR_DECISION_LOG_MAX_AGE_DAYS must be a positive number of days")
+    from ..optimizer.decision_log import DecisionLog, JsonlDecisionStore
+    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=days * 86400)
+    store.purge_expired()
+    return DecisionLog(store, tenant=tenant_id, salt=salt)
+
+
 # ── DSpark-inspired opt-in: score calibration + load-aware depth (all default-off) ──
 from ..costmodel.profile import CostProfile  # noqa: E402
 from ..integrations.calibration import CalibrationLog, CalibrationMap  # noqa: E402
 from ..integrations.loadmeter import LoadMeter  # noqa: E402
 
 _calib_path = os.getenv("CR_CALIBRATION_PATH", str(fleet.home / "librechat_calibration.json"))
-_calib_map = CalibrationMap.load(_calib_path)                                    # applied if the artifact exists
+_calib_map = None if _frozen_serves_default() else CalibrationMap.load(_calib_path)   # applied if the artifact exists
 _calib_log = CalibrationLog(str(fleet.home / "librechat_calib_log.jsonl")) if _flag("CR_CALIBRATE") else None
 _load_meter = LoadMeter(mid=int(os.getenv("CR_LOAD_MID", "4")),
                         hi=int(os.getenv("CR_LOAD_HI", "12"))) if _flag("CR_LOAD_AWARE") else None
@@ -1371,18 +1421,20 @@ _abstain_threshold = float(os.environ["CR_ABSTAIN_THRESHOLD"]) if os.getenv("CR_
 # rationale and, with CR_QUALITY_ROUTING=1, routes on learned quality instead of cost-blended reward.
 from ..quality import QualityLedger  # noqa: E402
 _quality_routing = _flag("CR_QUALITY_ROUTING")
-_quality_ledger = (QualityLedger(path=str(fleet.home / "librechat_quality.json"))
+_quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"))
                    if _quality_routing or _flag("CR_QUALITY") else None)
 
 librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost model + persists its policy
                             retriever=_lc_retriever, strategies=_lc_strategies,
                             query_expander=_query_expander if _QUERY_LANGS else None,
-                            persist_path=str(fleet.home / "librechat_bandit.json"),
+                            persist_path=_learned_state_file("librechat_bandit.json"),
                             calibration=_calib_map, calib_log=_calib_log, load_meter=_load_meter,
                             cost_profile=_cost_profile, load_aware=_flag("CR_LOAD_AWARE"),
                             abstain_threshold=_abstain_threshold,
                             reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
-                            quality_ledger=_quality_ledger, quality_routing=_quality_routing)
+                            quality_ledger=_quality_ledger, quality_routing=_quality_routing,
+                            fixed_strategy=_fixed_strategy(_lc_strategies),
+                            decision_log=_decision_log_for(os.getenv("CR_SHIM_MODEL_ID", "context-runtime"), ""))
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
     try:
@@ -1502,21 +1554,23 @@ def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
     quality-ledger and calibration files (each corpus learns independently) and its OWN
     cross-language config (CR_TENANT_LANGS, falling back to the global CR_QUERY_LANGS)."""
     sfx = f"_{tenant_id}"
-    calib_path = str(fleet.home / f"librechat_calibration{sfx}.json")
-    calib_map = CalibrationMap.load(calib_path)
+    calib_path = _learned_state_file(f"librechat_calibration{sfx}.json")
+    calib_map = CalibrationMap.load(calib_path) if calib_path else None
     calib_log = CalibrationLog(str(fleet.home / f"librechat_calib_log{sfx}.jsonl")) if _flag("CR_CALIBRATE") else None
-    q_ledger = (QualityLedger(path=str(fleet.home / f"librechat_quality{sfx}.json"))
-                if _quality_routing or _flag("CR_QUALITY") else None)
+    quality_routing = _flag("CR_QUALITY_ROUTING")
+    q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"))
+                if quality_routing or _flag("CR_QUALITY") else None)
     langs = _TENANT_LANGS.get(tenant_id, _QUERY_LANGS)   # per-tenant cross-language, else the global default
     return LibreChatTenant(
         runtime=fleet.runtime, retriever=retriever, strategies=_lc_strategies,
         query_expander=_make_query_expander(langs),
-        persist_path=str(fleet.home / f"librechat_bandit{sfx}.json"),
+        persist_path=_learned_state_file(f"librechat_bandit{sfx}.json"),
         calibration=calib_map, calib_log=calib_log, load_meter=_load_meter,
         cost_profile=_cost_profile, load_aware=_flag("CR_LOAD_AWARE"),
         abstain_threshold=_abstain_threshold,
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
-        quality_ledger=q_ledger, quality_routing=_quality_routing)
+        quality_ledger=q_ledger, quality_routing=quality_routing,
+        fixed_strategy=_fixed_strategy(_lc_strategies), decision_log=_decision_log_for(tenant_id, sfx))
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}

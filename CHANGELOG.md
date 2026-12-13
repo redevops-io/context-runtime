@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### Fixed
+- The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
+  stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
+  turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant
+  leaves the cost-model statistics alone. A frozen tenant with quality routing exploits what the ledger learned instead
+  of exploring an arm whose count can no longer grow.
+
+### Added
+- `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
+  `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
+  map), leaving existing files untouched. It has no effect while learning is on.
+- Opt-in evaluation records for the chat tenants (`CR_DECISION_LOG=1`, with a required `CR_DECISION_LOG_SALT` and
+  `CR_DECISION_LOG_MAX_AGE_DAYS`, default 30). Each turn writes a decision record, and each judgment or implicit signal
+  writes an outcome record, in the decision-log format. These are records only: no policy is updated.
+- The chat demo compose file defaults to the standard mode: `CR_QUALITY_ROUTING=0`, `CR_LLM_JUDGE=0`,
+  `CR_LEARNING_FROZEN=1`, `CR_FROZEN_POLICY=default`, and the state directory comes from `CR_STATE_DIR` (default `/data`).
+  The three modes are described in [docs/chat-demo-learning-modes.md](docs/chat-demo-learning-modes.md).
+
 ## 0.7.3 — 2026-12-12
 
 Notes: [docs/release-0.7.3.md](docs/release-0.7.3.md).

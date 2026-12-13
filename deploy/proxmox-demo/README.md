@@ -108,6 +108,14 @@ curl -s localhost:8092/librechat/compare -H 'content-type: application/json' \
   selection (default tenant) unless it is also listed in `CR_TENANT_KEYS`. In this compose file the proxy
   adds the demo tenant key (`CR_PUBLIC_READ_KEY=*`) to the public read and chat routes and does not forward
   the administrative ones.
+- **Learning mode.** The compose file defaults to the **standard** mode: learning is frozen
+  (`CR_LEARNING_FROZEN=1`), a fixed default retrieval strategy is served (`CR_FROZEN_POLICY=default`), quality routing
+  and the LLM judge are off, and no learned file already on the `cr_data` volume is read or changed. **Shadow
+  evaluation** adds `CR_DECISION_LOG=1` with a secret `CR_DECISION_LOG_SALT` (records only, no policy update).
+  **Adaptive research** is an explicit opt-in: `CR_QUALITY_ROUTING=1`, `CR_LLM_JUDGE=1`, `CR_LEARNING_FROZEN=0`. To start
+  research from a clean slate without deleting anything, set `CR_STATE_DIR` to a new directory on the volume. Set these
+  in the rendered `.env` and recreate the `contextruntime` service. Details, what each mode reads and writes, and the
+  privacy rules for the records: [docs/chat-demo-learning-modes.md](../../docs/chat-demo-learning-modes.md).
 - Mixed-model routing cleanliness is tunable via `CR_ROUTE_MARGIN` (default `0.15`, coverage
   router). Lower = stricter single-domain routing if a borderline query leaks.
 - **Per-tenant cross-language** (`CR_TENANT_LANGS`, opt-in): lists the CORPUS language(s) to
