@@ -1386,22 +1386,117 @@ def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
     return default if default in strategies else strategies[0]
 
 
+class _RetainedDecisionStore:
+    """A decision store whose retention holds while the service runs. ``JsonlDecisionStore`` drops expired records only
+    when ``purge_expired()`` is called, so a store purged only at start-up kept them for as long as the process ran.
+    This purges every ``every_s`` seconds (a daemon thread) and after a write once that interval has passed. A failed
+    purge is logged, retried at the next interval, and never loses the record that was just written."""
+
+    def __init__(self, store, every_s: float, clock=None, start: bool = True):
+        import threading
+        import time
+        self.store = store
+        self.every_s = float(every_s)
+        self.clock = clock or time.time
+        self._next = self.clock() + self.every_s
+        self._lock = threading.Lock()
+        if start:
+            threading.Thread(target=self._run, name="cr-decision-retention", daemon=True).start()
+
+    def __call__(self, record: dict) -> None:
+        self.store(record)
+        self.purge_if_due()
+
+    def purge_if_due(self) -> bool:
+        now = self.clock()
+        with self._lock:
+            if now < self._next:
+                return False
+            self._next = now + self.every_s
+        try:
+            self.store.purge_expired()
+        except Exception:                                       # noqa: BLE001 — retention never breaks serving
+            import logging
+            logging.getLogger("context_runtime.decision_log").warning(
+                "purging expired decision records failed; retried at the next interval", exc_info=True)
+        return True
+
+    def _run(self) -> None:
+        import time
+        while True:
+            time.sleep(self.every_s)
+            self.purge_if_due()
+
+
+DECISION_RETENTION_DEFAULT_DAYS = 30
+DECISION_RETENTION_MAX_DAYS = 90
+_RETENTION_AUTH_ENV = ("CR_DECISION_LOG_RETENTION_AUTHORIZED_BY", "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT",
+                       "CR_DECISION_LOG_RETENTION_REASON")
+
+
+def _decision_retention() -> dict:
+    """The retention policy for evaluation records, from the environment. 30 days by default. Up to 90 days only with a
+    complete authorization: who (a role or ticket, not a personal address), when (ISO-8601) and why, one line each, in
+    CR_DECISION_LOG_RETENTION_AUTHORIZED_BY / _AUTHORIZED_AT / CR_DECISION_LOG_RETENTION_REASON. Anything else is
+    refused, so the service does not start with a retention nobody approved."""
+    import math
+    from datetime import datetime
+    raw = os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "").strip() or str(DECISION_RETENTION_DEFAULT_DAYS)
+    try:
+        days = float(raw)
+    except ValueError:
+        days = math.nan
+    if not (math.isfinite(days) and days == int(days) and 1 <= days <= DECISION_RETENTION_MAX_DAYS):
+        raise RuntimeError(f"CR_DECISION_LOG_MAX_AGE_DAYS must be a whole number of days from 1 to "
+                           f"{DECISION_RETENTION_MAX_DAYS}; the default is {DECISION_RETENTION_DEFAULT_DAYS}")
+    days = int(days)
+    values = {name: os.getenv(name, "").strip() for name in _RETENTION_AUTH_ENV}
+    authorization = None
+    if days > DECISION_RETENTION_DEFAULT_DAYS:
+        problems = []
+        for name, value in values.items():
+            if not value:
+                problems.append(f"{name} is required")
+            elif "\n" in value or "\r" in value or len(value) > 500:
+                problems.append(f"{name} must be one line of at most 500 characters")
+        at = values["CR_DECISION_LOG_RETENTION_AUTHORIZED_AT"]
+        if at and not problems:
+            try:
+                datetime.fromisoformat(at.replace("Z", "+00:00"))
+            except ValueError:
+                problems.append("CR_DECISION_LOG_RETENTION_AUTHORIZED_AT must be an ISO-8601 time")
+        if problems:
+            raise RuntimeError(f"CR_DECISION_LOG_MAX_AGE_DAYS={days} is over {DECISION_RETENTION_DEFAULT_DAYS} days and "
+                               "needs a complete authorization (who, when, why): " + "; ".join(problems))
+        by, at, reason = (values[n] for n in _RETENTION_AUTH_ENV)
+        authorization = {"authorized_by": by, "authorized_at": at, "reason": reason}
+    return {"retention_days": days, "authorization": authorization}
+
+
 def _decision_log_for(tenant_id: str, sfx: str):
     """Opt-in evaluation records for a chat tenant (CR_DECISION_LOG=1): decisions and judged outcomes, no learning.
-    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests); records older than
-    CR_DECISION_LOG_MAX_AGE_DAYS (default 30) are purged at start-up."""
+    Needs a secret CR_DECISION_LOG_SALT (contexts are stored only as salted digests). Records older than the retention
+    (``_decision_retention``: 30 days, up to 90 with an authorization) are purged at start-up and at least once an hour
+    while the service runs. The effective retention and its authorization are logged at start-up and shown by
+    /librechat/explain; the salt never is."""
     if not _flag("CR_DECISION_LOG"):
         return None
     salt = os.getenv("CR_DECISION_LOG_SALT", "")
     if not salt:
         raise RuntimeError("CR_DECISION_LOG=1 needs CR_DECISION_LOG_SALT: decision records keep contexts only as salted digests")
-    days = float(os.getenv("CR_DECISION_LOG_MAX_AGE_DAYS", "30"))
-    if not days > 0:
-        raise RuntimeError("CR_DECISION_LOG_MAX_AGE_DAYS must be a positive number of days")
+    retention = _decision_retention()
     from ..optimizer.decision_log import DecisionLog, JsonlDecisionStore
-    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=days * 86400)
+    max_age_s = retention["retention_days"] * 86400
+    store = JsonlDecisionStore(str(fleet.home / f"librechat_decisions{sfx}.jsonl"), max_age_s=max_age_s)
     store.purge_expired()
-    return DecisionLog(store, tenant=tenant_id, salt=salt)
+    sink = _RetainedDecisionStore(store, every_s=min(3600.0, max_age_s))
+    sink.retention = retention
+    auth = retention["authorization"]
+    import logging
+    logging.getLogger("context_runtime.decision_log").warning(
+        "evaluation records on for tenant %s: kept %d days%s", tenant_id, retention["retention_days"],
+        f" (authorized by {auth['authorized_by']} at {auth['authorized_at']}: {auth['reason']})" if auth else "")
+    return DecisionLog(sink, tenant=tenant_id, salt=salt)
 
 
 # ── DSpark-inspired opt-in: score calibration + load-aware depth (all default-off) ──

@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Fixed
+- The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
+  Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
+  They are now purged at least once an hour.
+- The retention of those records follows a fixed policy: 30 days by default, up to 90 days only with a complete
+  authorization (`CR_DECISION_LOG_RETENTION_AUTHORIZED_BY`, `_AUTHORIZED_AT` as ISO-8601, `CR_DECISION_LOG_RETENTION_REASON`),
+  never more. The control plane refuses to start with a retention over 90 days, over 30 days without the authorization,
+  or one that is not a whole positive number of days. Before, any number was accepted, including an unbounded one. The
+  effective retention and its authorization are logged at start-up and shown in `/librechat/explain` under
+  `reward.decision_log`.
 - The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
   stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
   turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant
