@@ -32,6 +32,7 @@ from .security import (
     authorize,
     credential_from_headers,
     env_flag,
+    may_learn,
     parse_tenant_keys,
     resolve_corpus_dir,
     upstream_api_url,
@@ -59,7 +60,9 @@ def require_api_key(request: Request) -> None:
 # copy of this one, so a new route cannot ship open by accident.
 #
 #   PUBLIC  no credential. Only GET /health, which answers {"status": "ok"} and nothing else.
-#   READER  the control-plane key or a tenant key from CR_TENANT_KEYS (tenant-scoped reads and chat).
+#   READER  the control-plane key or a tenant key from CR_TENANT_KEYS (tenant-scoped reads and chat). A request changes
+#           learned state only when its credential may learn (security.may_learn: the control-plane key, or a key listed
+#           in CR_LEARNING_KEYS); for any other credential the request runs as if learning were frozen.
 #   ADMIN   the control-plane key (CONTEXT_RUNTIME_API_KEY / AGENTIC_OS_API_KEY) only.
 #
 # With the credential a class needs not configured on the server, every caller gets 503.
@@ -85,9 +88,11 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("POST", "/dispatch"): Access.ADMIN,
     ("GET", "/jobs/{job_id}"): Access.ADMIN,
     # narrow memory service (bi-temporal fact store, for an external consumer over HTTP)
+    # The fact store's namespaces are free-form names chosen by whoever writes, with no relation to a corpus tenant, so a
+    # tenant key cannot be scoped to some of them: reading is for the control-plane key only, like writing.
     ("POST", "/memory/fact"): Access.ADMIN,
-    ("GET", "/memory/fact"): Access.READER,
-    ("GET", "/memory/changes"): Access.READER,
+    ("GET", "/memory/fact"): Access.ADMIN,
+    ("GET", "/memory/changes"): Access.ADMIN,
     ("POST", "/agent/run"): Access.ADMIN,
     ("POST", "/agent/outcome"): Access.ADMIN,
     ("GET", "/agent/policy/{module}"): Access.ADMIN,
@@ -162,7 +167,11 @@ class AccessGate:
         if denied is not None:
             await JSONResponse({"detail": denied[1]}, status_code=denied[0])(scope, receive, send)
             return
-        await self.app(scope, receive, send)
+        # Learning is authorized by the credential, not only by the learning switches: a read-only caller's request runs
+        # as if learning were frozen, including the learning it queues (see _submit_learn).
+        from ..integrations.bandit import request_learning
+        with request_learning(access is not None and may_learn(credential_from_headers(headers))):
+            await self.app(scope, receive, send)
 
 
 def _build() -> Fleet:
@@ -625,7 +634,7 @@ def memory_write_fact(req: MemoryFactRequest) -> dict:
             "recorded_at": fact.recorded_at, "meta": fact.meta}
 
 
-@app.get("/memory/fact")
+@app.get("/memory/fact", dependencies=[Depends(require_api_key)])
 def memory_read_fact(namespace: str = "default", query: str = "", k: int = 5,
                       at: str | None = None, known_at: str | None = None) -> list[dict]:
     """Point-in-time fact query. ``at`` omitted returns current (not-yet-superseded) facts;
@@ -636,7 +645,7 @@ def memory_read_fact(namespace: str = "default", query: str = "", k: int = 5,
     return [asdict(h) for h in hits]
 
 
-@app.get("/memory/changes")
+@app.get("/memory/changes", dependencies=[Depends(require_api_key)])
 def memory_changes(namespace: str = "default", query: str = "", since: str = "",
                     until: str = "", k: int = 20) -> list[dict]:
     """"What changed, and when?" — a thin pass-through to ``TemporalStore.changes``."""
@@ -1880,7 +1889,15 @@ _pending_learn: set = set()   # in-flight learning futures (for drain / graceful
 
 
 def _submit_learn(fn, *args) -> None:
-    fut = _LEARN_POOL.submit(fn, *args)
+    """Queue learning work. It runs with the learning authorization of the request that queued it: a pool thread does
+    not inherit the request's context, so the decision is captured here and applied around the job."""
+    from ..integrations.bandit import request_learning, request_may_learn
+    allowed = request_may_learn()
+
+    def job():
+        with request_learning(allowed):
+            return fn(*args)
+    fut = _LEARN_POOL.submit(job)
     _pending_learn.add(fut)
     fut.add_done_callback(_pending_learn.discard)
 
@@ -2017,7 +2034,12 @@ def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str) -> None
 
 def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx) -> None:
     """The learning half of a chat turn — off the response path. Infers implicit feedback,
-    runs the (possibly LLM) judge, and records the reward (bandit update + persist)."""
+    runs the (possibly LLM) judge, and records the reward (bandit update + persist). For a caller that may not learn it
+    learns nothing: with evaluation records on, the outcome is still recorded; without them there is nothing to do, and
+    no judge model is called."""
+    from ..integrations.bandit import request_may_learn
+    if not request_may_learn() and tenant.decision_log is None:
+        return
     try:
         _infer_feedback(tenant, req, request_text)               # native implicit reward (primary)
         tenant.annotate_relevance(request_text, ctx.hits)        # per-passage calibration labels (opt-in)

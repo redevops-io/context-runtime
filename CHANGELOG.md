@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Security
+- A read-only credential can no longer change learned state. A chat or retrieval request made with a tenant key from
+  `CR_TENANT_KEYS` used to update the bandit policy, the quality ledger, the cost-model statistics and the calibration
+  rows whenever learning was on (`CR_LEARNING_FROZEN=0`, for example in adaptive research). Learning is now authorized by
+  the credential as well as by the switches: only the control-plane key, and keys listed in the new `CR_LEARNING_KEYS`,
+  may change learned state. Any other request runs as if learning were frozen, and so does the background learning it
+  queues. Evaluation records (`CR_DECISION_LOG`) are written as before. A deployment that runs research over traffic
+  carrying a tenant key must now list that key in `CR_LEARNING_KEYS`.
+- `GET /memory/fact` and `GET /memory/changes` need the control-plane key. They were `reader` routes, so any tenant key
+  could read every fact-store namespace, including one written for another consumer. The fact store's namespaces are not
+  tied to tenants, so a tenant key cannot be scoped to some of them; it is now refused (`401`). Writing already needed the
+  control-plane key.
+
 ### Fixed
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.

@@ -113,7 +113,10 @@ curl -s localhost:8092/librechat/compare -H 'content-type: application/json' \
   and the LLM judge are off, and no learned file already on the `cr_data` volume is read or changed. **Shadow
   evaluation** adds `CR_DECISION_LOG=1` with a secret `CR_DECISION_LOG_SALT` (records only, no policy update).
   **Adaptive research** is an explicit opt-in: `CR_QUALITY_ROUTING=1`, `CR_LLM_JUDGE=1`, `CR_LEARNING_FROZEN=0`. To start
-  research from a clean slate without deleting anything, set `CR_STATE_DIR` to a new directory on the volume. Set these
+  research from a clean slate without deleting anything, set `CR_STATE_DIR` to a new directory on the volume. Learning
+  also needs a credential that may learn: the control-plane key, or a key listed in `CR_LEARNING_KEYS`. The public read
+  key is read-only in every mode, so research over the public chat means listing the key the proxy adds in
+  `CR_LEARNING_KEYS`, an explicit decision. Set these
   in the rendered `.env` and recreate the `contextruntime` service. Details, what each mode reads and writes, and the
   privacy rules for the records: [docs/chat-demo-learning-modes.md](../../docs/chat-demo-learning-modes.md).
 - Mixed-model routing cleanliness is tunable via `CR_ROUTE_MARGIN` (default `0.15`, coverage

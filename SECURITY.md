@@ -47,13 +47,22 @@ present a configured credential.
 |---|---|---|
 | public | none | `GET /health` |
 | reader | the control-plane key, or a tenant key from `CR_TENANT_KEYS` | `POST /librechat/retrieve`, `/librechat/compare`, `/librechat/explain`; `GET /librechat/image`, `/librechat/policy`; `GET /v1/models`; `POST /v1/chat/completions` |
-| admin | the control-plane key | every other route: `/`, `/overview`, `/modules`, `/status`, `/api/fleet`, `/notify/status`, `/m/*`, `/up`, `/down`, `/approvals` (read and decide), `/dispatch`, `/jobs/*`, `/agent/*`, `/vibex/*`, `/librechat/ingest`, `/librechat/judge`, `/librechat/feedback`, `/librechat/chat` |
+| admin | the control-plane key | every other route: `/`, `/overview`, `/modules`, `/status`, `/api/fleet`, `/notify/status`, `/m/*`, `/up`, `/down`, `/approvals` (read and decide), `/dispatch`, `/jobs/*`, `/agent/*`, `/vibex/*`, `/memory/fact` (read and write), `/memory/changes`, `/librechat/ingest`, `/librechat/judge`, `/librechat/feedback`, `/librechat/chat` |
 
 - **Tenant keys.** `CR_TENANT_KEYS="key1=tenantA,tenantB;key2=*"` binds a credential to corpus tenants. A tenant key is accepted on `reader` routes only,
   for the tenants it is bound to (`403` for others); it never opens an `admin` route. The control-plane key is accepted on `reader` routes too; for
   choosing a tenant it counts as any credential that is not listed in `CR_TENANT_KEYS` and so reaches the default tenant only, unless it is also
   listed there (for example `ADMIN_KEY=*`) or `CR_ALLOW_ANONYMOUS_TENANTS=1` lets every authenticated caller use every tenant. That flag never
   lets a caller without a credential in. With only tenant keys configured, `admin` routes answer `503`.
+- **The fact store is not tenant-scoped.** `/memory/fact` and `/memory/changes` take a free-form `namespace` chosen by the writer, with
+  no relation to a corpus tenant, so a tenant key cannot be limited to some namespaces. Reading them needs the control-plane key, like
+  writing; a tenant key gets `401` whatever namespace it names.
+- **Learning needs a credential that may learn.** A request changes learned state (the bandit policy, the quality ledger, the
+  cost-model statistics, calibration rows) only when its credential is the control-plane key or is listed in `CR_LEARNING_KEYS`
+  (`;`-separated). Any other credential, such as a tenant key, runs as if `CR_LEARNING_FROZEN=1` were set for that request, whatever
+  the learning switches say, and so does the background learning it queues. `CR_LEARNING_KEYS` changes nothing else: a key listed
+  there still needs `CR_TENANT_KEYS` for its tenants and never opens an `admin` route. Evaluation records (`CR_DECISION_LOG`) are
+  not learned state and are written as before. Details: [docs/chat-demo-learning-modes.md](docs/chat-demo-learning-modes.md).
 - **Ingestion.** `POST /librechat/ingest` indexes only a directory inside `CONTEXT_RUNTIME_CORPUS_ROOT`. Name it with `{"corpus": "<directory under the root>"}`
   (older clients may send `{"path": "<path relative to the root>"}`). With no root configured, ingestion is disabled (`503`). Absolute paths, `..`, hidden
   names, backslashes, `%` and control characters are refused (`400`), and so is a directory that resolves outside the root or a corpus that contains a

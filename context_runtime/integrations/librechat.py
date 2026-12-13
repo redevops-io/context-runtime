@@ -562,6 +562,9 @@ class LibreChatTenant:
         calibration-log write carries per-passage relevance instead of a weak query label."""
         if self.passage_judge is None or not hits:
             return
+        from .bandit import request_may_learn
+        if not request_may_learn():          # the labels feed calibration only: nothing to do for a caller that may not learn
+            return
         try:
             labels = self.passage_judge(request, hits)
             for h, r in zip(hits, labels):
@@ -672,6 +675,9 @@ class LibreChatTenant:
         from. Per-passage labels are used when a passage judge annotated the hits (h.meta
         ['rel']); otherwise the per-query judge score is the weak label (fit() falls back)."""
         if self.calib_log is None or not hits:
+            return
+        from .bandit import request_may_learn
+        if not request_may_learn():          # calibration rows are learning input: a caller that may not learn adds none
             return
         rows = [{"chunk_id": h.chunk_id, "score": round(float(h.score), 6),
                  "rel": h.meta.get("rel")} for h in hits]
