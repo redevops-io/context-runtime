@@ -18,7 +18,11 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass
 
+from typing import NamedTuple
+
 from ..adapters.store_inmemory import InMemoryStore
+from ..learning.scope import LearningScope, scope_ref_of
+from ..optimizer.decision_log import PendingOutcomes
 from ..runtime.runtime import ContextRuntime
 from ..types import Goal, Hit, Plan, Trace
 from .bandit import EpsilonGreedyBandit
@@ -132,6 +136,9 @@ def llm_judge(model) -> Judge:
             if (result.text or "").strip():
                 return _parse_score(result.text)
         return 0.0
+    tiers = getattr(model, "tiers", None)
+    names = sorted({getattr(t, "model", "") for t in tiers.values()}) if isinstance(tiers, dict) else []
+    _judge.judge_id = "llm:" + (",".join(n for n in names if n) or type(model).__name__)   # part of the reward definition
     return _judge
 
 
@@ -226,6 +233,70 @@ class ChatContext:
     probs: tuple[float, ...] = ()   # calibrated P(relevant) per hit (() when uncalibrated)
     max_p_rel: float = 1.0          # confidence of the best hit (1.0 when uncalibrated)
     abstain: bool = False           # best hit below the abstain threshold → too weak to answer
+    decision_id: str | None = None  # what an outcome for this retrieval names (record_outcome)
+
+
+# ──────────────────────────── outcomes: kinds, scope, reward definition ────────────────────────────
+
+#: Outcome kinds, lowest precedence first. One reward per decision: the outcome of its highest-precedence kind decides it.
+#: A judge's score bootstraps; an implicit user signal (kept, regenerated, copied, ...) is the app's native outcome; an
+#: explicit rating (thumbs) is the user's own word.
+OUTCOME_KINDS = ("judge", "implicit", "explicit")
+EXPLICIT_SIGNALS = frozenset({"thumbs_up", "thumbs_down"})
+#: Versions of what the strategies mean and of how a reward is computed. A change to either is a new learning scope.
+STRATEGY_VERSION = "librechat-strategy/1"
+REWARD_VERSION = "librechat-reward/1"
+
+
+def signal_kind(signal: str) -> str:
+    """The outcome kind of an implicit or explicit user signal."""
+    return "explicit" if signal in EXPLICIT_SIGNALS else "implicit"
+
+
+def judge_id(judge) -> str:
+    """A stable name for a judge, for the reward definition: its ``judge_id`` attribute, else its qualified name."""
+    jid = getattr(judge, "judge_id", None)
+    if isinstance(jid, str) and jid:
+        return jid
+    return f"{getattr(judge, '__module__', '?')}.{getattr(judge, '__qualname__', type(judge).__name__)}"
+
+
+class Outcome(NamedTuple):
+    """What ``record_outcome`` / ``correct_outcome`` / ``revoke_outcome`` did. ``reward``: the reward the reported outcome
+    maps to (None for a revocation or an unknown decision). ``event``: ``observed``, ``duplicate``, ``corrected``,
+    ``revoked``, or ``unknown`` (no open decision by that id: never served, out of its window, or from before a restart).
+    ``learned``: whether learned state changed."""
+    decision_id: str | None
+    kind: str | None
+    reward: float | None
+    event: str
+    learned: bool
+
+
+@dataclass(frozen=True)
+class _Served:
+    """What a late outcome needs: the decision's plan, arm, hits and the exact (scoped) context it was chosen in."""
+    plan: Plan
+    strategy: RetrievalStrategy
+    hits: tuple[Hit, ...]
+    ctx_key: str
+    abstained: bool
+    logged: bool
+    text_key: str
+    scope: LearningScope | None
+
+
+@dataclass(frozen=True)
+class _Applied:
+    """The observation a decision currently contributes to the learners."""
+    kind: str
+    score: float
+    quality: float
+    cost: float
+    reward: float
+    seq: int | None
+    quality_observed: bool
+    quality_generation: int = 0
 
 
 class LibreChatTenant:
@@ -242,16 +313,24 @@ class LibreChatTenant:
                  abstain_threshold: float | None = None, reward_beta: float = 0.0,
                  query_classifier=None, quality_ledger=None, quality_routing: bool = False,
                  quality_min_samples: int = 3, fixed_strategy: RetrievalStrategy | None = None,
-                 decision_log=None):
+                 decision_log=None, scope: LearningScope | None = None, outcome_window_s: float = 7 * 86400.0,
+                 max_open_decisions: int = 10_000, learned_max_age_s: float | None = None):
         self.runtime = runtime or ContextRuntime.default([])
         self.retriever = retriever or InMemoryStore([])
         # optional query rewrite applied to the RETRIEVAL query only (e.g. cross-language
         # expansion). Planning, learning keys, and the answer keep the original request.
         self.query_expander = query_expander
+        # scope (learning.scope.LearningScope, opt-in): what learned values are valid for. When set, every context this
+        # tenant learns or reads is keyed by the effective scope (learning_scope()), which also folds in this tenant's
+        # strategies, its ingested corpus and its reward definition, so a change to any of them starts from no evidence.
+        self.scope = scope
+        self._corpus_parts: list[str] = []
         if corpus_dir:
             self.retriever.index(corpus_dir)
+            self._note_corpus(corpus_dir)
         self.strategies = strategies
-        self.bandit = bandit or EpsilonGreedyBandit(strategies, epsilon=0.12, persist_path=persist_path)
+        self.bandit = bandit or EpsilonGreedyBandit(strategies, epsilon=0.12, persist_path=persist_path,
+                                                    max_age_s=learned_max_age_s)
         self.judge = judge or heuristic_judge
         # ── opt-in machinery (all None/False ⇒ exact legacy behaviour) ──
         self.calibration = calibration        # score→P(relevant) map, applied at retrieve time
@@ -280,24 +359,66 @@ class LibreChatTenant:
         # per judgment or feedback, joined by a random id. Records only: it changes no choice and learns nothing, and the
         # kill switch does not stop it, so a frozen tenant can still be evaluated offline (see docs/chat-demo-learning-modes.md).
         self.decision_log = decision_log
-        self._decisions: dict[str, tuple[str, bool]] = {}   # request key -> (decision id, abstained)
-        # pending/last hold everything a later reward needs: plan, arm, hits (for calibration
-        # logging), and the exact bandit context used at select time (so update matches).
-        self._pending: dict[str, tuple[Plan, RetrievalStrategy, tuple[Hit, ...], str]] = {}
-        self._last: dict[str, tuple[Plan, RetrievalStrategy, tuple[Hit, ...], str]] = {}
+        # Outcomes join to the decision they are about by its id (ChatContext.decision_id), never by request text. Each
+        # served decision stays open for outcomes for outcome_window_s (late arrival); see record_outcome.
+        self.outcomes = PendingOutcomes(kinds=OUTCOME_KINDS, window_s=outcome_window_s, max_decisions=max_open_decisions,
+                                        on_expire=self._on_expire)
+        # request text digest -> the open decisions served for it, oldest first: only for the text-based entry points
+        # (record_feedback / record_judgment), which name the latest decision for that text. Bounded like the outcomes.
+        from collections import OrderedDict
+        self._by_text: OrderedDict[str, list[str]] = OrderedDict()
         import threading
-        self._maps_lock = threading.Lock()   # guards _pending/_last (FastAPI threadpool)
+        self._maps_lock = threading.Lock()   # guards _by_text (FastAPI threadpool)
+        if self.quality_ledger is not None and getattr(self.bandit, "on_expire", None) is None:
+            self.bandit.on_expire = self.quality_ledger.forget      # retention: the ledger forgets what the bandit does
 
     def ingest(self, corpus_dir: str) -> dict:
-        """Index (more of) the corpus into the retriever."""
-        return self.retriever.index(corpus_dir)
+        """Index (more of) the corpus into the retriever. For a scoped tenant the corpus is part of the learning scope,
+        so what is learned from now on is kept apart from what was learned on the corpus before."""
+        out = self.retriever.index(corpus_dir)
+        self._note_corpus(corpus_dir)
+        return out
+
+    def _note_corpus(self, corpus_dir: str) -> None:
+        if self.scope is not None:
+            from ..learning.scope import corpus_manifest_digest
+            self._corpus_parts.append(corpus_manifest_digest(corpus_dir))
+
+    def reward_definition(self) -> dict:
+        """Everything the reward of an outcome depends on, besides the outcome itself: a change here is a new scope."""
+        from ..learning.scope import digest_obj
+        return {"version": REWARD_VERSION, "cost_lambda": COST_LAMBDA, "beta": self.reward_beta,
+                "signals": SIGNAL_REWARDS, "kinds": OUTCOME_KINDS, "judge": judge_id(self.judge),
+                "calibration": digest_obj(self.calibration.to_dict()) if self.calibration is not None else None,
+                "costs": [(s.key, round(s.cost_units(), 6)) for s in self.strategies]}
+
+    def learning_scope(self) -> LearningScope | None:
+        """The scope this tenant learns and reads in now: the configured scope with its strategy, corpus and reward
+        components extended by this tenant's own (declared strategies, ingested corpus manifests, reward definition), and
+        narrowed by ``learning.scope.authorization_boundary`` when the current work runs inside one. None when unscoped."""
+        if self.scope is None:
+            return None
+        from dataclasses import replace
+
+        from ..learning.scope import digest_obj
+        s = replace(self.scope,
+                    strategy=digest_obj([self.scope.strategy, STRATEGY_VERSION, [s.key for s in self.strategies]]),
+                    corpus=digest_obj([self.scope.corpus, *self._corpus_parts]),
+                    reward=digest_obj([self.scope.reward, self.reward_definition()]))
+        return s.narrowed()
 
     def _select_ctx(self, plan: Plan, request: str | None = None) -> str:
         """The bandit context. Load-aware mode appends a coarse load band so the policy
         learns load-conditioned depth (shallow arms when busy, deep when idle); the
         multimodal classifier appends a query-type axis so it can learn method-per-modality
         (chart→image, timestamp→video). Both reuse the existing bandit rather than a second
-        selector that would fight it — they just make the context key richer."""
+        selector that would fight it — they just make the context key richer. A scoped tenant prefixes the key with
+        its learning scope's ref (learning.scope), so evidence from another scope is never read or updated."""
+        from ..learning.scope import scoped_context
+        return scoped_context(self.learning_scope(), self._context_label(plan, request))
+
+    def _context_label(self, plan: Plan, request: str | None = None) -> str:
+        """The unscoped context: intent bucket, then the optional query-type and load-band axes."""
         parts = [plan.intent.bucket]
         if self.query_classifier is not None and request is not None:
             try:
@@ -352,7 +473,9 @@ class LibreChatTenant:
         """Plan the request, let the bandit pick a strategy, and retrieve context.
         No judging yet — call record_feedback (native signal) or record_judgment (bootstrap)."""
         plan = self.runtime.plan(Goal(text=request))
-        ctx_key = self._select_ctx(plan, request)
+        from ..learning.scope import scoped_context
+        scope = self.learning_scope()
+        ctx_key = scoped_context(scope, self._context_label(plan, request))
         strategy, mode, p, p_candidate = self._select_logged(ctx_key)
         rq = self._expand(request)
         hits = tuple(self.retriever.search(rq, k=strategy.final_k, method=strategy.method))
@@ -373,17 +496,19 @@ class LibreChatTenant:
 
         context = "\n\n".join(f"[{i+1}] {h.text}" for i, h in enumerate(hits))
         key = self._key(request)
-        decision = (self._log_decision(ctx_key, strategy, abstain, mode=mode, p=p, p_candidate=p_candidate)
-                    if self.decision_log is not None else None)
+        logged = (self._log_decision(ctx_key, strategy, abstain, mode=mode, p=p, p_candidate=p_candidate)
+                  if self.decision_log is not None else None)
+        import secrets
+        decision_id = logged[0] if logged is not None else "d-" + secrets.token_hex(12)
+        self.outcomes.track(decision_id, _Served(plan, strategy, hits, ctx_key, bool(abstain), logged is not None, key, scope))
         with self._maps_lock:
-            self._pending[key] = (plan, strategy, hits, ctx_key)
-            self._last[key] = (plan, strategy, hits, ctx_key)   # persists for late implicit feedback
-            if decision is not None:
-                if len(self._decisions) > 4096:
-                    self._decisions.clear()
-                self._decisions[key] = decision
+            ids = self._by_text.pop(key, [])
+            ids.append(decision_id)
+            self._by_text[key] = ids[-8:]                       # the most recent few servings of the same text
+            while len(self._by_text) > self.outcomes.max_decisions:
+                self._by_text.popitem(last=False)
         return ChatContext(request, strategy, hits, context, plan,
-                           probs=probs, max_p_rel=max_p, abstain=abstain)
+                           probs=probs, max_p_rel=max_p, abstain=abstain, decision_id=decision_id)
 
     def _calibrate(self, strategy: RetrievalStrategy,
                             hits: tuple[Hit, ...]) -> tuple[tuple[float, ...], float, bool]:
@@ -576,7 +701,9 @@ class LibreChatTenant:
         return {
             "request": request, "intent_bucket": bucket,
             "knowledge_representation": getattr(plan.intent, "representation", "document"),
-            "query_type": qtype, "context_key": ctx_key,
+            # context_key is the context label, as before scoping; the learning scope it is read in is its own field
+            "query_type": qtype, "context_key": self._context_label(plan, request),
+            "scope_ref": scope_ref_of(ctx_key),
             # EXPLAIN executes nothing: "chosen" is what the current policy would serve (frozen or learned), never an
             # exploratory draw; every other candidate is a hypothetical alternative, not executed.
             "decision": {"chosen": {"key": chosen.key, "method": chosen.method,
@@ -613,40 +740,173 @@ class LibreChatTenant:
         except Exception:
             pass
 
-    def record_feedback(self, request: str, signal: str) -> float:
+    def record_feedback(self, request: str, signal: str, *, decision_id: str | None = None,
+                        before: str | None = None) -> float:
         """Learn from an IMPLICIT user action (kept / regenerated / thumbs_up / …) — the
         app's NATIVE success signal. This is the primary online reward (cheaper, truer, and
-        deterministic vs. an LLM judge, which is now only a cold-start bootstrap)."""
-        with self._maps_lock:
-            entry = self._last.get(self._key(request))
-        if entry is None:
-            return 0.0
-        plan, strategy, hits, ctx_key = entry
-        from ..learning.ledger import default_provenance
-        # the signal's NAME only, and only a known one: what a client sends is not copied into the ledger
-        with default_provenance(source=f"librechat-feedback:{signal if signal in SIGNAL_REWARDS else 'unknown'}"):
-            return self._learn(request, plan, strategy, SIGNAL_REWARDS.get(signal, 0.5), hits, ctx_key)
+        deterministic vs. an LLM judge, which is now only a cold-start bootstrap).
 
-    def _learn(self, request: str, plan: Plan, strategy: RetrievalStrategy, score: float,
-               hits: tuple[Hit, ...] = (), ctx_key: str | None = None) -> float:
-        ctx = ctx_key or plan.intent.bucket
-        quality, cost_norm, reward = reward_components(
-            score, strategy, self.strategies, rel_signal=self._served_relevance(hits), beta=self.reward_beta)
-        from ..learning.ledger import default_provenance
-        with default_provenance(source="librechat-score"):      # a caller that did not say more (the judge path names itself)
-            self.bandit.update(ctx, strategy, reward)            # refused (and counted) while frozen
-        self._log_outcome(request, reward)                       # evaluation record (opt-in): never learns
-        self._log_calibration(plan, strategy, score, hits)
-        if self.bandit.is_frozen:
-            # The kill switch stops every learned value this tenant feeds, not only the bandit's: the quality ledger and the
-            # cost-model statistics are left exactly as they were, in memory and on disk.
-            return reward
-        if self.quality_ledger is not None:   # keep quality apart from cost, for routing + EXPLAIN
-            self.quality_ledger.observe(ctx, strategy.key, quality, cost_norm)
-        self.runtime.estimator.observe(plan, Trace(
-            plan_id=plan.id, goal_text=request, actual_tokens=strategy.final_k * 200,
-            verification_passed=score >= 0.6))
-        return reward
+        The outcome joins to ``decision_id`` when given. Otherwise to the latest open decision served for ``request``
+        (``decision_for``), or the latest one before ``before``. Returns the reward the signal maps to, or 0.0 when
+        there is no such decision."""
+        did = decision_id or self.decision_for(request, before=before)
+        if did is None:
+            return 0.0
+        # the signal's NAME only, and only a known one: what a client sends is not copied into the ledger
+        name = signal if signal in SIGNAL_REWARDS else "unknown"
+        out = self.record_outcome(did, signal_kind(signal), SIGNAL_REWARDS.get(signal, 0.5),
+                                  source=f"librechat-feedback:{name}")
+        return out.reward if out.reward is not None else 0.0
+
+    def decision_for(self, request: str, *, before: str | None = None) -> str | None:
+        """The latest open decision served for this request text, or the latest one served before decision ``before``.
+        For entry points that only have the text (LibreChat's implicit signals); everything else should name the
+        decision id. Two callers sending the same text share these decisions."""
+        with self._maps_lock:
+            ids = list(self._by_text.get(self._key(request), ()))
+        if before is not None:
+            ids = ids[:ids.index(before)] if before in ids else []
+        for did in reversed(ids):
+            with self.outcomes.hold(did) as entry:
+                if entry is not None:
+                    return did
+        return None
+
+    # ── outcomes: idempotent per decision and kind, late, corrected or revoked ──
+    def record_outcome(self, decision_id: str, kind: str, score: float, *, source: str | None = None,
+                       correction: bool = False) -> Outcome:
+        """Report an outcome of ``kind`` (``OUTCOME_KINDS``) with a score in [0, 1] for decision ``decision_id``.
+
+        One reward per decision: the learners hold one observation for it, from its highest-precedence outcome kind.
+        - The same outcome again changes nothing (``duplicate``).
+        - A new value of a kind already reported replaces it (``corrected``); ``correction=True`` says that is intended,
+          and refuses when there is nothing of that kind to correct.
+        - An outcome of a lower kind than the one deciding is recorded and changes nothing until that one is revoked.
+        - Pending is not zero: nothing is learned for a decision until an outcome arrives, and an outcome may arrive
+          late, in any order, while the decision is open (``outcome_window_s``).
+        Replacing an observation takes the old one back out of the bandit and the quality ledger (``retract``) before the
+        new one goes in. While learning is frozen nothing is taken out or put in; every outcome is still recorded for
+        the decision, and the next outcome under learning applies the decision's current reward."""
+        if kind not in OUTCOME_KINDS:
+            raise ValueError(f"unknown outcome kind {kind!r}; one of {OUTCOME_KINDS}")
+        if isinstance(score, bool) or not isinstance(score, (int, float)) or not (0.0 <= float(score) <= 1.0):
+            raise ValueError("an outcome score is a number in [0, 1]")
+        score = float(score)
+        with self.outcomes.hold(decision_id) as entry:
+            if entry is None:
+                return Outcome(decision_id, kind, None, "unknown", False)
+            served: _Served = entry.payload
+            prev = entry.outcomes.get(kind)
+            if correction and prev is None:
+                raise ValueError(f"decision {decision_id} has no {kind} outcome to correct")
+            event = "observed" if prev is None else ("duplicate" if prev == score else "corrected")
+            entry.outcomes[kind] = score
+            src = source or f"librechat-{kind}"
+            from ..learning.ledger import default_provenance
+            with default_provenance(source=src):
+                learned = self._reconcile(entry)
+            if event == "observed":
+                self._log_calibration(served.plan, served.strategy, score, served.hits)
+            self._log_outcome(entry, event, kind, src)
+            reward = reward_components(score, served.strategy, self.strategies,
+                                       rel_signal=self._served_relevance(served.hits), beta=self.reward_beta)[2]
+            return Outcome(decision_id, kind, reward, event, learned)
+
+    def correct_outcome(self, decision_id: str, kind: str, score: float, *, source: str = "correction") -> Outcome:
+        """Replace the earlier ``kind`` outcome of a decision with ``score``; the learners take the old observation out
+        and put the new one in (when that kind decides the decision's reward)."""
+        return self.record_outcome(decision_id, kind, score, source=source, correction=True)
+
+    def revoke_outcome(self, decision_id: str, kind: str | None = None, *, source: str = "revocation") -> Outcome:
+        """Withdraw a decision's ``kind`` outcome, or all of them. The learners take the observation back out; the
+        decision's reward falls back to its next remaining outcome, or it is pending again."""
+        if kind is not None and kind not in OUTCOME_KINDS:
+            raise ValueError(f"unknown outcome kind {kind!r}; one of {OUTCOME_KINDS}")
+        with self.outcomes.hold(decision_id) as entry:
+            if entry is None:
+                return Outcome(decision_id, kind, None, "unknown", False)
+            gone = [k for k in ([kind] if kind else list(entry.outcomes)) if entry.outcomes.pop(k, None) is not None]
+            if not gone:
+                return Outcome(decision_id, kind, None, "duplicate", False)
+            from ..learning.ledger import default_provenance
+            with default_provenance(source=source):
+                learned = self._reconcile(entry)
+            self._log_outcome(entry, "revoked", kind or "all", source)
+            return Outcome(decision_id, kind, None, "revoked", learned)
+
+    def _reconcile(self, entry) -> bool:
+        """Make the learners hold exactly the decision's current reward (its deciding outcome), or nothing. Returns
+        whether learned state changed. A frozen learner refuses (and counts) the change; it is retried with the next
+        outcome for the decision. An observation already removed by someone else (an operator's reset or rollback, or
+        retention) is not taken out again: that would remove later evidence in its place."""
+        served: _Served = entry.payload
+        target = entry.deciding(OUTCOME_KINDS)
+        have: _Applied | None = entry.applied
+        if target is None:
+            want = None
+        else:
+            q, c, r = reward_components(target[1], served.strategy, self.strategies,
+                                        rel_signal=self._served_relevance(served.hits), beta=self.reward_beta)
+            want = (target[0], target[1], q, c, r)
+        if have is not None and want is not None and (have.kind, have.score) == want[:2]:
+            return False
+        if have is None and want is None:
+            return False
+        ctx, key = served.ctx_key, served.strategy.key
+        changed = False
+        if have is not None:
+            from .bandit import REFUSED, RetractUnsupported
+            if self.bandit.is_frozen:
+                self.bandit.refused_while_frozen += 1              # refused and counted, as an update would be
+                return False
+            try:
+                if have.seq is None or self.bandit.retract(ctx, served.strategy, have.reward, of=have.seq) == REFUSED:
+                    return False                                   # frozen: what is applied stays
+            except RetractUnsupported:
+                import logging
+                logging.getLogger("context_runtime.learning").warning(
+                    "an outcome was corrected or revoked, but this bandit cannot take the earlier observation back "
+                    "(discount > 0 without a persisted ledger); its learned state keeps the earlier observation")
+                return False
+            # RETRACTED, or STALE (already gone: nothing to take out); either way the decision no longer contributes it
+            if have.quality_observed and self.quality_ledger is not None:
+                try:
+                    self.quality_ledger.retract(ctx, key, have.quality, have.cost, generation=have.quality_generation)
+                except ValueError:
+                    pass
+            entry.applied, changed = None, True
+        if want is None:
+            return changed
+        if served.scope is not None:
+            self.bandit.note_scope(served.scope.ref, served.scope.canonical())
+        seq = self.bandit.update(ctx, served.strategy, want[4])     # refused (and counted) while frozen
+        if seq is None:
+            return changed
+        quality_observed, quality_generation = False, 0
+        if self.quality_ledger is not None and not self.bandit.is_frozen:   # keep quality apart from cost
+            quality_generation = self.quality_ledger.generation(ctx)
+            self.quality_ledger.observe(ctx, key, want[2], want[3])
+            quality_observed = True
+        entry.applied = _Applied(want[0], want[1], want[2], want[3], want[4], seq, quality_observed, quality_generation)
+        if not entry.observed_once:                                # once per decision, not per outcome
+            entry.observed_once = True
+            self.runtime.estimator.observe(served.plan, Trace(
+                plan_id=served.plan.id, goal_text="", actual_tokens=served.strategy.final_k * 200,
+                verification_passed=want[1] >= 0.6))
+        return True
+
+    def _on_expire(self, entry, reason: str) -> None:
+        """A decision left its outcome window (or was evicted): one that never had an outcome is CENSORED in the
+        decision log, never a zero reward. Its learned observation, if any, stays."""
+        served: _Served = entry.payload
+        if self.decision_log is None or not served.logged or entry.outcomes or entry.applied is not None:
+            return
+        from ..optimizer.decision_log import CENSORED
+        try:
+            self.decision_log.outcome(entry.decision_id, CENSORED, reason=reason, abstained=served.abstained,
+                                      event="expired")
+        except Exception:                                       # noqa: BLE001 — a log never breaks serving
+            self.decision_log._emit_failed()
 
     def _log_decision(self, ctx_key: str, strategy: RetrievalStrategy, abstain: bool, *, mode: str | None = None,
                       p: float | None = None, p_candidate: float | None = None) -> tuple[str, bool] | None:
@@ -661,6 +921,8 @@ class LibreChatTenant:
             from ..optimizer.decision_log import policy_version
             from ..optimizer.online import EXACT, P_BASIS, UNAVAILABLE
             frozen = self.bandit.is_frozen
+            ref = scope_ref_of(ctx_key)
+            label = ctx_key.split("|", 1)[1] if ref else ctx_key   # the digest covers the context; the scope is its own field
             eligible = []
             for s in self.strategies:
                 n, mean = self.bandit.value(ctx_key, s.key)
@@ -681,33 +943,39 @@ class LibreChatTenant:
             served = {"arm": strategy.key, "mode": mode, "p": p, "p_candidate": p_candidate,
                       "p_basis": P_BASIS if p is not None else None, "propensity_status": status,
                       "epsilon": self.bandit.epsilon, "discount": self.bandit.discount, "frozen": frozen}
+            if ref:
+                served["scope_ref"] = ref
             version = policy_version({"selector": "LibreChatTenant", "mode": policy, "epsilon": self.bandit.epsilon,
                                       "strategies": [s.key for s in self.strategies]})
             decision_id = log.new_decision_id()
         except Exception:                                       # noqa: BLE001 — a log never breaks serving
             log._emit_failed()
             return None
-        if log.decision(decision_id=decision_id, context=ctx_key, eligible=eligible, served=served,
+        if log.decision(decision_id=decision_id, context=label, eligible=eligible, served=served,
                         policy_version=version):
             return decision_id, bool(abstain)
         return None
 
-    def _log_outcome(self, request: str, reward: float) -> None:
-        """Write an outcome record (UNVERIFIED: a judge or an implicit signal, not a verification) for the decision this
-        request was served under. Nothing is written without a decision log or without a logged decision."""
-        if self.decision_log is None:
+    def _log_outcome(self, entry, event: str, event_kind: str, source: str) -> None:
+        """Write an outcome record (UNVERIFIED: a judge or an implicit signal, not a verification) for a decision this
+        tenant logged. Every record states the decision's outcome as it now stands (its deciding outcome's reward, or
+        PENDING when every outcome was revoked), so the latest record is the decision's outcome; ``event`` and
+        ``event_kind`` say what just happened. Nothing is written without a decision log or a logged decision."""
+        served: _Served = entry.payload
+        if self.decision_log is None or not served.logged:
             return
-        with self._maps_lock:
-            decision = self._decisions.get(self._key(request))
-        if decision is None:
-            return
-        from ..learning.ledger import clean_provenance
-        from ..optimizer.decision_log import UNVERIFIED
-        decision_id, abstained = decision
-        source = clean_provenance(None)["source"]      # the signal's name (e.g. librechat-feedback:kept), never its text
+        from ..optimizer.decision_log import PENDING, UNVERIFIED
+        target = entry.deciding(OUTCOME_KINDS)
         try:
-            self.decision_log.outcome(decision_id, UNVERIFIED, reward=None if abstained else reward,
-                                      abstained=abstained, reason=source)
+            if target is None:
+                self.decision_log.outcome(entry.decision_id, PENDING, abstained=served.abstained, reason=source,
+                                          outcome_kind=None, event=event, event_kind=event_kind)
+                return
+            reward = reward_components(target[1], served.strategy, self.strategies,
+                                       rel_signal=self._served_relevance(served.hits), beta=self.reward_beta)[2]
+            self.decision_log.outcome(entry.decision_id, UNVERIFIED, reward=None if served.abstained else reward,
+                                      abstained=served.abstained, reason=source, outcome_kind=target[0], event=event,
+                                      event_kind=event_kind)
         except Exception:                                       # noqa: BLE001 — a log never breaks serving
             self.decision_log._emit_failed()
 
@@ -735,26 +1003,23 @@ class LibreChatTenant:
         except Exception:
             pass   # logging must never break a chat turn
 
-    def record_judgment(self, request: str, score: float) -> float:
+    def record_judgment(self, request: str, score: float, *, decision_id: str | None = None) -> float:
         """Feed a judged retrieval-quality score (0..1) back — used for the offline
         heuristic/LLM cold-start BOOTSTRAP. Prefer record_feedback (the app's native
-        implicit signal) for online learning."""
-        key = self._key(request)
-        with self._maps_lock:
-            entry = self._pending.pop(key, None) or self._last.get(key)
-        if entry is None:
+        implicit signal) for online learning. Joins to ``decision_id`` when given, else to the latest open decision for
+        ``request``. Returns the reward the score maps to, or 0.0 when there is no such decision."""
+        did = decision_id or self.decision_for(request)
+        if did is None:
             return 0.0
-        plan, strategy, hits, ctx_key = entry
-        from ..learning.ledger import default_provenance
-        with default_provenance(source="librechat-judgment"):
-            return self._learn(request, plan, strategy, score, hits, ctx_key)
+        out = self.record_outcome(did, "judge", max(0.0, min(1.0, float(score))), source="librechat-judgment")
+        return out.reward if out.reward is not None else 0.0
 
     def handle(self, request: str, judge: Judge | None = None) -> tuple[ChatContext, float, float]:
         """Retrieve → judge → learn, in one call. Returns (context, judged_score, reward)."""
         ctx = self.retrieve(request)
         self.annotate_relevance(request, ctx.hits)   # per-passage labels for calibration (opt-in)
         score = (judge or self.judge)(request, ctx.context, ctx.hits)
-        reward = self.record_judgment(request, score)
+        reward = self.record_judgment(request, score, decision_id=ctx.decision_id)
         return ctx, score, reward
 
     def suggest(self, request: str) -> str:
@@ -762,7 +1027,7 @@ class LibreChatTenant:
         if self.fixed_strategy is not None:
             return self.fixed_strategy.key
         plan = self.runtime.plan(Goal(text=request))
-        return self.bandit.policy().get(plan.intent.bucket, "(unlearned)")
+        return self.bandit.policy().get(self._select_ctx(plan, request), "(unlearned)")
 
     def policy(self) -> dict[str, str]:
         """The learned strategy per context. Empty while a fixed strategy is served: no learned value decides then."""

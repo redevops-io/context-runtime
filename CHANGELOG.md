@@ -52,6 +52,31 @@
   - `ContextRuntimeSkillStore.assembled_context` (sidekick) serves the context it builds, so it now calls `decide()`.
 
 ### Fixed
+- The chat tenants' learned evidence is now scoped. The bandit and the quality ledger learned per coarse query bucket
+  only, so a tenant reconfigured with another upstream model, corpus, judge or reward definition went on deciding, and
+  learning, from evidence gathered under the old one. Every tenant the control plane builds now
+  learns in a `LearningScope` (`context_runtime/learning/scope.py`: model fingerprint, prompt, strategy set, workload,
+  corpus digest, authorization boundary, reward definition), and its context keys are prefixed with the scope's ref.
+  Learned files written before this change are kept but never read by a scoped tenant, so `CR_FROZEN_POLICY=learned`
+  over such a file serves the declared strategy order until the scope has learned. New: `CR_LEARNING_MODEL_FINGERPRINT`,
+  `CR_CORPUS_VERSION`.
+- Feedback now has one meaning per decision. A turn could be rewarded up to three times (the judge's score, `kept`, and
+  `kept` again on a resend), all as separate observations, and implicit signals joined to a decision through the request
+  text. `/librechat/retrieve` returns a `decision_id` (except in the standard mode, whose response is unchanged), which
+  `/librechat/judge` and `/librechat/feedback` accept. Each decision has one reward, from its highest-precedence outcome
+  kind (judge < implicit < explicit). A repeat is a no-op, a new value corrects the old one
+  (`LibreChatTenant.correct_outcome`), and `revoke_outcome` withdraws one. Pending is not zero, and outcomes may arrive
+  late and out of order within a window (7 days by default). A decision that closes without one is recorded as
+  `CENSORED`. Outcome records gain `outcome_kind`, `event` and `event_kind`; the schema stays `cr.decision-log/1`. The
+  bandit gains `retract`, and its ledger a `retract` op that `rebuild` honours. Only an observation still in the learned
+  state is retracted: one already removed by an operator's reset or rollback, or by retention, is a counted no-op
+  (`stale_retractions`), so a revocation never takes out later evidence. EXPLAIN keeps `context_key` as it was and
+  shows the scope as `scope_ref`.
+- Learned state is no longer kept forever. A learned context not changed for `CR_LEARNING_MAX_AGE_DAYS` (default 90,
+  at most 365) is forgotten and recorded as a ledger `reset` from source `retention`. The age comes from the ledger,
+  never from the file's modification time. Retention is suspended while frozen, so a frozen policy is served unchanged.
+  `EpsilonGreedyBandit(max_age_s=...)` is off by default outside the control plane. `QualityLedger(frozen=...)` gives
+  the quality ledger an instance kill switch like the bandit's.
 - The chat tenant's ε-greedy draw now records the probability it served with. In learning mode its decision records said
   `p: null`, so no chat log could support an off-policy estimate, although the probability is known: the draw explores
   uniformly over all strategies, the greedy one included, so the greedy one has 1-ε+ε/m and each other ε/m.

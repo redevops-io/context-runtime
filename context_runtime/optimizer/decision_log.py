@@ -21,6 +21,7 @@ sinks with a retention limit and deletion by tenant and by decision id.
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -45,6 +46,10 @@ CENSORED = "CENSORED"
 OUTCOME_STATUSES = (PENDING, UNVERIFIED, VERIFIED_SUCCESS, VERIFIED_FAILURE, CENSORED)
 #: Statuses that may carry a reward. PENDING and CENSORED never do (a missing outcome is not a zero reward).
 _REWARDED = (UNVERIFIED, VERIFIED_SUCCESS, VERIFIED_FAILURE)
+#: What happened to a decision's outcomes in one event (``DecisionLog.outcome(event=...)``): a new outcome was observed, the
+#: same outcome arrived again and changed nothing, an earlier outcome of that kind was corrected (replaced), or it was
+#: revoked (withdrawn), or the decision left the outcome window.
+OUTCOME_EVENTS = ("observed", "duplicate", "corrected", "revoked", "expired")
 
 
 class DecisionSink(Protocol):
@@ -147,12 +152,20 @@ class DecisionLog:
         return self._emit(rec)
 
     def outcome(self, decision_id: str, status: str, *, reward: float | None = None, reason: str | None = None,
-                abstained: bool = False) -> bool:
+                abstained: bool = False, outcome_kind: str | None = None, event: str | None = None,
+                event_kind: str | None = None) -> bool:
         """Emit an outcome record for ``decision_id``. PENDING and CENSORED never carry a reward; CENSORED needs a
         ``reason``; an abstained decision has no served-arm reward. Invalid input raises ``ValueError`` (a caller's
-        defect, raised before anything is written)."""
+        defect, raised before anything is written).
+
+        A selector that reconciles several outcomes per decision (``PendingOutcomes``) writes, on every event, the
+        decision's outcome as it now stands, so the latest record is always the decision's outcome (``outcome_status``
+        and any reader that takes the latest stay right). It then also says which kind of outcome decides it
+        (``outcome_kind``) and what happened (``event``, one of ``OUTCOME_EVENTS``, for an outcome of ``event_kind``)."""
         if status not in OUTCOME_STATUSES:
             raise ValueError(f"unknown outcome status {status!r}")
+        if event is not None and event not in OUTCOME_EVENTS:
+            raise ValueError(f"unknown outcome event {event!r}")
         if status == CENSORED and not reason:
             raise ValueError("a CENSORED outcome needs a reason")
         if reward is not None and (status not in _REWARDED or abstained):
@@ -163,6 +176,8 @@ class DecisionLog:
                "tenant": self.tenant, "status": status, "reward": reward, "abstained": bool(abstained)}
         if reason:
             rec["reason"] = str(reason)
+        if event is not None:
+            rec.update({"outcome_kind": outcome_kind, "event": event, "event_kind": event_kind})
         return self._emit(rec)
 
 
@@ -170,6 +185,111 @@ def policy_version(params: dict) -> str:
     """A digest of the optimizer's parameters and the code version: changes whenever either does."""
     from .. import __version__
     return _digest({"code": __version__, **params})
+
+
+# ── delayed outcomes: the join table ──────────────────────────────────────────────────────────────────────────────────
+
+class PendingDecision:
+    """One decision waiting for outcomes. ``payload``: whatever the selector needs to apply a late outcome (opaque here).
+    ``outcomes``: the latest value of each outcome kind received and not revoked. ``applied``: what the selector has
+    applied to its learner for this decision (opaque here; None when nothing is applied)."""
+
+    __slots__ = ("decision_id", "at", "payload", "outcomes", "applied", "observed_once")
+
+    def __init__(self, decision_id: str, at: float, payload):
+        self.decision_id = decision_id
+        self.at = at
+        self.payload = payload
+        self.outcomes: dict[str, float] = {}
+        self.applied = None
+        self.observed_once = False         # set by the selector after its once-per-decision side effects
+
+    def deciding(self, kinds: tuple[str, ...]) -> tuple[str, float] | None:
+        """The outcome that decides this decision's reward: the one of the highest-precedence kind (latest in
+        ``kinds``) that is present, or None while none is (pending: not a zero)."""
+        for k in reversed(kinds):
+            if k in self.outcomes:
+                return k, self.outcomes[k]
+        return None
+
+
+class PendingOutcomes:
+    """The join table for delayed outcomes, keyed by decision id (never by request content).
+
+    A decision is tracked (``track``) when it is served. Outcomes for it may arrive late and in any order, for ``window_s``
+    seconds; until one arrives the decision is pending, which is not a zero reward. A decision that leaves the window, or
+    is evicted because more than ``max_decisions`` are open, is passed to ``on_expire(decision, reason)``; a selector
+    with a decision log records it as CENSORED there when it never had an outcome. After that, outcomes for its id are
+    refused (``hold`` yields None), so a late outcome can no longer change learned state; use the learner's ledger
+    (rollback) to change it afterwards.
+
+    ``kinds`` orders outcome kinds by precedence, lowest first. Each decision keeps one value per kind; the decision's
+    reward comes from its highest-precedence kind (``PendingDecision.deciding``). In memory: open decisions do not
+    survive a restart, and an outcome for one made before a restart is refused."""
+
+    def __init__(self, *, kinds: tuple[str, ...], window_s: float = 7 * 86400.0, max_decisions: int = 10_000,
+                 clock: Callable[[], float] = time.time, on_expire=None):
+        if not kinds or len(set(kinds)) != len(kinds):
+            raise ValueError("outcome kinds must be a non-empty sequence of distinct names")
+        if not (window_s > 0) or int(max_decisions) < 1:
+            raise ValueError("the outcome window must be positive and max_decisions at least 1")
+        from collections import OrderedDict
+        self.kinds = tuple(kinds)
+        self.window_s = float(window_s)
+        self.max_decisions = int(max_decisions)
+        self.clock = clock
+        self.on_expire = on_expire
+        self._open: OrderedDict[str, PendingDecision] = OrderedDict()
+        self._lock = threading.RLock()
+        self.expired = 0
+        self.evicted = 0
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._open)
+
+    def track(self, decision_id: str, payload) -> PendingDecision:
+        with self._lock:
+            self._purge(self.clock())
+            while len(self._open) >= self.max_decisions:
+                _, old = self._open.popitem(last=False)
+                self.evicted += 1
+                self._expire(old, "evicted")
+            entry = PendingDecision(decision_id, self.clock(), payload)
+            self._open[decision_id] = entry
+            return entry
+
+    @contextlib.contextmanager
+    def hold(self, decision_id: str):
+        """Yield the open decision (or None if it is unknown or out of its window), holding the table's lock, so two
+        outcomes for one decision are reconciled one after the other."""
+        with self._lock:
+            self._purge(self.clock())
+            yield self._open.get(decision_id)
+
+    def purge(self) -> int:
+        with self._lock:
+            return self._purge(self.clock())
+
+    def _purge(self, now: float) -> int:
+        n = 0
+        while self._open:
+            did, entry = next(iter(self._open.items()))
+            if entry.at >= now - self.window_s:
+                break
+            self._open.pop(did)
+            self.expired += 1
+            n += 1
+            self._expire(entry, "outcome window expired")
+        return n
+
+    def _expire(self, entry: PendingDecision, reason: str) -> None:
+        if self.on_expire is None:
+            return
+        try:
+            self.on_expire(entry, reason)
+        except Exception:                                    # noqa: BLE001 — expiry never breaks serving
+            _log.warning("handling an expired decision failed", exc_info=True)
 
 
 # ── reference sinks ─────────────────────────────────────────────────────────────────────────────────────────────────────

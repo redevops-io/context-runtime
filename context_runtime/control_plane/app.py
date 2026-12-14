@@ -1472,6 +1472,48 @@ vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model
                         bandit=_bandit_for(_VIBEX_CHAINS, "vibex_bandit.json", tenant="vibexgen"))
 
 
+# ── Learning scope and retention for the chat tenants (docs/chat-demo-learning-modes.md) ──
+# Every chat tenant learns in a scope (learning/scope.py): what it learns under one model, prompt, set of strategies,
+# tenant, corpus, authorization boundary and reward definition never updates or informs another. The tenant adds its own
+# strategies, ingested corpus manifests and reward definition (judge, β, signal table, calibration map) to the components
+# below, so a change to any of them starts from no evidence; files from before scoping are never read by a scoped tenant.
+CHAT_SYSTEM_PROMPT = ("You are a helpful assistant. Answer using the RETRIEVED CONTEXT below when "
+                      "relevant, citing [n]. If it is insufficient, say so.\n\n"
+                      "RETRIEVED CONTEXT:\n{context}")
+LEARNED_RETENTION_DEFAULT_DAYS = 90
+LEARNED_RETENTION_MAX_DAYS = 365
+
+
+def _learning_scope_for(tenant_id: str, corpus: str = ""):
+    """The configured part of a chat tenant's learning scope. The model is CR_LEARNING_MODEL_FINGERPRINT (a fingerprint,
+    or a model id and version), else the upstream model id; the corpus is CR_CORPUS_VERSION when set, plus what the
+    tenant was configured with (its ingested manifests are added by the tenant). The authorization boundary is the tenant:
+    every credential bound to a tenant sees the same corpus."""
+    from ..learning.scope import LearningScope, digest_text
+    from ..integrations.librechat import REWARD_VERSION, STRATEGY_VERSION
+    upstream = os.getenv("CR_UPSTREAM_MODEL", "").strip()
+    model = os.getenv("CR_LEARNING_MODEL_FINGERPRINT", "").strip() or (f"model:{upstream}" if upstream else "model:none")
+    corpus_version = os.getenv("CR_CORPUS_VERSION", "").strip() or "unversioned"
+    return LearningScope(model=model[:300], prompt=digest_text(CHAT_SYSTEM_PROMPT), strategy=STRATEGY_VERSION,
+                         workload=f"tenant:{tenant_id}"[:300], corpus=f"{corpus_version}:{digest_text(corpus)}"[:300],
+                         authz=f"tenant:{tenant_id}"[:300], reward=REWARD_VERSION)
+
+
+def _learned_retention_s() -> float:
+    """How long a learned context is kept without a change: CR_LEARNING_MAX_AGE_DAYS, a whole number of days from 1 to
+    365, default 90. Older contexts are forgotten (a ledger reset from source "retention") and never decide."""
+    import math
+    raw = os.getenv("CR_LEARNING_MAX_AGE_DAYS", "").strip() or str(LEARNED_RETENTION_DEFAULT_DAYS)
+    try:
+        days = float(raw)
+    except ValueError:
+        days = math.nan
+    if not (math.isfinite(days) and days == int(days) and 1 <= days <= LEARNED_RETENTION_MAX_DAYS):
+        raise RuntimeError(f"CR_LEARNING_MAX_AGE_DAYS must be a whole number of days from 1 to {LEARNED_RETENTION_MAX_DAYS}; "
+                           f"the default is {LEARNED_RETENTION_DEFAULT_DAYS}")
+    return int(days) * 86400.0
+
+
 class _RetainedDecisionStore:
     """A decision store whose retention holds while the service runs. ``JsonlDecisionStore`` drops expired records only
     when ``purge_expired()`` is called, so a store purged only at start-up kept them for as long as the process ran.
@@ -1619,7 +1661,9 @@ librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost mod
                             reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
                             quality_ledger=_quality_ledger, quality_routing=_quality_routing,
                             fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger),
-                            decision_log=_decision_log_for(_lc_tenant_id, ""))
+                            decision_log=_decision_log_for(_lc_tenant_id, ""),
+                            scope=_learning_scope_for(_lc_tenant_id, os.getenv("CR_CORPUS_DIR", "")),
+                            learned_max_age_s=_learned_retention_s())
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
     try:
@@ -1742,7 +1786,7 @@ def _build_lc_retriever(shards_spec: str = "", tenant_id: str = ""):
     return retr
 
 
-def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
+def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTenant:
     """A LibreChatTenant sharing this deployment's cost/load config but with its OWN policy,
     quality-ledger and calibration files (each corpus learns independently) and its OWN
     cross-language config (CR_TENANT_LANGS, falling back to the global CR_QUERY_LANGS)."""
@@ -1765,7 +1809,8 @@ def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
         abstain_threshold=_abstain_threshold,
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
-        fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx))
+        fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx),
+        scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s())
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}
@@ -1774,7 +1819,7 @@ _tenants_spec = os.getenv("CR_TENANTS", "").strip()
 if _tenants_spec:
     _parsed = _parse_tenants_spec(_tenants_spec)
     for _tid, _cdir, _sspec in _parsed:
-        _t = _make_tenant(_build_lc_retriever(_sspec, tenant_id=_tid), tenant_id=_tid)
+        _t = _make_tenant(_build_lc_retriever(_sspec, tenant_id=_tid), tenant_id=_tid, corpus=repr((_cdir, _sspec)))
         if _cdir and os.path.isdir(_cdir):
             try:
                 _t.ingest(_cdir)   # single-corpus tenants index at startup; shards self-index
@@ -1839,6 +1884,7 @@ class LcJudgeReq(BaseModel):
     request: str
     score: float
     model: str | None = None
+    decision_id: str | None = None   # the retrieval this judges (from /librechat/retrieve); else the latest for the text
 
 
 @app.post("/librechat/ingest", dependencies=[Depends(require_api_key)])
@@ -1860,10 +1906,14 @@ def librechat_retrieve(req: LcRetrieveReq, request: Request) -> dict:
     """Plan + retrieve context for a request using the learned strategy (no judging yet)."""
     tenant = _tenant_for(req.model, request)
     ctx = tenant.retrieve(req.request)
-    return {"request": ctx.request, "strategy": ctx.strategy.key,
-            "method": ctx.strategy.method, "final_k": ctx.strategy.final_k,
-            "hits": _hits_json(ctx.hits), "context": ctx.context, "plan_id": ctx.plan.id,
-            "suggestion": tenant.suggest(req.request)}
+    out = {"request": ctx.request, "strategy": ctx.strategy.key,
+           "method": ctx.strategy.method, "final_k": ctx.strategy.final_k,
+           "hits": _hits_json(ctx.hits), "context": ctx.context, "plan_id": ctx.plan.id,
+           "suggestion": tenant.suggest(req.request)}
+    # the id an outcome names (/librechat/judge, /librechat/feedback), where an outcome can be learned or recorded
+    if not tenant.bandit.is_frozen or tenant.decision_log is not None:
+        out["decision_id"] = ctx.decision_id
+    return out
 
 
 class LcCompareReq(BaseModel):
@@ -1906,7 +1956,7 @@ def librechat_judge(req: LcJudgeReq, request: Request) -> dict:
     """Close the loop: an external LLM judge posts the retrieval-quality score (0..1) for
     the last retrieve of this request; the policy learns which strategy the judge rewards."""
     tenant = _tenant_for(req.model, request)
-    reward = tenant.record_judgment(req.request, max(0.0, min(1.0, req.score)))
+    reward = tenant.record_judgment(req.request, max(0.0, min(1.0, req.score)), decision_id=req.decision_id)
     return {"reward": reward, "suggestion": tenant.suggest(req.request), "policy": tenant.policy()}
 
 
@@ -1914,6 +1964,7 @@ class LcFeedbackReq(BaseModel):
     request: str
     signal: str   # thumbs_up | kept | copied | regenerated | thumbs_down | edited | …
     model: str | None = None
+    decision_id: str | None = None   # the retrieval this is about (from /librechat/retrieve); else the latest for the text
 
 
 @app.post("/librechat/feedback", dependencies=[Depends(require_api_key)])
@@ -1922,7 +1973,7 @@ def librechat_feedback(req: LcFeedbackReq, request: Request) -> dict:
     retrieval-quality signal so the policy learns from REAL usage — no LLM in the loop.
     This is the primary online learning path; /librechat/judge is a cold-start bootstrap."""
     tenant = _tenant_for(req.model, request)
-    reward = tenant.record_feedback(req.request, req.signal)
+    reward = tenant.record_feedback(req.request, req.signal, decision_id=req.decision_id)
     return {"signal": req.signal, "reward": reward,
             "suggestion": tenant.suggest(req.request), "policy": tenant.policy()}
 
@@ -2109,7 +2160,7 @@ def _forward_to_upstream(messages: list[dict], req: ChatCompletionReq) -> tuple[
 _shim_seen: dict[int, bool] = {}
 
 
-def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str) -> None:
+def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str, current: str | None = None) -> None:
     """Turn LibreChat's real behaviour into the app's NATIVE reward — no UI patch needed:
       • the user asked a NEW question after a prior answer → that prior turn was KEPT;
       • the exact conversation was re-sent (Regenerate) → that answer was REGENERATED.
@@ -2127,7 +2178,8 @@ def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str) -> None
             _shim_seen.clear()
         _shim_seen[key] = True
     if regenerated:                                       # identical conversation re-sent → Regenerate
-        tenant.record_feedback(request_text, "regenerated")
+        # the answer being regenerated is the one served BEFORE this turn's retrieval (``current``), not this turn's
+        tenant.record_feedback(request_text, "regenerated", before=current)
 
 
 def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx) -> None:
@@ -2138,10 +2190,10 @@ def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx)
     if tenant.bandit.is_frozen and tenant.decision_log is None:
         return
     try:
-        _infer_feedback(tenant, req, request_text)               # native implicit reward (primary)
+        _infer_feedback(tenant, req, request_text, ctx.decision_id)   # native implicit reward (primary)
         tenant.annotate_relevance(request_text, ctx.hits)        # per-passage calibration labels (opt-in)
         score = tenant.judge(request_text, ctx.context, ctx.hits)
-        tenant.record_judgment(request_text, score)
+        tenant.record_judgment(request_text, score, decision_id=ctx.decision_id)
     except Exception:
         pass   # learning must never affect the served response
 
@@ -2164,9 +2216,7 @@ def _chat_core(req: ChatCompletionReq, request: Request) -> dict:
             usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
             model_name = req.model or _SHIM_MODEL_ID
         else:
-            system = ("You are a helpful assistant. Answer using the RETRIEVED CONTEXT below when "
-                      "relevant, citing [n]. If it is insufficient, say so.\n\n"
-                      f"RETRIEVED CONTEXT:\n{ctx.context[:6000]}")
+            system = CHAT_SYSTEM_PROMPT.format(context=ctx.context[:6000])
             fwd = [{"role": "system", "content": system}] + [m.model_dump() for m in req.messages]
             answer, usage, model_name = _forward_to_upstream(fwd, req)
     # Fast, pure display metadata (heuristic judge — no LLM round-trip, no I/O); the real
