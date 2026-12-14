@@ -25,7 +25,7 @@ PUBLIC, READER, ADMIN = "public", "reader", "admin"
 EXPECTED: dict[tuple[str, str], str] = {
     ("GET", "/health"): PUBLIC,
     ("GET", "/"): ADMIN, ("GET", "/overview"): ADMIN, ("GET", "/modules"): ADMIN, ("GET", "/status"): ADMIN,
-    ("GET", "/api/fleet"): ADMIN, ("GET", "/notify/status"): ADMIN,
+    ("GET", "/api/fleet"): ADMIN, ("GET", "/notify/status"): ADMIN, ("GET", "/learning/status"): ADMIN,
     ("GET", "/m/{name}"): ADMIN, ("GET", "/m/{name}/raw"): ADMIN,
     ("GET", "/m/{name}/api/{path:path}"): ADMIN, ("POST", "/m/{name}/api/{path:path}"): ADMIN,
     ("POST", "/up"): ADMIN, ("POST", "/down"): ADMIN, ("GET", "/approvals"): ADMIN,

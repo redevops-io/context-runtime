@@ -75,7 +75,9 @@ def test_cost_model_statistics_follow_the_kill_switch_on_execute(tmp_path, froze
 
 def _legacy_policy(path) -> bytes:
     """A policy learned before the ledger existed: the first unfrozen open writes its baseline."""
-    data = json.dumps({"conceptual": {s.key: [5, 0.5] for s in DEFAULT_STRATEGIES}}).encode()
+    from context_runtime.learning import state
+    data = state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}),
+                       json.dumps({"conceptual": {s.key: [5, 0.5] for s in DEFAULT_STRATEGIES}})).encode()
     path.write_bytes(data)
     return data
 
@@ -163,7 +165,10 @@ def test_vibex_and_fleet_read_learned_files_only_when_the_mode_allows(env, monke
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(cp.fleet, "home", tmp_path)
     reads = not (env == STANDARD)
-    (tmp_path / "vibex_bandit.json").write_text(json.dumps({"ctx": {"x": [9, 0.9]}}), encoding="utf-8")
+    from context_runtime.learning import state
+    (tmp_path / "vibex_bandit.json").write_text(
+        state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}), json.dumps({"ctx": {"x": [9, 0.9]}})),
+        encoding="utf-8")
     path = cp._learned_state_file("vibex_bandit.json")
     assert (path is not None) is reads
     planner = VibexgenPlanner(runtime=cp.fleet.runtime, persist_path=path)
@@ -184,7 +189,7 @@ def test_the_module_level_learners_use_the_mode_helpers():
     """The service builds vibex and the fleet flag from the same helpers the chat tenants use."""
     import inspect
     src = inspect.getsource(cp)
-    assert 'persist_path=_learned_state_file("vibex_bandit.json")' in src
+    assert 'bandit=_bandit_for(_VIBEX_CHAINS, "vibex_bandit.json"' in src and "_learned_state_file(name)" in src
     assert "fleet.learned_state = not _frozen_serves_default()" in src
 
 

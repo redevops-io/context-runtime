@@ -75,6 +75,7 @@ ACCESS: dict[tuple[str, str], Access] = {
     ("GET", "/status"): Access.ADMIN,
     ("GET", "/api/fleet"): Access.ADMIN,
     ("GET", "/notify/status"): Access.ADMIN,
+    ("GET", "/learning/status"): Access.ADMIN,
     ("GET", "/m/{name}"): Access.ADMIN,
     ("GET", "/m/{name}/raw"): Access.ADMIN,
     ("GET", "/m/{name}/api/{path:path}"): Access.ADMIN,
@@ -217,9 +218,10 @@ _FROZEN_POLICIES = ("learned", "default")
 
 def _frozen_serves_default() -> bool:
     """True while learning is frozen and the fixed default decides: no learned file is read or written (see the learning
-    modes further down, and docs/chat-demo-learning-modes.md)."""
+    modes further down, and docs/chat-demo-learning-modes.md). CR_FROZEN_POLICY unset means `default`: a missing setting
+    fails closed. Serving learned state while frozen is an explicit `CR_FROZEN_POLICY=learned`."""
     from ..integrations.bandit import learning_frozen
-    policy = os.getenv("CR_FROZEN_POLICY", "learned").strip().lower() or "learned"
+    policy = os.getenv("CR_FROZEN_POLICY", "").strip().lower() or "default"
     if policy not in _FROZEN_POLICIES:
         raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
     return learning_frozen() and policy == "default"
@@ -229,6 +231,7 @@ fleet = _build()
 # The learning mode is decided before any tenant is stood up: the module tenants read (or do not read) their learned files
 # when they are built, so it must be set on the fleet first.
 fleet.learned_state = not _frozen_serves_default()
+fleet.require_approved_state = True   # a module tenant loads only an approved learned-state file of its scope
 if fleet.privileged:
     fleet.up()  # (b) stand up every module as a Context Runtime tenant → deployed
 # Hermes 0.17 inbound chatops gateway — daemon thread, started only if a channel
@@ -1390,10 +1393,12 @@ if _flag("CR_DIVER"):
 
 # ── Learning modes for the chat tenants (docs/chat-demo-learning-modes.md) ──
 # CR_LEARNING_FROZEN=1 stops every learned value the chat tenants feed (bandit, quality ledger, cost-model statistics).
-# CR_FROZEN_POLICY says what decides while it is on: `learned` (the default) serves what was already learned, read from
-# the state directory; `default` serves the declared default retrieval strategy and reads no learned state at all (no
-# bandit policy, no quality ledger, no calibration map), so files left by earlier learning neither decide nor change.
-# CR_FROZEN_POLICY has no effect while learning is on.
+# CR_FROZEN_POLICY says what decides while it is on: `default` (also when unset: a missing setting fails closed) serves
+# the declared default retrieval strategy and reads no learned state at all (no bandit policy, no quality ledger, no
+# calibration map), so files left by earlier learning neither decide nor change; `learned` serves what was learned and an
+# operator approved, read from the state directory, and falls back to the fixed default when there is none.
+# CR_FROZEN_POLICY has no effect while learning is on. Wherever learned state is read, only an approved, versioned file of
+# the tenant's scope is loaded; anything else is quarantined (learning/state.py).
 from ..integrations.librechat import RetrievalStrategy as _RetrievalStrategy  # noqa: E402
 
 def _learned_state_file(name: str) -> str | None:
@@ -1401,19 +1406,42 @@ def _learned_state_file(name: str) -> str | None:
     return None if _frozen_serves_default() else str(fleet.home / name)
 
 
-def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
-    """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank)."""
-    if not _frozen_serves_default():
-        return None
+def _bandit_for(arms, name: str, *, tenant: str, epsilon: float = 0.12):
+    """A learner for a persisted policy in this service. Only an operator-approved, versioned learned-state file of this
+    tenant's scope is loaded (learning/state.py); anything else under ``name`` (files written before the versioned header
+    existed, another tenant's, unapproved ones) is quarantined: left in place, not loaded, never written over, reported in
+    the log and counted in /health."""
+    from ..integrations.bandit import EpsilonGreedyBandit
+    return EpsilonGreedyBandit(arms, epsilon=epsilon, persist_path=_learned_state_file(name), scope={"tenant": tenant},
+                               require_approved=True)
+
+
+def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalStrategy | None:
+    """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank). Also
+    while frozen with CR_FROZEN_POLICY=learned when no approved learned state was loaded (none on disk, or only quarantined
+    files): learning was asked to decide without valid, approved state, so the fixed default does, and the log says so."""
+    from ..integrations.bandit import learning_frozen
     default = _RetrievalStrategy()
-    return default if default in strategies else strategies[0]
+    default = default if default in strategies else strategies[0]
+    if _frozen_serves_default():
+        return default
+    if learning_frozen() and bandit is not None and not bandit.loaded and not getattr(quality_ledger, "loaded", False):
+        import logging
+        logging.getLogger("context_runtime.learning").warning(
+            "CR_FROZEN_POLICY=learned but no approved learned state was loaded for %s (%s); serving the fixed default "
+            "strategy %s instead", bandit.scope.get("tenant", "a tenant"),
+            f"quarantined: {bandit.quarantined}" if bandit.quarantined else "no state on disk", default.key)
+        return default
+    return None
 
 
 # The other learners this process persists follow the same modes: frozen with CR_FROZEN_POLICY=default, no learned file is
 # read for the vibexgen planner or the module fleet's tenants either (their policies start unlearned and nothing is written;
-# the fleet's mode is set before fleet.up(), above).
-vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model
-                        persist_path=_learned_state_file("vibex_bandit.json"))   # learning survives restarts
+# the fleet's mode is set before fleet.up(), above). Where a file is read, only an approved one of the right scope is loaded.
+from ..integrations.vibexgen import DEFAULT_CHAINS as _VIBEX_CHAINS  # noqa: E402
+
+vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model; learning survives restarts
+                        bandit=_bandit_for(_VIBEX_CHAINS, "vibex_bandit.json", tenant="vibexgen"))
 
 
 class _RetainedDecisionStore:
@@ -1535,7 +1563,7 @@ from ..integrations.calibration import CalibrationLog, CalibrationMap  # noqa: E
 from ..integrations.loadmeter import LoadMeter  # noqa: E402
 
 _calib_path = os.getenv("CR_CALIBRATION_PATH", str(fleet.home / "librechat_calibration.json"))
-_calib_map = None if _frozen_serves_default() else CalibrationMap.load(_calib_path)   # applied if the artifact exists
+_calib_map = None if _frozen_serves_default() else CalibrationMap.load(_calib_path, require_approved=True)   # if approved
 _calib_log = CalibrationLog(str(fleet.home / "librechat_calib_log.jsonl")) if _flag("CR_CALIBRATE") else None
 _load_meter = LoadMeter(mid=int(os.getenv("CR_LOAD_MID", "4")),
                         hi=int(os.getenv("CR_LOAD_HI", "12"))) if _flag("CR_LOAD_AWARE") else None
@@ -1546,20 +1574,23 @@ _abstain_threshold = float(os.environ["CR_ABSTAIN_THRESHOLD"]) if os.getenv("CR_
 # rationale and, with CR_QUALITY_ROUTING=1, routes on learned quality instead of cost-blended reward.
 from ..quality import QualityLedger  # noqa: E402
 _quality_routing = _flag("CR_QUALITY_ROUTING")
-_quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"))
+_lc_tenant_id = os.getenv("CR_SHIM_MODEL_ID", "context-runtime")
+_quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"), scope={"tenant": _lc_tenant_id},
+                                 require_approved=True)
                    if _quality_routing or _flag("CR_QUALITY") else None)
+_lc_bandit = _bandit_for(_lc_strategies, "librechat_bandit.json", tenant=_lc_tenant_id)
 
 librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost model + persists its policy
                             retriever=_lc_retriever, strategies=_lc_strategies,
                             query_expander=_query_expander if _QUERY_LANGS else None,
-                            persist_path=_learned_state_file("librechat_bandit.json"),
+                            bandit=_lc_bandit,
                             calibration=_calib_map, calib_log=_calib_log, load_meter=_load_meter,
                             cost_profile=_cost_profile, load_aware=_flag("CR_LOAD_AWARE"),
                             abstain_threshold=_abstain_threshold,
                             reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
                             quality_ledger=_quality_ledger, quality_routing=_quality_routing,
-                            fixed_strategy=_fixed_strategy(_lc_strategies),
-                            decision_log=_decision_log_for(os.getenv("CR_SHIM_MODEL_ID", "context-runtime"), ""))
+                            fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger),
+                            decision_log=_decision_log_for(_lc_tenant_id, ""))
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
     try:
@@ -1688,22 +1719,24 @@ def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
     cross-language config (CR_TENANT_LANGS, falling back to the global CR_QUERY_LANGS)."""
     sfx = f"_{tenant_id}"
     calib_path = _learned_state_file(f"librechat_calibration{sfx}.json")
-    calib_map = CalibrationMap.load(calib_path) if calib_path else None
+    calib_map = CalibrationMap.load(calib_path, require_approved=True) if calib_path else None
     calib_log = CalibrationLog(str(fleet.home / f"librechat_calib_log{sfx}.jsonl")) if _flag("CR_CALIBRATE") else None
     quality_routing = _flag("CR_QUALITY_ROUTING")
-    q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"))
+    q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"), scope={"tenant": tenant_id},
+                              require_approved=True)
                 if quality_routing or _flag("CR_QUALITY") else None)
+    bandit = _bandit_for(_lc_strategies, f"librechat_bandit{sfx}.json", tenant=tenant_id)
     langs = _TENANT_LANGS.get(tenant_id, _QUERY_LANGS)   # per-tenant cross-language, else the global default
     return LibreChatTenant(
         runtime=fleet.runtime, retriever=retriever, strategies=_lc_strategies,
         query_expander=_make_query_expander(langs),
-        persist_path=_learned_state_file(f"librechat_bandit{sfx}.json"),
+        bandit=bandit,
         calibration=calib_map, calib_log=calib_log, load_meter=_load_meter,
         cost_profile=_cost_profile, load_aware=_flag("CR_LOAD_AWARE"),
         abstain_threshold=_abstain_threshold,
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
-        fixed_strategy=_fixed_strategy(_lc_strategies), decision_log=_decision_log_for(tenant_id, sfx))
+        fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx))
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}
@@ -1873,6 +1906,22 @@ def librechat_chat(req: LcRetrieveReq, request: Request) -> dict:
     return {"request": ctx.request, "strategy": ctx.strategy.key, "score": score, "reward": reward,
             "hits": _hits_json(ctx.hits), "context": ctx.context,
             "suggestion": tenant.suggest(req.request)}
+
+
+@app.get("/learning/status")
+def learning_status() -> dict:
+    """What learned state this service uses: the learning mode, each chat tenant's state (loaded, quarantined, or the fixed
+    default served), and every learned-state file it found and quarantined (not loaded, left in place, never written over),
+    with the reason and a count. Admin only: it names files in the state directory."""
+    from ..integrations.bandit import learning_frozen
+    from ..learning.state import quarantined
+    files = quarantined()
+    tenants = {tid: {"loaded": bool(getattr(t.bandit, "loaded", False)), "quarantined": getattr(t.bandit, "quarantined", None),
+                     "fixed_strategy": t.fixed_strategy.key if t.fixed_strategy is not None else None}
+               for tid, t in _TENANTS.items()}
+    return {"learning_frozen": learning_frozen(),
+            "frozen_policy": os.getenv("CR_FROZEN_POLICY", "").strip().lower() or "default",
+            "quarantined": len(files), "quarantined_files": files, "tenants": tenants}
 
 
 @app.get("/librechat/policy")

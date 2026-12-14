@@ -3,6 +3,20 @@
 ## Unreleased
 
 ### Security
+- Learned state is versioned and approved, and anything else is quarantined.
+  - Bandit policies, quality ledgers and calibration maps are now written with a versioned header: format, schema
+    version, kind, creating version, scope (learner, tenant) and approval status. A learner writes `unapproved`; an
+    operator approves with `python -m context_runtime.learning.admin approve <file> --by NAME --apply`.
+  - A file without the header (every file written before this change), an unreadable one, or one of another kind, schema
+    or scope is quarantined. It is not loaded and is left in place byte for byte (an unreadable policy used to be
+    renamed). Nothing is written over it, its ledger included, and it is reported in the log and by the new admin route
+    `GET /learning/status`. `/librechat/explain` shows `reward.learned_state`.
+  - The control plane loads only approved files. With `CR_FROZEN_POLICY=learned` and no approved state, it serves the
+    fixed default strategy and logs that it did.
+  - **Behaviour change:** learned-state files from earlier versions are no longer loaded anywhere. To continue a research
+    run, approve the state it wrote, or start from a new state directory.
+- `CR_FROZEN_POLICY` now fails closed. Unset, it means `default` (the fixed default strategy, no learned file read) where
+  it meant `learned`. Serving learned state while frozen needs an explicit `CR_FROZEN_POLICY=learned`.
 - A read-only credential can no longer change learned state. A chat or retrieval request made with a tenant key from
   `CR_TENANT_KEYS` used to update the bandit policy, the quality ledger, the cost-model statistics and the calibration
   rows whenever learning was on (`CR_LEARNING_FROZEN=0`, for example in adaptive research). Learning is now authorized by

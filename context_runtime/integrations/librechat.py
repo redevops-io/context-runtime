@@ -543,6 +543,9 @@ class LibreChatTenant:
             "quality_routing": self.quality_routing and self.quality_ledger is not None,
             "learning_frozen": self.bandit.is_frozen,
             "fixed_strategy": self.fixed_strategy.key if self.fixed_strategy is not None else None,
+            # whether learned state was loaded for this tenant, and whether a file was found and quarantined instead
+            "learned_state": {"loaded": bool(getattr(self.bandit, "loaded", False)),
+                              "quarantined": getattr(self.bandit, "quarantined", None) is not None},
             # evaluation records (opt-in): whether they are kept, for how long, and who authorized a longer retention
             "decision_log": (None if self.decision_log is None else
                              {"on": True, **getattr(self.decision_log.sink, "retention", {})}),

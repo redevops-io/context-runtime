@@ -54,8 +54,16 @@ def _seed(state) -> None:
     buckets = {_bucket(q) for q in (Q1, Q2, Q3)}
     bandit = {b: {s.key: [5, 0.5] for s in DEFAULT_STRATEGIES} for b in buckets}
     ledger = {b: {s.key: [5, 0.5, 0.1] for s in DEFAULT_STRATEGIES} for b in buckets}
-    (state / f"librechat_bandit_{TENANT}.json").write_text(json.dumps(bandit), encoding="utf-8")
-    (state / f"librechat_quality_{TENANT}.json").write_text(json.dumps(ledger), encoding="utf-8")
+    _approved(state / f"librechat_bandit_{TENANT}.json", "bandit-policy", "EpsilonGreedyBandit", bandit)
+    _approved(state / f"librechat_quality_{TENANT}.json", "quality-ledger", "QualityLedger", ledger)
+
+
+def _approved(path, kind: str, learner: str, data: dict) -> None:
+    """A versioned learned-state file for this tenant, approved by an operator (the only kind the service loads)."""
+    from context_runtime.learning import state as learned_state
+    path.write_text(learned_state.dumps(learned_state.header(kind, {"learner": learner, "tenant": TENANT}), json.dumps(data)),
+                    encoding="utf-8")
+    learned_state.approve(path, by="test operator")
 
 
 def _files(root) -> dict[str, bytes]:

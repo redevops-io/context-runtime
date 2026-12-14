@@ -58,10 +58,14 @@ def test_vibex_planner_persists(tmp_path):
 
 
 def test_bandit_tolerates_corrupt_persist_and_backfills_new_arm(tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text("{ not valid json", encoding="utf-8")
+    b = EpsilonGreedyBandit((_Arm("a"), _Arm("b")), persist_path=str(bad))   # corrupt file must not crash load
+    assert b.value("ctx", "a")[0] == 0 and b.quarantined
+    b.update("ctx", _Arm("a"), 1.0)
+    assert bad.read_text(encoding="utf-8") == "{ not valid json"           # quarantined: never written over
     p = tmp_path / "b.json"
-    p.write_text("{ not valid json", encoding="utf-8")
-    b = EpsilonGreedyBandit((_Arm("a"), _Arm("b")), persist_path=str(p))   # corrupt file must not crash load
-    assert b.value("ctx", "a")[0] == 0
+    b = EpsilonGreedyBandit((_Arm("a"), _Arm("b")), persist_path=str(p))
     for _ in range(5):
         b.update("ctx", _Arm("a"), 1.0)
     # reload with an EXTRA arm 'c' on the persisted (a,b) context → 'c' backfills, no KeyError

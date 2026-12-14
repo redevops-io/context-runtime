@@ -39,12 +39,18 @@ default strategy instead and reads no learned file (see [chat-demo-learning-mode
     python -m context_runtime.learning.admin rollback policy.json --by NAME --principal P          # preview
     python -m context_runtime.learning.admin rollback policy.json --by NAME --principal P --apply
     python -m context_runtime.learning.admin reset    policy.json --by NAME --context CTX --apply
+    python -m context_runtime.learning.admin approve  policy.json --by NAME --apply        # versioned files only
 
 A rollback is applied only if the ledger reproduces the live policy. If an entry was ever lost (a full disk, a deleted
 line) it refuses, because it could not say what the policy would have been.
 
-**A damaged policy file** is renamed to `<policy>.corrupt-<time>` with one warning and learning starts blank. If it cannot be
-renamed it is never overwritten.
+**Versioned, approved, or quarantined.** A persisted policy is a versioned learned-state file (`learning/state.py`): a
+header with the format, schema version, kind, creating version, scope and approval status, then the state. A file without
+that header (anything written before it existed), a damaged one, or one of another kind or scope is **quarantined**: not
+loaded, left where it is byte for byte (it used to be renamed), never written over (its ledger included), and reported
+(`status()["quarantined"]`, one warning, `learning.state.quarantined()`). Learning, if on, starts blank in memory. With
+`require_approved=True`, which the control plane always sets, a file is loaded only once an operator approved it
+(`admin approve`). New learning is written back as unapproved.
 
 ## Selecting from a Self-Improvement Memory
 

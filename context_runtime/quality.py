@@ -49,12 +49,24 @@ class QualityStat:
         return round(self.quality - cost_weight * self.cost, 6)
 
 
+#: the ``kind`` of a persisted quality ledger in its learned-state header (learning/state.py)
+LEDGER_KIND = "quality-ledger"
+
+
 class QualityLedger:
     """Per-(context, choice) running quality + cost. ``observe`` after each outcome; ``route`` to
     pick; ``stats`` to explain."""
 
-    def __init__(self, path: str | Path | None = None, cost_weight: float = DEFAULT_COST_WEIGHT):
+    def __init__(self, path: str | Path | None = None, cost_weight: float = DEFAULT_COST_WEIGHT, *,
+                 scope: dict | None = None, require_approved: bool = False):
         self.path = Path(path) if path else None
+        # a versioned learned-state file (learning/state.py); anything else at ``path`` is quarantined: not loaded, and
+        # never written over
+        self.scope = {"learner": "QualityLedger", **(scope or {})}
+        self.require_approved = require_approved
+        self.quarantined: str | None = None
+        self.loaded = False
+        self._header: dict | None = None
         self.cost_weight = float(cost_weight)
         # ctx -> choice -> [n, mean_quality, mean_cost]
         self._m: dict[str, dict[str, list[float]]] = {}
@@ -123,16 +135,32 @@ class QualityLedger:
 
     # ── persistence ──
     def _load(self) -> None:
-        if self.path and self.path.exists():
-            try:
-                raw = json.loads(self.path.read_text(encoding="utf-8"))
-                with self._lock:
-                    self._m = {c: {k: list(v) for k, v in rows.items()} for c, rows in raw.items()}
-            except Exception:
-                pass
+        from .learning import state as learned_state
+        try:
+            got = learned_state.read(self.path, kind=LEDGER_KIND, scope=self.scope, require_approved=self.require_approved)
+        except learned_state.Quarantined as q:
+            self.quarantined = q.reason
+            return
+        if got is None:
+            return
+        raw, head = got
+        try:
+            m = {c: {k: [float(x) for x in v] for k, v in rows.items()} for c, rows in raw.items()}
+        except Exception as exc:                                     # noqa: BLE001 — a damaged body under a valid header
+            self.quarantined = learned_state.quarantine(self.path, f"unreadable: {type(exc).__name__}").reason
+            return
+        with self._lock:
+            self._m = m
+        self._header = head
+        self.loaded = True
 
     def _write(self, data: str) -> None:
-        atomic_write(self.path, data)
+        from .learning import state as learned_state
+        if self.quarantined:              # the file at path is quarantined: it is never written over
+            return
+        head = self._header or learned_state.header(LEDGER_KIND, self.scope)
+        self._header = {**head, "approval": {"status": learned_state.UNAPPROVED}}   # new learning is not approved
+        atomic_write(self.path, learned_state.dumps(self._header, data))
 
     def to_dict(self) -> dict:
         with self._lock:
