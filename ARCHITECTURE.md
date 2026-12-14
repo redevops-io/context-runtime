@@ -132,7 +132,7 @@ contracts.
 | **Observability (5.12)** | **OpenTelemetry + OpenLLMetry** → **Langfuse** | Self-hostable trace/cost/eval + replay (principle #7). Alt: Arize **Phoenix**. |
 | **Geospatial / spatial (§5, v0.3.x)** | CPU engine (`geospatial/engine.py`) · **Shapely/GeoPandas · PostGIS · DuckDB-Spatial** | Typed spatial evidence (`GeoRef`) + spatial ops (point-in-polygon, intersects, spatial-join, distance) as planner-selectable capabilities. The pure-Python engine is the authoritative default; heavier/GPU backends are selected on measured crossover — the accelerator changes latency, not the geometric answer. |
 | **Execution (5.8 / §4)** | **Dagster** | Runs the Execution Graph; Context Runtime *decides* it. |
-| **Optimizer (§6)** | **OR-Tools CP-SAT** · **Optuna** · **River** · (Ray Tune later) | Constrained selection · offline tuning · online contextual bandits. |
+| **Optimizer (§6)** | Planned: **OR-Tools CP-SAT** · **Optuna** · **River** · (Ray Tune later). None of them is a dependency today. | Constrained selection · offline tuning · online contextual bandits. Implemented today: `KnapsackOptimizer` (deterministic) and a tabular ε-greedy bandit keyed by the intent bucket (`integrations/bandit.py`, used by `BanditOptimizer`). |
 
 ### 2.3 Plugin contracts (the only thing the runtime knows)
 
@@ -252,7 +252,7 @@ Goal → [Intent Analyzer] → [Candidate Generator] → [Cost Optimizer] → Ex
   × model tier × reasoning strategy × compression × verification × execution shape.
   Rule-based pruning cuts impossible/forbidden candidates before scoring.
 - **Cost Optimizer** — scores survivors with the **Cost Model** (§6) and selects the
-  cheapest plan satisfying all hard constraints (knapsack → CP-SAT).
+  cheapest plan satisfying all hard constraints (knapsack today; CP-SAT is planned).
 
 > **Planner ≠ Scheduler.** The Cost Optimizer does *planning* (which plan — *what*).
 > *Scheduling* (execution order, parallel waves, concurrency, retry timing — *when/
@@ -346,20 +346,22 @@ optimization.
             │                   ∧ must-cite …)              │
             ▼                                              │
    Dagster Execution ── observed outcomes ── Langfuse ──────┘
-                         River (online bandit) + Optuna (offline)
+                         planned: River (online bandit) + Optuna (offline)
                          update the COST MODEL's estimates
 ```
 
 ### 6.1 CostModel as a first-class package — *and the PlanScore objective*
 
-The Cost Model gets its own package, on a path to learned then neural estimators,
-exactly like PostgreSQL statistics:
+The Cost Model gets its own package, exactly like PostgreSQL statistics. Today its estimator
+(`HeuristicEstimator`) scores from hand-set priors, plus measured stage latency when a `CostProfile`
+is configured and measured cost of local graph providers. Learned and neural estimators are planned,
+not implemented:
 
 ```
 context_runtime/planner/        # intent, candidates (orchestration)
-context_runtime/costmodel/      # PlanScore + estimators: v1 heuristic → learned → neural
+context_runtime/costmodel/      # PlanScore + estimators: heuristic today; learned → neural planned
 context_runtime/constraints/    # hard-constraint definitions (feasibility)
-context_runtime/optimizer/      # knapsack / CP-SAT selection over feasible set
+context_runtime/optimizer/      # knapsack selection over the feasible set (CP-SAT planned)
 context_runtime/execution/      # Execution Graph IR → Dagster compilation
 ```
 
@@ -380,7 +382,7 @@ Two engineering refinements on top of the raw formula:
 
 1. **It's a weighted utility, not a bare sum.** The terms have different units
    (accuracy ∈ [0,1], cost in $, latency in s). Each is **normalized to [0,1]** and
-   weighted by `w_*`; the weights are themselves tunable (Optuna offline) and can be
+   weighted by `w_*`; the weights are tunable (an offline Optuna tuner is planned) and can be
    overridden per request via `constraints` (e.g. a latency-critical caller raises
    `w_lat`).
 2. **Soft objective vs. hard constraints are separate stages.** PlanScore *ranks*
@@ -400,21 +402,26 @@ last-updated. `CostEstimator.observe(plan, trace)` records estimate-vs-actual on
 every run; `statistics()` exposes the numbers.
 
 - **Collection starts v0.1** even though the *learner* (which consumes the error to
-  improve estimates) is v0.3. Early numbers are low-confidence and wide-interval —
+  improve estimates) is not implemented yet: `estimate()` does not read these statistics. Early numbers are low-confidence and wide-interval —
   the contract is that they are *present and honest*, not that they are good yet.
 - These statistics are what `simulate()` (§7) turns into confidence intervals and
   what `explain()` surfaces, so a caller can weigh how much to trust a number.
 
 ### 6.2 Two learners
 
-- **River (online contextual bandit)** — per-request "which retrieval / which model
+> **Status.** River, Vowpal Wabbit and Optuna are planned and are not in the code. The online learner
+> that exists is a tabular ε-greedy bandit (`integrations/bandit.py`) whose context is the intent-bucket
+> string; `BanditOptimizer` (`optimizer/online.py`) uses it when a runtime is built with `learning=True`
+> (the default is `False`). It uses no context features, embeddings or clustering.
+
+- **River (online contextual bandit, planned)** — per-request "which retrieval / which model
   for *this* query." Learns from streaming feedback. (Vowpal Wabbit at scale.) The
   reward is *judged quality − efficiency penalty*; when retrieval-score **calibration**
   is enabled it also blends the mean calibrated `P(relevant)` of the served passages, so
   the bandit is scored on retrieved relevance, not the coarse per-query judge alone.
   Learning runs off the response path (the judge + policy update never add to serving
   latency). See `BENCHMARKS.md`.
-- **Optuna (offline batch)** — global params *and* PlanScore weights: `top_k`,
+- **Optuna (offline batch, planned)** — global params *and* PlanScore weights: `top_k`,
   reranker threshold, compression ratio, parallel workers, `w_*`. (DSPy is an
   alternative for the prompt/pipeline-compilation slice.)
 - **Observability is a v0.1 dependency**, not a v0.5 feature: bandits/BO need logged

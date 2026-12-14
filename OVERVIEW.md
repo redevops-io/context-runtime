@@ -45,8 +45,8 @@ app     │                                  │            │
         └──────────────────────────────────┘
 ```
 
-The learning core (`integrations/bandit.py` — a contextual bandit, the v0.1 stand-in
-for v0.3 River) and the cost-model statistics are **shared across all tenants**. Only
+The learning core (`integrations/bandit.py` — a tabular ε-greedy bandit keyed by the intent
+bucket, standing in for a planned River learner) and the cost-model statistics are **shared across all tenants**. Only
 the *arms* (what to choose) and the *reward* (how to score it) are app-specific.
 
 ## The tenants (all redevops repos)
@@ -89,5 +89,5 @@ This reframes the [ROADMAP](./ROADMAP.md): the tenants are how each capability e
 its place. sidekick exercised the **discrete-strategy bandit**; redevops-rag exercises
 **numeric tuning** (the Optuna/BO half); edge-sentinel exercises **tool/source
 selection with side effects**; the business modules will exercise **model routing
-under budget**. v0.3's River loop and v0.2's CP-SAT are not abstract milestones — they
-are the upgrades the tenants ask for once the v0.1 bandit's limits show.
+under budget**. The planned River loop and CP-SAT optimizer (neither is implemented yet) are not
+abstract milestones — they are the upgrades the tenants ask for once the bandit's limits show.
