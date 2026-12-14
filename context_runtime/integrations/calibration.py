@@ -97,20 +97,23 @@ class CalibrationMap:
     def to_dict(self) -> dict:
         return {m: {"breakpoints": c.breakpoints, "n": c.n} for m, c in self._m.items()}
 
-    def save(self, path: str | Path) -> None:
+    def save(self, path: str | Path, *, scope: dict | None = None) -> None:
         """Write the map as a versioned learned-state file (learning/state.py), unapproved: a service that requires
-        approval uses it only after ``python -m context_runtime.learning.admin approve``."""
+        approval uses it only after ``python -m context_runtime.learning.admin approve``. ``scope`` says what it was fit
+        for, e.g. ``{"tenant": "finance"}``; a loader that asks for a scope loads only a map of that scope."""
         from ..learning import state as learned_state
-        atomic_write(path, learned_state.dumps(learned_state.header(MAP_KIND, {"learner": "CalibrationMap"}),
-                                               json.dumps(self.to_dict())))
+        head = learned_state.header(MAP_KIND, {"learner": "CalibrationMap", **(scope or {})})
+        atomic_write(path, learned_state.dumps(head, json.dumps(self.to_dict())))
 
     @classmethod
-    def load(cls, path: str | Path, *, require_approved: bool = False) -> "CalibrationMap | None":
-        """The map at ``path``, or None: no file, or a quarantined one (no versioned header, unreadable, another kind,
-        or unapproved where approval is required). A quarantined file is left as it is and reported."""
+    def load(cls, path: str | Path, *, require_approved: bool = False,
+             scope: dict | None = None) -> "CalibrationMap | None":
+        """The map at ``path``, or None: no file, or a quarantined one (no versioned header, unreadable, another kind or
+        scope, or unapproved where approval is required). A quarantined file is left as it is and reported."""
         from ..learning import state as learned_state
         try:
-            got = learned_state.read(path, kind=MAP_KIND, require_approved=require_approved)
+            got = learned_state.read(path, kind=MAP_KIND, scope={"learner": "CalibrationMap", **(scope or {})},
+                                     require_approved=require_approved)
         except learned_state.Quarantined:
             return None
         if got is None:

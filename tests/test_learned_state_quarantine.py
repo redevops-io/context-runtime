@@ -142,3 +142,36 @@ def test_quality_ledger_and_calibration_map_are_versioned_and_quarantined_alike(
     assert CalibrationMap.load(tmp_path / "fitted.json", require_approved=True) is None
     learned_state.approve(tmp_path / "fitted.json", by="op")
     assert CalibrationMap.load(tmp_path / "fitted.json", require_approved=True) is not None
+
+
+def test_a_calibration_map_is_scoped_to_the_tenant_it_was_fit_for(tmp_path):
+    fitted = CalibrationMap({"hybrid": _MethodCal(breakpoints=[(0.0, 0.2)], n=30)})
+    path = tmp_path / "calibration.json"
+    fitted.save(path, scope={"tenant": "finance"})
+    learned_state.approve(path, by="op")
+    before = path.read_bytes()
+    assert CalibrationMap.load(path, require_approved=True, scope={"tenant": "finance"}) is not None
+    assert CalibrationMap.load(path, require_approved=True, scope={"tenant": "medical"}) is None    # another tenant's
+    assert {q["reason"] for q in learned_state.quarantined()} == {"incompatible scope: tenant"}
+    unscoped = tmp_path / "unscoped.json"
+    fitted.save(unscoped)                                            # fit without saying for whom
+    learned_state.approve(unscoped, by="op")
+    assert CalibrationMap.load(unscoped, scope={"tenant": "finance"}) is None
+    assert path.read_bytes() == before
+
+
+def test_learning_over_a_quarantined_file_says_loudly_that_nothing_is_kept(tmp_path, monkeypatch, caplog):
+    monkeypatch.setattr(learned_state, "_unpersisted", set())
+    policy, ledger = tmp_path / "policy.json", tmp_path / "quality.json"
+    policy.write_text(LEGACY, encoding="utf-8")
+    ledger.write_text(json.dumps({"conceptual": {"a": [5, 0.9, 0.1]}}), encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        b = EpsilonGreedyBandit(DEFAULT_STRATEGIES, persist_path=str(policy))
+        q = QualityLedger(path=ledger)
+        for _ in range(3):
+            b.update("conceptual", DEFAULT_STRATEGIES[1], 0.9)
+            q.observe("conceptual", "a", 0.2, 0.0)
+    loud = [r for r in caplog.records if r.levelno == logging.ERROR and "LEARNING IN MEMORY ONLY" in r.getMessage()]
+    assert [str(policy) in r.getMessage() for r in loud].count(True) == 1           # once per file, not once per update
+    assert [str(ledger) in r.getMessage() for r in loud].count(True) == 1
+    assert policy.read_text(encoding="utf-8") == LEGACY                             # and still nothing written over it

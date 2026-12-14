@@ -157,6 +157,7 @@ class QualityLedger:
     def _write(self, data: str) -> None:
         from .learning import state as learned_state
         if self.quarantined:              # the file at path is quarantined: it is never written over
+            learned_state.warn_not_persisted(self.path, self.quarantined, learner="a quality ledger")
             return
         head = self._header or learned_state.header(LEDGER_KIND, self.scope)
         self._header = {**head, "approval": {"status": learned_state.UNAPPROVED}}   # new learning is not approved

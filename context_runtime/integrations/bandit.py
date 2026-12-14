@@ -393,6 +393,7 @@ class EpsilonGreedyBandit:
         from ..learning import state as learned_state
         from ..platform_services import atomic_write
         if self._persist_blocked:
+            learned_state.warn_not_persisted(self.persist_path, self.quarantined or "quarantined", learner="a bandit policy")
             return
         with self._save_lock:
             # The header keeps what the state is and who created it; what is written now is new learning, which no

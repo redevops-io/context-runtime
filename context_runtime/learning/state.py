@@ -32,6 +32,7 @@ APPROVED, UNAPPROVED = "approved", "unapproved"
 
 _lock = threading.Lock()
 _quarantined: dict[str, str] = {}          # path -> reason, for this process
+_unpersisted: set[str] = set()             # quarantined paths a learner has already been told it cannot write
 
 
 class Quarantined(Exception):
@@ -112,6 +113,18 @@ def _record(path: str, reason: str) -> Quarantined:
         _log.warning("learned state %s is quarantined (%s): it is not loaded, it is left in place unchanged, and nothing "
                      "will be written over it", path, reason)
     return Quarantined(reason)
+
+
+def warn_not_persisted(path, reason: str, *, learner: str) -> None:
+    """Say, once per file and loudly, that a learner is learning but cannot keep what it learns: the file it would write
+    is quarantined, so nothing is written over it and what is learned now is lost at the next restart."""
+    path = str(path)
+    if path in _unpersisted:
+        return
+    _unpersisted.add(path)
+    _log.error("%s is LEARNING IN MEMORY ONLY: its learned-state file %s is quarantined (%s), so nothing it learns is "
+               "persisted and all of it is lost at restart. Approve or move the file, or point the state directory at a "
+               "new one, then restart.", learner, path, reason)
 
 
 def quarantine(path, reason: str) -> Quarantined:

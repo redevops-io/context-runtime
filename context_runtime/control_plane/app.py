@@ -1591,7 +1591,9 @@ from ..integrations.calibration import CalibrationLog, CalibrationMap  # noqa: E
 from ..integrations.loadmeter import LoadMeter  # noqa: E402
 
 _calib_path = os.getenv("CR_CALIBRATION_PATH", str(fleet.home / "librechat_calibration.json"))
-_calib_map = None if _frozen_serves_default() else CalibrationMap.load(_calib_path, require_approved=True)   # if approved
+_lc_tenant_id = os.getenv("CR_SHIM_MODEL_ID", "context-runtime")
+_calib_map = (None if _frozen_serves_default()                        # loaded only if approved and fit for this tenant
+              else CalibrationMap.load(_calib_path, require_approved=True, scope={"tenant": _lc_tenant_id}))
 _calib_log = CalibrationLog(str(fleet.home / "librechat_calib_log.jsonl")) if _flag("CR_CALIBRATE") else None
 _load_meter = LoadMeter(mid=int(os.getenv("CR_LOAD_MID", "4")),
                         hi=int(os.getenv("CR_LOAD_HI", "12"))) if _flag("CR_LOAD_AWARE") else None
@@ -1602,7 +1604,6 @@ _abstain_threshold = float(os.environ["CR_ABSTAIN_THRESHOLD"]) if os.getenv("CR_
 # rationale and, with CR_QUALITY_ROUTING=1, routes on learned quality instead of cost-blended reward.
 from ..quality import QualityLedger  # noqa: E402
 _quality_routing = _flag("CR_QUALITY_ROUTING")
-_lc_tenant_id = os.getenv("CR_SHIM_MODEL_ID", "context-runtime")
 _quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"), scope={"tenant": _lc_tenant_id},
                                  require_approved=True)
                    if _quality_routing or _flag("CR_QUALITY") else None)
@@ -1747,7 +1748,7 @@ def _make_tenant(retriever, *, tenant_id: str) -> LibreChatTenant:
     cross-language config (CR_TENANT_LANGS, falling back to the global CR_QUERY_LANGS)."""
     sfx = f"_{tenant_id}"
     calib_path = _learned_state_file(f"librechat_calibration{sfx}.json")
-    calib_map = CalibrationMap.load(calib_path, require_approved=True) if calib_path else None
+    calib_map = CalibrationMap.load(calib_path, require_approved=True, scope={"tenant": tenant_id}) if calib_path else None
     calib_log = CalibrationLog(str(fleet.home / f"librechat_calib_log{sfx}.jsonl")) if _flag("CR_CALIBRATE") else None
     quality_routing = _flag("CR_QUALITY_ROUTING")
     q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"), scope={"tenant": tenant_id},

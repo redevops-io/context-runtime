@@ -10,7 +10,10 @@
   - A file without the header (every file written before this change), an unreadable one, or one of another kind, schema
     or scope is quarantined. It is not loaded and is left in place byte for byte (an unreadable policy used to be
     renamed). Nothing is written over it, its ledger included, and it is reported in the log and by the new admin route
-    `GET /learning/status`. `/librechat/explain` shows `reward.learned_state`.
+    `GET /learning/status`. `/librechat/explain` shows `reward.learned_state`. A learner that learns over a quarantined
+    file logs once, at error level, that it is learning in memory only.
+  - Calibration maps are scoped to the tenant they were fit for (`CalibrationMap.save(path, scope={"tenant": ...})`); the
+    control plane loads only its tenant's map.
   - The control plane loads only approved files. With `CR_FROZEN_POLICY=learned` and no approved state, it serves the
     fixed default strategy and logs that it did.
   - **Behaviour change:** learned-state files from earlier versions are no longer loaded anywhere. To continue a research

@@ -56,7 +56,7 @@ def _bucket(text: str) -> str:
 
 _KINDS = (("bandit-policy", {"learner": "EpsilonGreedyBandit", "tenant": TENANT}),
           ("quality-ledger", {"learner": "QualityLedger", "tenant": TENANT}),
-          ("calibration-map", {"learner": "CalibrationMap"}))
+          ("calibration-map", {"learner": "CalibrationMap", "tenant": TENANT}))
 
 
 def _seed_learned_state(state, *, legacy: bool = False, approved: bool = True) -> None:

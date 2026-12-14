@@ -210,7 +210,13 @@ is **quarantined**:
 A quarantined file is not loaded and is left in place byte for byte: never renamed, rewritten or deleted. Nothing is
 written over it, its ledger included. It is reported once in the log (logger `context_runtime.learning`) and listed with
 the reason and a count by the admin route `GET /learning/status`. `/librechat/explain` shows `learned_state.quarantined`
-per tenant. A file without the header cannot be approved. To start a new learning period, point the state directory at a
+per tenant. A file without the header cannot be approved. A tenant that learns over a quarantined file learns in memory
+only, and the log says so once, at error level (`... is LEARNING IN MEMORY ONLY ...`): nothing it learns survives a
+restart until the file is approved or moved.
+
+A calibration map is scoped to the tenant it was fit for: save it with
+`fit_from_log(log).save(path, scope={"tenant": "<tenant>"})`, then approve it. A map fit for another tenant, or saved
+without a tenant, is quarantined. To start a new learning period, point the state directory at a
 new one (below).
 
 In standard mode (`CR_FROZEN_POLICY=default`) no learned file is opened at all, so none is reported there.
