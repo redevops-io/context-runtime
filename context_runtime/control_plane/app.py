@@ -1649,7 +1649,7 @@ _abstain_threshold = float(os.environ["CR_ABSTAIN_THRESHOLD"]) if os.getenv("CR_
 from ..quality import QualityLedger  # noqa: E402
 _quality_routing = _flag("CR_QUALITY_ROUTING")
 _quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"), scope={"tenant": _lc_tenant_id},
-                                 require_approved=True)
+                                 require_approved=True, frozen=_learning_mode()[0])
                    if _quality_routing or _flag("CR_QUALITY") else None)
 _lc_bandit = _bandit_for(_lc_strategies, "librechat_bandit.json", tenant=_lc_tenant_id, max_age_s=_learned_retention_s())
 
@@ -1664,7 +1664,7 @@ librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost mod
                             quality_ledger=_quality_ledger, quality_routing=_quality_routing,
                             fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger),
                             decision_log=_decision_log_for(_lc_tenant_id, ""),
-                            scope=_learning_scope_for(_lc_tenant_id, os.getenv("CR_CORPUS_DIR", "")),
+                            learning_scope=_learning_scope_for(_lc_tenant_id, os.getenv("CR_CORPUS_DIR", "")),
                             learned_max_age_s=_learned_retention_s())
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
@@ -1798,7 +1798,7 @@ def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTen
     calib_log = CalibrationLog(str(fleet.home / f"librechat_calib_log{sfx}.jsonl")) if _flag("CR_CALIBRATE") else None
     quality_routing = _flag("CR_QUALITY_ROUTING")
     q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"), scope={"tenant": tenant_id},
-                              require_approved=True)
+                              require_approved=True, frozen=_learning_mode()[0])
                 if quality_routing or _flag("CR_QUALITY") else None)
     bandit = _bandit_for(_lc_strategies, f"librechat_bandit{sfx}.json", tenant=tenant_id, max_age_s=_learned_retention_s())
     langs = _TENANT_LANGS.get(tenant_id, _QUERY_LANGS)   # per-tenant cross-language, else the global default
@@ -1812,7 +1812,7 @@ def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTen
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
         fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx),
-        scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s())
+        learning_scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s())
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}

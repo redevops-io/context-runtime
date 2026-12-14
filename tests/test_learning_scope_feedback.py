@@ -63,7 +63,7 @@ def _corpus(tmp_path, name="corpus", text="Steroid profile: testosterone and cor
 
 def _tenant(tmp_path, *, scope=BASE, bandit=None, log=False, **kw):
     store = MemoryDecisionStore()
-    t = LibreChatTenant(corpus_dir=_corpus(tmp_path), scope=LearningScope(**scope) if scope else None,
+    t = LibreChatTenant(corpus_dir=_corpus(tmp_path), learning_scope=LearningScope(**scope) if scope else None,
                         bandit=bandit or EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0),
                         decision_log=DecisionLog(store, tenant="t", salt="s") if log else None, **kw)
     return t, store
@@ -533,3 +533,38 @@ def test_the_quality_ledger_has_its_own_frozen_flag():
 def test_retention_must_be_positive():
     with pytest.raises(ValueError):
         EpsilonGreedyBandit(DEFAULT_STRATEGIES, max_age_s=0)
+
+
+def test_past_retention_explain_compare_suggest_and_policy_agree_and_show_no_stale_arm(tmp_path):
+    """A context past its retention reads as never observed everywhere a policy is shown, without forgetting anything:
+    EXPLAIN, compare, suggest and policy() agree, and none of them shows the arm the stale evidence preferred."""
+    clock = _Clock()
+    t, _ = _tenant(tmp_path, bandit=EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, optimistic=0.5, max_age_s=100,
+                                                         clock=clock))
+    stale_favourite = DEFAULT_STRATEGIES[4]
+    for _ in range(5):                                       # evidence for one arm in the context the tenant serves
+        ctx_key, _ = _served_ctx(t, t.retrieve(Q).decision_id)
+        t.bandit.update(ctx_key, stale_favourite, 1.0)
+    assert t.suggest(Q) == stale_favourite.key and t.compare(Q)["chosen"]["key"] == stale_favourite.key
+    clock.t += 101                                                                  # now past the retention
+    stats_before = json.dumps(t.bandit.stats, sort_keys=True)
+    shown = {t.explain(Q)["decision"]["chosen"]["key"], t.compare(Q)["chosen"]["key"]}
+    assert len(shown) == 1 and stale_favourite.key not in shown
+    assert t.compare(Q)["chosen"]["learned"] is False and t.suggest(Q) == "(unlearned)"
+    assert t.policy() == {}
+    assert json.dumps(t.bandit.stats, sort_keys=True) == stats_before               # reading forgot nothing
+
+
+def test_the_policy_header_names_the_learning_scope_and_still_loads_for_its_tenant(tmp_path):
+    """The learned-state header's scope says which learner and tenant the file is for (checked at load); the LearningScope
+    ref the latest learning was in is written beside it for an operator, and is not checked: the file keeps the
+    contexts of earlier scopes, which a scoped tenant never reads."""
+    path = tmp_path / "policy.json"
+    t, _ = _tenant(tmp_path, bandit=EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, persist_path=str(path),
+                                                         scope={"tenant": "t"}))
+    ctx = t.retrieve(Q)
+    t.record_outcome(ctx.decision_id, "judge", 0.8)
+    head = json.loads(path.read_text(encoding="utf-8"))["cr_learned_state"]
+    assert head["scope"] == {"learner": "EpsilonGreedyBandit", "tenant": "t", "learning_scope": t.learning_scope().ref}
+    again = EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, persist_path=str(path), scope={"tenant": "t"})
+    assert again.loaded and not again.quarantined

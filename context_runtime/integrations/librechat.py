@@ -313,17 +313,19 @@ class LibreChatTenant:
                  abstain_threshold: float | None = None, reward_beta: float = 0.0,
                  query_classifier=None, quality_ledger=None, quality_routing: bool = False,
                  quality_min_samples: int = 3, fixed_strategy: RetrievalStrategy | None = None,
-                 decision_log=None, scope: LearningScope | None = None, outcome_window_s: float = 7 * 86400.0,
+                 decision_log=None, learning_scope: LearningScope | None = None, outcome_window_s: float = 7 * 86400.0,
                  max_open_decisions: int = 10_000, learned_max_age_s: float | None = None):
         self.runtime = runtime or ContextRuntime.default([])
         self.retriever = retriever or InMemoryStore([])
         # optional query rewrite applied to the RETRIEVAL query only (e.g. cross-language
         # expansion). Planning, learning keys, and the answer keep the original request.
         self.query_expander = query_expander
-        # scope (learning.scope.LearningScope, opt-in): what learned values are valid for. When set, every context this
-        # tenant learns or reads is keyed by the effective scope (learning_scope()), which also folds in this tenant's
+        # learning_scope (learning.scope.LearningScope, opt-in): what learned values are valid for. When set, every context
+        # this tenant learns or reads is keyed by the effective scope (learning_scope()), which also folds in this tenant's
         # strategies, its ingested corpus and its reward definition, so a change to any of them starts from no evidence.
-        self.scope = scope
+        # (Not to be confused with a learned-state file's header ``scope``, which says which learner and tenant the file
+        # is for: learning/state.py.)
+        self.learning_scope_config = learning_scope
         self._corpus_parts: list[str] = []
         if corpus_dir:
             self.retriever.index(corpus_dir)
@@ -380,7 +382,7 @@ class LibreChatTenant:
         return out
 
     def _note_corpus(self, corpus_dir: str) -> None:
-        if self.scope is not None:
+        if self.learning_scope_config is not None:
             from ..learning.scope import corpus_manifest_digest
             self._corpus_parts.append(corpus_manifest_digest(corpus_dir))
 
@@ -396,15 +398,16 @@ class LibreChatTenant:
         """The scope this tenant learns and reads in now: the configured scope with its strategy, corpus and reward
         components extended by this tenant's own (declared strategies, ingested corpus manifests, reward definition), and
         narrowed by ``learning.scope.authorization_boundary`` when the current work runs inside one. None when unscoped."""
-        if self.scope is None:
+        if self.learning_scope_config is None:
             return None
         from dataclasses import replace
 
         from ..learning.scope import digest_obj
-        s = replace(self.scope,
-                    strategy=digest_obj([self.scope.strategy, STRATEGY_VERSION, [s.key for s in self.strategies]]),
-                    corpus=digest_obj([self.scope.corpus, *self._corpus_parts]),
-                    reward=digest_obj([self.scope.reward, self.reward_definition()]))
+        base = self.learning_scope_config
+        s = replace(base,
+                    strategy=digest_obj([base.strategy, STRATEGY_VERSION, [s.key for s in self.strategies]]),
+                    corpus=digest_obj([base.corpus, *self._corpus_parts]),
+                    reward=digest_obj([base.reward, self.reward_definition()]))
         return s.narrowed()
 
     def _select_ctx(self, plan: Plan, request: str | None = None) -> str:
@@ -552,9 +555,11 @@ class LibreChatTenant:
             per[m] = [self._compare_hit(m, h) for h in hits]
         plan = self.runtime.plan(Goal(text=request))
         bucket = plan.intent.bucket
-        key = None if self.fixed_strategy is not None else self.bandit.policy().get(self._select_ctx(plan, request))
-        chosen = (self.fixed_strategy or next((s for s in self.strategies if s.key == key), None)
-                  or self.strategies[1])
+        # what EXPLAIN shows as "would be served" (fixed, quality-routed, else the bandit's greedy arm), read only; a context
+        # past its retention reads as never observed. "learned": the arm has live evidence in this context.
+        ctx_key = self._select_ctx(plan, request)
+        chosen = self._select(ctx_key, inspect=True)
+        key = None if self.fixed_strategy is not None or self.bandit.value(ctx_key, chosen.key)[0] == 0 else chosen.key
         hits = self.retriever.search(rq, k=chosen.final_k, method=chosen.method)
         if chosen.rerank:
             hits = hits[:chosen.final_k]
@@ -1027,7 +1032,10 @@ class LibreChatTenant:
         if self.fixed_strategy is not None:
             return self.fixed_strategy.key
         plan = self.runtime.plan(Goal(text=request))
-        return self.bandit.policy().get(self._select_ctx(plan, request), "(unlearned)")
+        ctx_key = self._select_ctx(plan, request)
+        if not any(self.bandit.value(ctx_key, s.key)[0] > 0 for s in self.strategies):
+            return "(unlearned)"                         # nothing live in this context (never seen, or past retention)
+        return self._select(ctx_key, inspect=True).key   # the arm EXPLAIN and compare show
 
     def policy(self) -> dict[str, str]:
         """The learned strategy per context. Empty while a fixed strategy is served: no learned value decides then."""

@@ -142,6 +142,7 @@ class EpsilonGreedyBandit:
         self.clock = clock or time.time
         self._touched: dict[str, float] = {}     # ctx → when it last changed (retention)
         self._noted_scopes: set[str] = set()
+        self._learning_scope_ref: str | None = None   # the LearningScope ref the latest learning was in (file header)
         # The observations still in the learned state, by sequence number → context: only these can be retracted. A
         # reset, a rollback or retention removes theirs. Bounded: an observation older than the newest
         # max_live_observations is no longer retractable (a counted no-op), never retracted from newer evidence.
@@ -312,8 +313,13 @@ class EpsilonGreedyBandit:
     def note_scope(self, ref: str, scope: dict) -> None:
         """Record once in the ledger what a scope ref stands for (``learning.scope``), so an operator reading the policy
         file can tell which model, corpus, reward definition... a context key's ref means. Changes no learned value;
-        nothing is written while frozen or without a ledger."""
-        if not self.persist_path or ref in self._noted_scopes or self.is_frozen:
+        nothing is written while frozen or without a ledger. The latest ref is also written into the policy file's header
+        (``scope.learning_scope``), for an operator; it is not checked when the file is loaded, since the file keeps the
+        contexts of earlier scopes too (a scoped tenant never reads them)."""
+        if self.is_frozen:
+            return
+        self._learning_scope_ref = ref
+        if not self.persist_path or ref in self._noted_scopes:
             return
         with self._lock:
             if ref in self._noted_scopes:
@@ -596,13 +602,16 @@ class EpsilonGreedyBandit:
             # The header keeps what the state is and who created it; what is written now is new learning, which no
             # operator has approved, whatever the file it started from was.
             head = self._header or learned_state.header(POLICY_KIND, self.scope)
+            if self._learning_scope_ref is not None:     # which LearningScope the latest learning was in (informational)
+                head = {**head, "scope": {**(head.get("scope") or {}), "learning_scope": self._learning_scope_ref}}
             self._header = {**head, "approval": {"status": learned_state.UNAPPROVED}}
             atomic_write(self.persist_path, learned_state.dumps(self._header, data))
 
     def policy(self) -> dict[str, str]:
-        """Current best arm key per context — the learned policy, for inspection."""
+        """Current best arm key per context — the learned policy, for inspection. A context past its retention is not in
+        it (it reads as never observed, as it does for ``select``, ``greedy`` and ``value``); nothing is forgotten here."""
         with self._lock:
-            return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items()}
+            return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items() if not self._stale(ctx)}
 
     def greedy(self, ctx: str):
         """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm

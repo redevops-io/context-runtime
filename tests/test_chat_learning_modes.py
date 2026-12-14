@@ -531,6 +531,7 @@ def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quaranti
     tenant, client, state = chat(env)                               # learned files on disk that would be read otherwise
     before, before_estimator = _files(state), _estimator()
     assert tenant.bandit.frozen is True and tenant.bandit.persist_path is None and tenant.fixed_strategy == DEFAULT
+    assert tenant.quality_ledger.frozen is True                     # the service passes its mode to the ledger too
     served = _converse(client)                                      # the test key may learn: the mode alone stops it
     tenant.record_judgment(Q1, 0.9)                                 # a direct call is frozen too, not only requests
     assert served == [DEFAULT.key] * 5
@@ -546,6 +547,7 @@ def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quaranti
 def test_learning_switch_explicitly_off_means_learning(chat, value):
     tenant, client, state = chat({"CR_LEARNING_FROZEN": value, "CR_CALIBRATE": "1", "CR_QUALITY": "1"}, seed=False)
     assert tenant.bandit.frozen is False and tenant.fixed_strategy is None and tenant.bandit.persist_path
+    assert tenant.quality_ledger.frozen is False
     _converse(client)
     assert _observations(tenant) > 0 and _calibration_rows(state) > 0
     assert f"librechat_bandit_{TENANT}.json" in _files(state)       # persisted

@@ -59,7 +59,9 @@
   corpus digest, authorization boundary, reward definition), and its context keys are prefixed with the scope's ref.
   Learned files written before this change are kept but never read by a scoped tenant, so `CR_FROZEN_POLICY=learned`
   over such a file serves the declared strategy order until the scope has learned. New: `CR_LEARNING_MODEL_FINGERPRINT`,
-  `CR_CORPUS_VERSION`.
+  `CR_CORPUS_VERSION`, and `LibreChatTenant(learning_scope=...)`. That is a different thing from a learned-state file's
+  header `scope` (which learner and tenant the file is for). A policy file's header also names the learning scope its
+  latest learning was in (`scope.learning_scope`); this is for an operator and is not checked at load.
 - Feedback now has one meaning per decision. A turn could be rewarded up to three times (the judge's score, `kept`, and
   `kept` again on a resend), all as separate observations, and implicit signals joined to a decision through the request
   text. `/librechat/retrieve` returns a `decision_id` (except in the standard mode, whose response is unchanged), which
@@ -76,7 +78,11 @@
   at most 365) is forgotten and recorded as a ledger `reset` from source `retention`. The age comes from the ledger,
   never from the file's modification time. Retention is suspended while frozen, so a frozen policy is served unchanged.
   `EpsilonGreedyBandit(max_age_s=...)` is off by default outside the control plane. `QualityLedger(frozen=...)` gives
-  the quality ledger an instance kill switch like the bandit's.
+  the quality ledger an instance kill switch like the bandit's; the control plane passes its learning mode to it.
+  A context past its retention reads as never observed everywhere a policy is shown, without anything being forgotten
+  by reading. `/librechat/explain`, `/librechat/compare`, `suggest()` and `policy()` therefore agree. Compare and
+  suggest now show the arm EXPLAIN shows: the fixed or quality-routed strategy, else the bandit's greedy arm. Before,
+  compare showed the bandit's stored best, stale or not, and fell back to the second declared strategy.
 - The chat tenant's ε-greedy draw now records the probability it served with. In learning mode its decision records said
   `p: null`, so no chat log could support an off-policy estimate, although the probability is known: the draw explores
   uniformly over all strategies, the greedy one included, so the greedy one has 1-ε+ε/m and each other ε/m.
