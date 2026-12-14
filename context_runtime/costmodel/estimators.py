@@ -144,6 +144,12 @@ class HeuristicEstimator:
                                        exact=a.get("exact"), complete=a.get("complete"), hits=a.get("hits"))
 
     def observe(self, plan: Plan, trace: Trace) -> None:
+        """Record estimate-versus-actual for one executed plan. Nothing is recorded while learning is frozen
+        (``CR_LEARNING_FROZEN=1``, or a caller that may not learn): the statistics and the graph-provider observations are
+        learned values, and the graph observations feed the estimate used in planning."""
+        from ..integrations.bandit import learning_frozen
+        if learning_frozen():
+            return
         self._observe_graph(plan, trace)
         est = plan.score
         self.stats.observe(

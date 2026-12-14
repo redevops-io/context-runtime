@@ -130,8 +130,15 @@ class CalibrationLog:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self._lock = threading.Lock()
+        self.refused_while_frozen = 0
 
     def append(self, method: str, bucket: str, label: float, hits: list[dict]) -> None:
+        """Append one row, unless learning is frozen (``CR_LEARNING_FROZEN=1``, or a caller that may not learn): the rows
+        are what a calibration map is fit from, so they are learning input, and the kill switch stops them like any other."""
+        from .bandit import learning_frozen
+        if learning_frozen():
+            self.refused_while_frozen += 1
+            return
         row = {"method": method, "bucket": bucket, "label": round(float(label), 4), "hits": hits}
         line = json.dumps(row, ensure_ascii=False)
         with self._lock:

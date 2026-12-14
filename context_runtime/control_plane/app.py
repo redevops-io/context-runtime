@@ -1064,8 +1064,8 @@ def agent_policy(module: str) -> dict:
 # ──────────────────────────── vibexgen — video generation planning ────────────────────────────
 from ..integrations.vibexgen import CRITERIA_WEIGHTS, SceneSpec, VibexgenPlanner
 
-vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model
-                        persist_path=str(fleet.home / "vibex_bandit.json"))   # learning survives restarts
+# `vibex` (the planner the routes below use) is built with the chat tenants' learning modes, further down: while frozen with
+# CR_FROZEN_POLICY=default it reads no learned file either.
 
 
 class ScenePayload(BaseModel):
@@ -1402,6 +1402,13 @@ def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
         return None
     default = _RetrievalStrategy()
     return default if default in strategies else strategies[0]
+
+
+# The other learners this process persists follow the same modes: frozen with CR_FROZEN_POLICY=default, no learned file is
+# read for the vibexgen planner or the module fleet's tenants either (their policies start unlearned and nothing is written).
+vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model
+                        persist_path=_learned_state_file("vibex_bandit.json"))   # learning survives restarts
+fleet.learned_state = not _frozen_serves_default()
 
 
 class _RetainedDecisionStore:
@@ -2043,10 +2050,9 @@ def _infer_feedback(tenant, req: "ChatCompletionReq", request_text: str) -> None
 def _learn_in_background(tenant, req: ChatCompletionReq, request_text: str, ctx) -> None:
     """The learning half of a chat turn — off the response path. Infers implicit feedback,
     runs the (possibly LLM) judge, and records the reward (bandit update + persist). For a caller that may not learn it
-    learns nothing: with evaluation records on, the outcome is still recorded; without them there is nothing to do, and
-    no judge model is called."""
-    from ..integrations.bandit import request_may_learn
-    if not request_may_learn() and tenant.decision_log is None:
+    learns nothing, and neither does any request while learning is frozen (CR_LEARNING_FROZEN=1): with evaluation records
+    on, the outcome is still recorded; without them there is nothing to do, and no judge model is called."""
+    if tenant.bandit.is_frozen and tenant.decision_log is None:
         return
     try:
         _infer_feedback(tenant, req, request_text)               # native implicit reward (primary)

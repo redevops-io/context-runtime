@@ -142,7 +142,8 @@ def test_standard_mode_serves_the_default_strategy_and_adapts_nothing(chat):
 
     assert served == [DEFAULT.key] * len(served), served          # not FAVOURED, which the files on disk prefer
     assert _observations(tenant) == 0                              # the policy learned nothing
-    assert tenant.bandit.refused_while_frozen >= 6                 # feedback and judgments arrived and were refused
+    assert tenant.bandit.refused_while_frozen == 0                 # frozen, no evaluation records: no background learning
+                                                                   # job ran, so no feedback or judgment reached the bandit
     assert _estimator() == before_estimator                        # the cost-model statistics did not move
     assert _files(state) == before_files                           # no learned file written, the old ones byte-identical
     r = client.post("/librechat/explain", json={"request": Q1}).json()
