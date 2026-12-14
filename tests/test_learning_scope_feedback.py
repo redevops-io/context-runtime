@@ -48,6 +48,12 @@ def _learning_on(monkeypatch):
     monkeypatch.delenv("CR_LEARNING_FROZEN", raising=False)
 
 
+def _versioned_policy(stats: dict) -> str:
+    """A bandit policy file as this version writes it (learning/state.py): an unversioned one is quarantined, not read."""
+    from context_runtime.learning import state as learned_state
+    return learned_state.dumps(learned_state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}), json.dumps(stats))
+
+
 def _corpus(tmp_path, name="corpus", text="Steroid profile: testosterone and cortisol measured by LC-MS/MS."):
     d = tmp_path / name
     d.mkdir(exist_ok=True)
@@ -151,12 +157,13 @@ def test_a_scoped_tenant_never_reads_unscoped_state_and_keeps_it(tmp_path):
     legacy = {"conceptual": {s.key: [40, 0.99 if i == 3 else 0.1] for i, s in enumerate(DEFAULT_STRATEGIES)},
               "temporal": {s.key: [40, 0.99 if i == 3 else 0.1] for i, s in enumerate(DEFAULT_STRATEGIES)},
               "unknown": {s.key: [40, 0.99 if i == 3 else 0.1] for i, s in enumerate(DEFAULT_STRATEGIES)}}
-    path.write_text(json.dumps(legacy), encoding="utf-8")
+    path.write_text(_versioned_policy(legacy), encoding="utf-8")       # unscoped contexts in a valid, loaded file
     t, _ = _tenant(tmp_path, bandit=EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, persist_path=str(path)))
+    assert t.bandit.loaded
     ctx = t.retrieve(Q)
     assert ctx.strategy.key == DEFAULT_STRATEGIES[0].key          # not the legacy favourite: nothing scoped is known
     t.record_outcome(ctx.decision_id, "judge", 0.8)
-    saved = json.loads(path.read_text(encoding="utf-8"))
+    saved = json.loads(path.read_text(encoding="utf-8"))["state"]
     assert {k: saved[k] for k in legacy} == legacy                  # kept as it was, never used
     entries = read(f"{path}.ledger.jsonl")
     (note,) = [e for e in entries if e["op"] == "scope"]
@@ -413,7 +420,7 @@ def test_a_policy_with_no_timestamps_is_not_forgotten_at_start_up(tmp_path):
     contexts start counting at start-up."""
     import os
     path = tmp_path / "p.json"
-    path.write_text(json.dumps({"ctx": {DEFAULT_STRATEGIES[0].key: [3, 0.7]}}), encoding="utf-8")
+    path.write_text(_versioned_policy({"ctx": {DEFAULT_STRATEGIES[0].key: [3, 0.7]}}), encoding="utf-8")
     os.utime(path, (1, 1))                                                           # a very old file
     clock = _Clock()
     b = EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, persist_path=str(path), max_age_s=100, clock=clock)

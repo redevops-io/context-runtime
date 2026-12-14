@@ -1435,14 +1435,16 @@ def _learned_state_file(name: str) -> str | None:
     return None if _frozen_serves_default() else str(fleet.home / name)
 
 
-def _bandit_for(arms, name: str, *, tenant: str, epsilon: float = 0.12):
+def _bandit_for(arms, name: str, *, tenant: str, epsilon: float = 0.12, max_age_s: float | None = None):
     """A learner for a persisted policy in this service. Only an operator-approved, versioned learned-state file of this
     tenant's scope is loaded (learning/state.py); anything else under ``name`` (files written before the versioned header
     existed, another tenant's, unapproved ones) is quarantined: left in place, not loaded, never written over, reported in
-    the log and counted by /learning/status. It is frozen from the start unless this service learns (_learning_mode)."""
+    the log and counted by /learning/status. It is frozen from the start unless this service learns (_learning_mode).
+    ``max_age_s`` is its retention (``_learned_retention_s`` for the chat tenants): a context unchanged for longer is
+    forgotten and never decides."""
     from ..integrations.bandit import EpsilonGreedyBandit
     return EpsilonGreedyBandit(arms, epsilon=epsilon, persist_path=_learned_state_file(name), scope={"tenant": tenant},
-                               require_approved=True, frozen=_learning_mode()[0])
+                               require_approved=True, frozen=_learning_mode()[0], max_age_s=max_age_s)
 
 
 def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalStrategy | None:
@@ -1649,7 +1651,7 @@ _quality_routing = _flag("CR_QUALITY_ROUTING")
 _quality_ledger = (QualityLedger(path=_learned_state_file("librechat_quality.json"), scope={"tenant": _lc_tenant_id},
                                  require_approved=True)
                    if _quality_routing or _flag("CR_QUALITY") else None)
-_lc_bandit = _bandit_for(_lc_strategies, "librechat_bandit.json", tenant=_lc_tenant_id)
+_lc_bandit = _bandit_for(_lc_strategies, "librechat_bandit.json", tenant=_lc_tenant_id, max_age_s=_learned_retention_s())
 
 librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost model + persists its policy
                             retriever=_lc_retriever, strategies=_lc_strategies,
@@ -1798,7 +1800,7 @@ def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTen
     q_ledger = (QualityLedger(path=_learned_state_file(f"librechat_quality{sfx}.json"), scope={"tenant": tenant_id},
                               require_approved=True)
                 if quality_routing or _flag("CR_QUALITY") else None)
-    bandit = _bandit_for(_lc_strategies, f"librechat_bandit{sfx}.json", tenant=tenant_id)
+    bandit = _bandit_for(_lc_strategies, f"librechat_bandit{sfx}.json", tenant=tenant_id, max_age_s=_learned_retention_s())
     langs = _TENANT_LANGS.get(tenant_id, _QUERY_LANGS)   # per-tenant cross-language, else the global default
     return LibreChatTenant(
         runtime=fleet.runtime, retriever=retriever, strategies=_lc_strategies,

@@ -210,7 +210,12 @@ def _tenant_state(t: LibreChatTenant, extra: dict) -> str:
     q = t.quality_ledger
     return json.dumps({
         "stats": t.bandit.stats, "rng": t.bandit._rng, "refused": t.bandit.refused_while_frozen, "seq": t.bandit._seq,
-        "quality": q._m, "decisions": extra["store"].records(), "pending": sorted(t._pending), "last": sorted(t._last),
+        "quality": q._m, "quality_gen": q._gen, "decisions": extra["store"].records(),
+        # the decisions still open for an outcome, what each has received and applied, and the text -> decision map
+        "open_outcomes": {d: [p.at, p.outcomes, p.applied, p.observed_once] for d, p in t.outcomes._open.items()},
+        "by_text": dict(t._by_text),
+        # the observations a retraction can still take out, and each context's age for retention
+        "live": list(t.bandit._live.items()), "touched": t.bandit._touched, "stale": t.bandit.stale_retractions,
         "plan_cache": sorted(repr(k) for k in getattr(t.runtime.plan_cache, "_store", {})),
         "files": {k: v.decode("utf-8", "replace") for k, v in _files(extra["home"]).items()},
     }, sort_keys=True, default=str)
