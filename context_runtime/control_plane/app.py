@@ -212,7 +212,23 @@ app.add_middleware(
 # so the container exits instead of serving a dashboard over a fleet whose every call is denied. A fleet
 # declared diagnostic (CR_EXECUTION_MODE=diagnostic, with a written reason) comes up and is built without an
 # execution path — no tenants, so /up, /dispatch and /agent/run have nothing to fall back to.
+_FROZEN_POLICIES = ("learned", "default")
+
+
+def _frozen_serves_default() -> bool:
+    """True while learning is frozen and the fixed default decides: no learned file is read or written (see the learning
+    modes further down, and docs/chat-demo-learning-modes.md)."""
+    from ..integrations.bandit import learning_frozen
+    policy = os.getenv("CR_FROZEN_POLICY", "learned").strip().lower() or "learned"
+    if policy not in _FROZEN_POLICIES:
+        raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
+    return learning_frozen() and policy == "default"
+
+
 fleet = _build()
+# The learning mode is decided before any tenant is stood up: the module tenants read (or do not read) their learned files
+# when they are built, so it must be set on the fleet first.
+fleet.learned_state = not _frozen_serves_default()
 if fleet.privileged:
     fleet.up()  # (b) stand up every module as a Context Runtime tenant → deployed
 # Hermes 0.17 inbound chatops gateway — daemon thread, started only if a channel
@@ -1380,17 +1396,6 @@ if _flag("CR_DIVER"):
 # CR_FROZEN_POLICY has no effect while learning is on.
 from ..integrations.librechat import RetrievalStrategy as _RetrievalStrategy  # noqa: E402
 
-_FROZEN_POLICIES = ("learned", "default")
-
-
-def _frozen_serves_default() -> bool:
-    from ..integrations.bandit import learning_frozen
-    policy = os.getenv("CR_FROZEN_POLICY", "learned").strip().lower() or "learned"
-    if policy not in _FROZEN_POLICIES:
-        raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
-    return learning_frozen() and policy == "default"
-
-
 def _learned_state_file(name: str) -> str | None:
     """The path of a chat tenant's learned-state file under the state directory, or None when learned state is not used."""
     return None if _frozen_serves_default() else str(fleet.home / name)
@@ -1405,10 +1410,10 @@ def _fixed_strategy(strategies) -> _RetrievalStrategy | None:
 
 
 # The other learners this process persists follow the same modes: frozen with CR_FROZEN_POLICY=default, no learned file is
-# read for the vibexgen planner or the module fleet's tenants either (their policies start unlearned and nothing is written).
+# read for the vibexgen planner or the module fleet's tenants either (their policies start unlearned and nothing is written;
+# the fleet's mode is set before fleet.up(), above).
 vibex = VibexgenPlanner(runtime=fleet.runtime,   # shares the fleet's cost model
                         persist_path=_learned_state_file("vibex_bandit.json"))   # learning survives restarts
-fleet.learned_state = not _frozen_serves_default()
 
 
 class _RetainedDecisionStore:

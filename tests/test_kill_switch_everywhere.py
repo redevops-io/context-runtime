@@ -186,3 +186,55 @@ def test_the_module_level_learners_use_the_mode_helpers():
     src = inspect.getsource(cp)
     assert 'persist_path=_learned_state_file("vibex_bandit.json")' in src
     assert "fleet.learned_state = not _frozen_serves_default()" in src
+
+
+# ── the service as deployed: the mode is decided before any module tenant is stood up ──────────────────────────────────
+_IMPORT_AS_DEPLOYED = r"""
+import json, sys
+from context_runtime.tools.base import local_trusted_authorizer, set_default_authorizer
+set_default_authorizer(local_trusted_authorizer(plane="test-import-as-deployed"))   # the plane a deployment installs
+import context_runtime.control_plane.app as cp
+seen = {n: {"persist_path": t.bandit.persist_path, "learned": bool(t.bandit.stats)} for n, t in cp.fleet.tenants.items()}
+for n, t in cp.fleet.tenants.items():       # outside any request, as the chatops gateway or a background dispatch would
+    for _ in range(20):
+        arm = t.bandit.select("ctx")
+        t.bandit.update("ctx", arm, 1.0)
+    seen[n]["after"] = {k: v for k, v in t.bandit.stats.get("ctx", {}).items() if v[0]}
+print(json.dumps({"tenants": seen, "privileged": cp.fleet.privileged}))
+"""
+
+
+def _import_as_deployed(tmp_path, env: dict[str, str]) -> dict:
+    """Import the control plane in a fresh process with ``env`` and a state directory of its own, as a deployment does."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+    repo = str(Path(__file__).resolve().parent.parent)
+    keep = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT") if k in os.environ}
+    proc = subprocess.run([sys.executable, "-c", _IMPORT_AS_DEPLOYED], capture_output=True, text=True, encoding="utf-8",
+                          env={**keep, "PYTHONPATH": repo, "CONTEXT_RUNTIME_HOME": str(tmp_path), **env}, timeout=300,
+                          check=False)
+    assert proc.returncode == 0, proc.stderr[-3000:]
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_the_service_imported_as_deployed_reads_and_writes_no_module_policy(tmp_path):
+    """CR_LEARNING_FROZEN=1, CR_FROZEN_POLICY=default: the module fleet is stood up at import, and it must already know the
+    mode then. A learned policy for every module on disk is neither read nor written, at import or afterwards."""
+    from context_runtime.control_plane.registry import Registry
+    names = [m.name for m in Registry.load()]
+    bandits = tmp_path / "bandits"
+    bandits.mkdir()
+    for n in names:
+        (bandits / f"{n}.json").write_text(json.dumps({"ctx": {"x": [9, 0.9]}}), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in bandits.iterdir()}
+
+    got = _import_as_deployed(tmp_path, STANDARD)
+
+    assert got["privileged"] and set(got["tenants"]) == set(names)
+    for name, t in got["tenants"].items():
+        assert t["persist_path"] is None, name               # no learned file for the module tenant
+        assert t["learned"] is False, name                   # nothing was read
+        assert t["after"] == {}, name                        # and nothing is learned outside a request
+    assert {p.name: p.read_bytes() for p in bandits.iterdir()} == before     # no file written, no ledger beside them

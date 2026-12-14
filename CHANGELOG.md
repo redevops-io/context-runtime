@@ -32,7 +32,7 @@
   (`HeuristicEstimator.observe`) stop too, also on `ContextRuntime.execute`. A frozen bandit writes nothing, its start-up
   ledger entries included (`save()` and the baseline). The background learning job skips the judge while frozen unless
   evaluation records are on. With `CR_FROZEN_POLICY=default` the vibexgen planner and the module fleet's tenants read no
-  learned file either. What the switch leaves on (evaluation records, the cost-model statistics read for
+  learned file either; the mode is decided before the fleet stands its tenants up at start-up. What the switch leaves on (evaluation records, the cost-model statistics read for
   `explain`/`simulate` intervals, operator reset and rollback, traces) is listed in `docs/chat-demo-learning-modes.md`.
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
