@@ -58,6 +58,73 @@ A calibration map (`librechat_calibration_<tenant>.json`) is only ever written b
 `context_runtime/scripts/fit_calibration.py`. When present, it changes the confidence shown for each hit, the reward and,
 if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 
+## What learned state is scoped to
+
+Every chat tenant the control plane builds learns in a **learning scope** (`LearningScope`,
+`context_runtime/learning/scope.py`). Evidence gathered in one scope never updates or informs another. The scope has seven
+components:
+
+| Component | What the control plane puts there |
+|---|---|
+| model | `CR_LEARNING_MODEL_FINGERPRINT`, else `model:<CR_UPSTREAM_MODEL>`, else `model:none` |
+| prompt | a digest of the chat system prompt |
+| strategy | the strategy-set version plus the keys of the tenant's declared strategies |
+| workload | `tenant:<id>` |
+| corpus | `CR_CORPUS_VERSION` (else `unversioned`), the configured corpus, and a manifest digest of every directory the tenant ingests (relative path, size, and digests of the first and last 64 KiB of each file) |
+| authorization boundary | `tenant:<id>`, narrowed by `authorization_boundary(...)` for work that runs inside a narrower one |
+| reward | the reward version and definition: cost weight, β, the signal table, the outcome kinds, the judge's identity and the calibration map |
+
+The scope's ref is `scope:` plus 16 hex characters of a SHA-256 of its canonical form (`learning-scope/1`). The bandit's
+context key becomes `<ref>|<context>`. So a new model fingerprint, a re-ingested or versioned corpus, another judge or a
+recalibration starts from no evidence, while the files keep their shape. The first update in a scope writes a `scope`
+entry to the bandit's ledger with the components, so a ledger can be read back to what each ref meant. The quality ledger
+uses the same keys. EXPLAIN (`/librechat/explain`) shows `context_key` as the context label, as before scoping, and the
+scope's ref in a separate `scope_ref` field.
+
+Learned files written before scoping hold unscoped keys. A scoped tenant never reads them and never removes them. With
+`CR_FROZEN_POLICY=learned`, a loaded file that holds no context in the tenant's current scope counts as no policy: a
+missing scope is never a wildcard, so the tenant serves the fixed default (`hybrid:k5:norr`), as it does when no approved
+file was loaded, and logs the scope ref it found nothing for. The standard mode (`CR_FROZEN_POLICY=default`) reads no
+learned state at all and is unaffected. Set `CR_CORPUS_VERSION` when a corpus changes in ways the manifest digest cannot see (an edit in the middle of a
+large file that keeps its size). Computing the manifest digest reads the head and tail of every file once at start-up:
+about 0.6 s for a corpus of 5,000 files (20 MB) on a first read, 0.14 s once the files are cached, next to the indexing
+the same start-up already does.
+
+The cost-model statistics and the calibration rows are not scoped: neither chooses a strategy (see above).
+
+## One outcome per decision
+
+`/librechat/retrieve` returns a `decision_id` whenever an outcome can be learned or recorded (learning on, or
+`CR_DECISION_LOG=1`); in the standard mode the response is unchanged. `/librechat/judge` and `/librechat/feedback` accept
+it, and the chat endpoint's background learning uses it for its own turn. Without one, an outcome joins to the latest
+open decision for that request text, and a regenerate joins to the one before the turn being regenerated.
+
+Each decision has at most one reward, from its highest-precedence outcome kind: `judge` < `implicit` (kept, copied,
+regenerated) < `explicit` (thumbs, edits, ratings).
+
+- **Repeats change nothing.** The same kind with the same value is a duplicate. A judgment followed by `kept` twice is one
+  observation, worth `kept`.
+- **Corrections replace.** A new value of a kind replaces that kind's old value; if it is the deciding kind, the old
+  reward is taken back out of the bandit and the quality ledger and the new one put in. `LibreChatTenant.correct_outcome`
+  refuses a kind that has no value yet.
+- **Revocations withdraw.** `revoke_outcome(decision_id, kind)` takes a kind back out; the decision falls back to the next
+  kind it still has, or becomes pending again. Retraction is exact for the default bandit. A recency-weighted bandit
+  (`discount > 0`) retracts by rolling its ledger back, and refuses (no change) when it has no ledger.
+- **Only what is still there is taken out.** The bandit tracks which observations are still in its learned state. One
+  that an operator's reset or rollback, or retention, has already removed is not retracted again (that would remove
+  someone else's evidence in its place): the retraction is a no-op, counted in `stale_retractions`, and the decision's
+  new outcome, if it has one, is learned as usual. The quality ledger does the same for contexts it has forgotten. The
+  ledger reproduces the live policy after every one of these.
+- **Pending is not zero.** Nothing is learned for a decision until an outcome arrives. Outcomes may arrive late and in any
+  order within the decision's window (`outcome_window_s`, default 7 days; at most `max_open_decisions`, default 10 000,
+  are kept open). A decision that closes without an outcome is recorded as `CENSORED` in the decision log, and a later
+  outcome for it is refused.
+- **Frozen refuses, as before.** While frozen, every outcome is refused by the bandit and counted, one per report, and
+  nothing changes.
+
+Open decisions live in memory: a restart closes them without a record, and an outcome for one of them afterwards is
+refused.
+
 ## The switches
 
 | Variable | Default in code | Effect |
@@ -73,6 +140,9 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 | `CR_DECISION_LOG_RETENTION_AUTHORIZED_BY` | none | Who authorized a retention over 30 days: a role or a ticket reference, not a personal address. |
 | `CR_DECISION_LOG_RETENTION_AUTHORIZED_AT` | none | When, as an ISO-8601 time. |
 | `CR_DECISION_LOG_RETENTION_REASON` | none | Why, in one line. |
+| `CR_LEARNING_MAX_AGE_DAYS` | 90 | How long a learned context is kept without a change, in whole days from 1 to 365. An older context is forgotten (a ledger `reset` from source `retention`) and never decides. A context's age is the time of its last update, retraction or reset in the ledger; a context the ledger gives no time for (a file from before the ledger) starts counting at start-up, never from the file's modification time. Retention is suspended while frozen: a frozen policy is served as it is and nothing is forgotten, in memory or on disk; the first change after learning resumes forgets what is then too old. Not a whole number in range is refused at start-up. |
+| `CR_LEARNING_MODEL_FINGERPRINT` | the upstream model id | The model component of the learning scope. Set it to a version or a fingerprint so a model update starts a new scope. |
+| `CR_CORPUS_VERSION` | `unversioned` | Part of the corpus component of the learning scope. |
 | `CONTEXT_RUNTIME_HOME` | platform state directory | The state directory. The chat compose file sets it from `CR_STATE_DIR` (default `/data`). |
 
 All of these are read once, at start-up. A change needs a restart of the control plane.

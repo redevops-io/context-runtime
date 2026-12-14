@@ -44,7 +44,8 @@ LEARNED_FILES = (f"librechat_bandit_{TENANT}.json", f"librechat_quality_{TENANT}
                  f"librechat_calibration_{TENANT}.json")
 OFF = ("CR_QUALITY_ROUTING", "CR_QUALITY", "CR_LLM_JUDGE", "CR_LEARNING_FROZEN", "CR_FROZEN_POLICY", "CR_DECISION_LOG",
        "CR_DECISION_LOG_SALT", "CR_DECISION_LOG_MAX_AGE_DAYS", "CR_CALIBRATE", "CR_DECISION_LOG_RETENTION_AUTHORIZED_BY",
-       "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT", "CR_DECISION_LOG_RETENTION_REASON")
+       "CR_DECISION_LOG_RETENTION_AUTHORIZED_AT", "CR_DECISION_LOG_RETENTION_REASON", "CR_LEARNING_MAX_AGE_DAYS",
+       "CR_LEARNING_MODEL_FINGERPRINT", "CR_CORPUS_VERSION")
 STANDARD = {"CR_QUALITY_ROUTING": "0", "CR_LLM_JUDGE": "0", "CR_LEARNING_FROZEN": "1", "CR_FROZEN_POLICY": "default"}
 # the three flags set back for research; CR_FROZEN_POLICY keeps the compose default, which has no effect while learning is on
 RESEARCH = {"CR_QUALITY_ROUTING": "1", "CR_LEARNING_FROZEN": "0", "CR_FROZEN_POLICY": "default"}
@@ -57,16 +58,23 @@ def _bucket(text: str) -> str:
 _KINDS = (("bandit-policy", {"learner": "EpsilonGreedyBandit", "tenant": TENANT}),
           ("quality-ledger", {"learner": "QualityLedger", "tenant": TENANT}),
           ("calibration-map", {"learner": "CalibrationMap", "tenant": TENANT}))
+LEGACY_FAVOURED = DEFAULT_STRATEGIES[2]     # what unscoped (pre-scope) state prefers when a scoped state is also seeded
 
 
-def _seed_learned_state(state, *, legacy: bool = False, approved: bool = True) -> None:
+def _seed_learned_state(state, scope_ref: str | None = None, *, legacy: bool = False, approved: bool = True) -> None:
     """Files an earlier learning period left behind: every one of them prefers FAVOURED, and the calibration map would
     turn every score into a confidence of 0.01. By default they are versioned and approved by an operator (the only
     state the service loads); ``legacy`` writes them as before the versioned header existed, ``approved=False`` leaves
-    them unapproved."""
+    them unapproved. With ``scope_ref`` the bandit and the quality ledger hold that scope's contexts (preferring
+    FAVOURED) beside unscoped ones from before scoping (preferring LEGACY_FAVOURED)."""
     buckets = {_bucket(q) for q in (Q1, Q2, Q3)}
     bandit = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1] for s in DEFAULT_STRATEGIES} for b in buckets}
     ledger = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1, 0.0] for s in DEFAULT_STRATEGIES} for b in buckets}
+    if scope_ref is not None:
+        legacy_b = {b: {s.key: [50, 0.99 if s == LEGACY_FAVOURED else 0.1] for s in DEFAULT_STRATEGIES} for b in buckets}
+        legacy_q = {b: {s.key: [50, 0.99 if s == LEGACY_FAVOURED else 0.1, 0.0] for s in DEFAULT_STRATEGIES} for b in buckets}
+        bandit = {**legacy_b, **{f"{scope_ref}|{b}": v for b, v in bandit.items()}}
+        ledger = {**legacy_q, **{f"{scope_ref}|{b}": v for b, v in ledger.items()}}
     calib = {s.method: {"breakpoints": [[0.0, 0.01]], "n": 50} for s in DEFAULT_STRATEGIES}
     from context_runtime.learning import state as learned_state
     for name, data, (kind, scope) in zip(LEARNED_FILES, (bandit, ledger, calib), _KINDS, strict=True):
@@ -178,8 +186,14 @@ def test_standard_mode_is_not_influenced_by_learned_state_even_with_quality_rout
 
 def test_frozen_on_learned_state_serves_the_saved_policy_and_writes_nothing(chat):
     """CR_FROZEN_POLICY=learned (the code default): what an earlier learning period saved decides, through the ledger
-    and the bandit, but nothing is learned or written."""
-    tenant, client, state = chat({**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"})
+    and the bandit, but nothing is learned or written. Only state learned in the tenant's own scope decides: unscoped
+    state from before scoping is never read."""
+    env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
+    tenant, _, state = chat(env)
+    ref = tenant.learning_scope().ref
+    _seed_learned_state(state, scope_ref=ref)
+    tenant, client, state = chat(env, seed=False)
+    assert tenant.learning_scope().ref == ref
     before_files, before_estimator = _files(state), _estimator()
     ledger_before = tenant.quality_ledger.to_dict()
     bandit_before = json.dumps(tenant.bandit.stats, sort_keys=True)
@@ -193,6 +207,38 @@ def test_frozen_on_learned_state_serves_the_saved_policy_and_writes_nothing(chat
     assert _estimator() == before_estimator
     assert _files(state) == before_files
 
+
+
+def test_frozen_learned_policy_with_nothing_in_the_tenants_scope_serves_the_fixed_default(chat, fresh_quarantine, caplog):
+    """An approved, loaded policy file that holds only contexts from before scoping (or from another scope) is no policy
+    for this tenant's scope: a missing scope is never a wildcard. The tenant serves the fixed default, not the declared
+    strategy order and not what the unscoped state prefers, logs why, and reads and writes nothing else."""
+    import logging
+    env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        tenant, client, state = chat(env)                           # approved, versioned files with unscoped contexts only
+        assert tenant.bandit.loaded and tenant.quality_ledger.loaded and not tenant.bandit.quarantined
+        assert tenant.bandit.has_evidence() and not tenant.bandit.has_evidence(tenant.learning_scope().ref)
+        before, observations = _files(state), _observations(tenant)
+        served = _converse(client)
+    assert served == [DEFAULT.key] * len(served), served          # never FAVOURED (the unscoped state), never strategies[0]
+    assert DEFAULT != DEFAULT_STRATEGIES[0] and DEFAULT != FAVOURED
+    assert tenant.fixed_strategy == DEFAULT
+    reasons = [r.message for r in caplog.records if "holds no context in this tenant's learning scope" in r.message]
+    assert len(reasons) == 1 and tenant.learning_scope().ref in reasons[0] and DEFAULT.key in reasons[0]
+    assert _files(state) == before and _observations(tenant) == observations    # nothing learned, nothing written
+    assert client.get("/learning/status").json()["tenants"][cp._DEFAULT_TENANT_ID]["fixed_strategy"] == DEFAULT.key
+    decision = client.post("/librechat/explain", json={"request": Q1}).json()["decision"]
+    assert decision["selection"] == "fixed"
+
+
+@pytest.mark.parametrize("env", [STANDARD, {"CR_LEARNING_FROZEN": "1"}, RESEARCH], ids=["standard", "unset", "research"])
+def test_the_scope_fallback_is_off_outside_the_frozen_learned_policy(chat, env):
+    """The fallback exists only for CR_FROZEN_POLICY=learned. The demo's standard mode keeps its fixed default (set at
+    start-up, reading no learned state), and research mode learns."""
+    tenant, _, _ = chat(env)
+    assert tenant.unscoped_fallback is None
+    assert tenant.fixed_strategy == (None if env is RESEARCH else DEFAULT)
 
 def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat):
     salt = "test-salt-not-a-secret"
@@ -315,8 +361,10 @@ def test_the_quality_ledger_honours_the_kill_switch(tmp_path, monkeypatch):
 # ── shadow evaluation turns on nothing but the salted records ──────────────────────────────────────────────────────────
 
 DECISION_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "context_digest", "eligible", "m", "arm", "mode", "p",
-                 "p_candidate", "p_basis", "propensity_status", "epsilon", "discount", "frozen", "policy_version"}
-OUTCOME_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "status", "reward", "abstained", "reason"}
+                 "p_candidate", "p_basis", "propensity_status", "epsilon", "discount", "frozen", "policy_version",
+                 "scope_ref"}
+OUTCOME_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "status", "reward", "abstained", "reason", "outcome_kind", "event",
+                "event_kind"}
 SIGNALS = {"librechat-judgment", "librechat-feedback:kept", "librechat-feedback:regenerated"}
 
 
@@ -515,6 +563,7 @@ def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quaranti
     tenant, client, state = chat(env)                               # learned files on disk that would be read otherwise
     before, before_estimator = _files(state), _estimator()
     assert tenant.bandit.frozen is True and tenant.bandit.persist_path is None and tenant.fixed_strategy == DEFAULT
+    assert tenant.quality_ledger.frozen is True                     # the service passes its mode to the ledger too
     served = _converse(client)                                      # the test key may learn: the mode alone stops it
     tenant.record_judgment(Q1, 0.9)                                 # a direct call is frozen too, not only requests
     assert served == [DEFAULT.key] * 5
@@ -530,6 +579,7 @@ def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quaranti
 def test_learning_switch_explicitly_off_means_learning(chat, value):
     tenant, client, state = chat({"CR_LEARNING_FROZEN": value, "CR_CALIBRATE": "1", "CR_QUALITY": "1"}, seed=False)
     assert tenant.bandit.frozen is False and tenant.fixed_strategy is None and tenant.bandit.persist_path
+    assert tenant.quality_ledger.frozen is False
     _converse(client)
     assert _observations(tenant) > 0 and _calibration_rows(state) > 0
     assert f"librechat_bandit_{TENANT}.json" in _files(state)       # persisted
@@ -563,3 +613,57 @@ def test_the_module_fleet_and_vibexgen_follow_the_service_mode(monkeypatch):
     assert cp._bandit_for(DEFAULT_STRATEGIES, "x.json", tenant="t").is_frozen               # service: fail closed
     assert not EpsilonGreedyBandit(DEFAULT_STRATEGIES).is_frozen                           # library: as before
     assert EpsilonGreedyBandit(DEFAULT_STRATEGIES, frozen=True).is_frozen                   # library: opt in
+
+
+# ── decision ids, one outcome per decision, learned-state retention ───────────────────────────────────────────────────
+
+def test_standard_mode_retrieval_names_no_decision(chat):
+    """In the shipped default nothing can be learned or recorded, so the response is exactly as before."""
+    _, client, _ = chat(STANDARD)
+    r = client.post("/librechat/retrieve", json={"request": Q1}).json()
+    assert "decision_id" not in r
+
+
+def test_feedback_for_one_decision_counts_once(chat):
+    tenant, client, _ = chat(RESEARCH, seed=False)
+    did = client.post("/librechat/retrieve", json={"request": Q1}).json()["decision_id"]
+    other = client.post("/librechat/retrieve", json={"request": Q1}).json()["decision_id"]
+    assert did != other
+    client.post("/librechat/judge", json={"request": Q1, "score": 0.6, "decision_id": did})
+    for _ in range(2):
+        assert client.post("/librechat/feedback", json={"request": Q1, "signal": "kept", "decision_id": did}).status_code == 200
+    assert _observations(tenant) == 1                                 # not three: one decision, one reward
+    with tenant.outcomes.hold(other) as entry:
+        assert entry is not None and entry.applied is None           # the other decision is still pending
+
+
+def test_learned_contexts_are_scoped_by_the_tenant_learning_scope(chat, monkeypatch):
+    tenant, client, _ = chat(RESEARCH, seed=False)
+    _converse(client)
+    ref = tenant.learning_scope().ref
+    assert tenant.bandit.stats and all(k.startswith(f"{ref}|") for k in tenant.bandit.stats)
+    before = cp._learning_scope_for(TENANT)
+    monkeypatch.setenv("CR_LEARNING_MODEL_FINGERPRINT", "model:other@1")
+    after = cp._learning_scope_for(TENANT)
+    assert after.model == "model:other@1" and after.ref != before.ref
+    assert cp._learning_scope_for("another").ref != after.ref           # another tenant is another scope
+
+
+@pytest.mark.parametrize("days", ["0", "366", "1.5", "inf", "thirty"])
+def test_learned_retention_must_be_a_whole_number_of_days_up_to_a_year(chat, days):
+    with pytest.raises(RuntimeError, match="CR_LEARNING_MAX_AGE_DAYS"):
+        chat({**RESEARCH, "CR_LEARNING_MAX_AGE_DAYS": days}, seed=False)
+
+
+def test_learned_retention_defaults_to_90_days(chat):
+    tenant, _, _ = chat(RESEARCH, seed=False)
+    assert tenant.bandit.max_age_s == 90 * 86400
+
+
+def test_explain_keeps_the_context_key_and_shows_the_scope_beside_it(chat):
+    """EXPLAIN's context_key is the context label exactly as before scoping; the learning scope is a field of its own."""
+    tenant, client, _ = chat(STANDARD)
+    r = client.post("/librechat/explain", json={"request": Q1}).json()
+    plan = tenant.runtime.plan(Goal(text=Q1))
+    assert r["context_key"] == tenant._context_label(plan, Q1) and not r["context_key"].startswith("scope:")
+    assert r["scope_ref"] == tenant.learning_scope().ref
