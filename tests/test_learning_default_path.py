@@ -62,10 +62,14 @@ def test_default_path_learns_reward_folds_into_bandit():
     ctx = res.plan.extra["bandit"]["context"]
     n_after_1, _ = rt.optimizer.bandit.value(ctx, arm)
     assert n_after_1 >= 1                       # execute() folded a reward in
+
+    def observed():                             # untried plans are tried first, so later runs may serve another arm
+        return {k: v for k, v in rt.optimizer.bandit.stats.get(ctx, {}).items() if v[0] > 0}
+    before = sum(v[0] for v in observed().values())
     rt.run(q); rt.run(q)
-    n_after_3, mean = rt.optimizer.bandit.value(ctx, arm)
-    assert n_after_3 > n_after_1                 # keeps learning across runs
-    assert 0.0 <= mean <= 1.0                    # bounded reward contract
+    seen = observed()
+    assert sum(v[0] for v in seen.values()) == before + 2     # keeps learning across runs
+    assert all(0.0 <= mean <= 1.0 for _, mean in seen.values())   # bounded reward contract
 
 
 def test_learning_off_does_not_learn():

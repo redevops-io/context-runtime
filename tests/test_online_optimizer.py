@@ -46,11 +46,14 @@ def test_learning_shifts_the_exploit_choice():
     goal = Goal(text="q")
     a, b = _cand("premium", "hybrid"), _cand("local", "graph")   # a prior 0.9 > b prior 0.4
     scored = [(a, _score(0.9)), (b, _score(0.4))]
-    assert opt.select(scored, goal, context="multi_hop").chosen is a   # prior wins first
+    assert opt.select(scored, goal, context="multi_hop").chosen is a   # nothing tried yet: the cost model orders them
 
     for _ in range(3):                                # b turns out to be worth 1.0 in practice
         opt.learn("multi_hop", b, 1.0)
-    assert opt.select(scored, goal, context="multi_hop").chosen is b   # learned value beats a's prior
+    # a has never been tried: it is tried before any learned value decides (its prior is never compared with b's mean)
+    assert opt.select(scored, goal, context="multi_hop").chosen is a
+    opt.learn("multi_hop", a, 0.3)                    # a turns out worse
+    assert opt.select(scored, goal, context="multi_hop").chosen is b   # learned values decide once both are known
 
 
 def test_learn_from_plan_uses_recorded_context_and_arm():
@@ -105,6 +108,9 @@ from context_runtime.learning.events import OutcomeEvent  # noqa: E402
 from context_runtime.optimizer.online import P_BASIS, propensity_status  # noqa: E402
 
 N = 20_000
+# Serving a plan counts an attempt, and forced_attempts unrewarded attempts end its forced exploration (a state change).
+# These tests measure the draw from ONE fixed state, so the attempts never run out here.
+FIXED = 10**9
 
 
 def _cand_k(tier: str, method: str, top_k: int) -> Candidate:
@@ -129,7 +135,7 @@ def _close(freq: float, p: float, n=N) -> bool:
 
 
 def test_exploit_is_one_minus_epsilon_and_each_explored_plan_epsilon_over_m_minus_one():
-    opt = BanditOptimizer(_Est(), epsilon=0.3)
+    opt = BanditOptimizer(_Est(), epsilon=0.3, forced_attempts=FIXED)
     scored = [(_cand("premium", "hybrid"), _score(0.9)), (_cand("local", "bm25"), _score(0.4)),
               (_cand("local", "graph"), _score(0.3)), (_cand("cheap", "bm25"), _score(0.2))]
     seen, logged = _draws(opt, scored)
@@ -139,7 +145,7 @@ def test_exploit_is_one_minus_epsilon_and_each_explored_plan_epsilon_over_m_minu
 
 
 def test_a_tie_goes_to_the_first_plan_and_the_tied_one_is_only_explored():
-    opt = BanditOptimizer(_Est(), epsilon=0.2)
+    opt = BanditOptimizer(_Est(), epsilon=0.2, forced_attempts=FIXED)
     scored = [(_cand("local", "bm25"), _score(0.5)), (_cand("local", "graph"), _score(0.5)), (_cand("cheap", "hybrid"), _score(0.1))]
     seen, logged = _draws(opt, scored)
     assert logged[0][0] == pytest.approx(0.8) and logged[1][0] == pytest.approx(0.1) and logged[2][0] == pytest.approx(0.1)
@@ -153,7 +159,7 @@ def test_one_eligible_plan_is_certain_whatever_epsilon_is():
 
 
 def test_a_plan_the_policy_filters_out_does_not_count_as_eligible():
-    opt = BanditOptimizer(_Est(), epsilon=0.4, policy=_LocalOnly())
+    opt = BanditOptimizer(_Est(), epsilon=0.4, policy=_LocalOnly(), forced_attempts=FIXED)
     scored = [(_cand("premium", "hybrid"), _score(0.9)), (_cand("local", "bm25"), _score(0.6)), (_cand("local", "graph"), _score(0.3))]
     seen, logged = _draws(opt, scored)
     assert 0 not in seen                                           # never served, not even when exploring
@@ -162,7 +168,7 @@ def test_a_plan_the_policy_filters_out_does_not_count_as_eligible():
 
 
 def test_two_candidates_with_the_same_arm_log_the_arms_probability():
-    opt = BanditOptimizer(_Est(), epsilon=0.3)
+    opt = BanditOptimizer(_Est(), epsilon=0.3, forced_attempts=FIXED)
     a, b, c = _cand_k("local", "bm25", 5), _cand_k("local", "bm25", 10), _cand_k("cheap", "graph", 5)
     assert plan_key(a) == plan_key(b) != plan_key(c)
     seen, logged = _draws(opt, [(a, _score(0.9)), (b, _score(0.5)), (c, _score(0.4))])
@@ -192,7 +198,7 @@ def test_a_seeded_run_that_is_not_frozen_makes_the_same_choices_as_before(decisi
     logging (with a shadow candidate) draws nothing from the optimizer's stream, so it changes none either."""
     from context_runtime.optimizer.decision_log import DecisionLog, MemoryDecisionStore
     log = DecisionLog(MemoryDecisionStore(), shadow=[{"name": "eps-0.05", "epsilon": 0.05}]) if decision_log else None
-    opt = BanditOptimizer(_Est(), epsilon=0.3, decision_log=log)
+    opt = BanditOptimizer(_Est(), epsilon=0.3, decision_log=log, forced_attempts=FIXED)   # nothing is ever rewarded here
     scored = [(_cand("premium", "hybrid"), _score(0.9)), (_cand("local", "bm25"), _score(0.4)), (_cand("local", "graph"), _score(0.3))]
     got = ""
     for _ in range(40):
