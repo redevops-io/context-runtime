@@ -155,6 +155,12 @@ even with these switches on. To run research over it, the operator lists that ke
 explores, learns from every turn's feedback and judgment, and persists after each update, including the cost-model
 statistics.
 
+With `CR_DECISION_LOG=1` as well, each decision record carries the probability the ε-greedy draw served its arm with,
+marked `propensity_status: EXACT`. The draw explores uniformly over all declared strategies, the greedy one included, so
+with m strategies the greedy one has 1-ε+ε/m and each other ε/m. For ε = 0.12 and six strategies that is 0.90 and 0.02.
+Off-policy estimates can then use these records ([decision-log.md](decision-log.md)). Records written before this field
+existed have `p: null` and are left out of such estimates.
+
 ### Starting from a clean slate without deleting anything
 
 Point the state directory at a new, empty directory, for example `CR_STATE_DIR=/data/research-2027-01` with the chat

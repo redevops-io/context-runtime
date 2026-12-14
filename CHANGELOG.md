@@ -16,6 +16,15 @@
   control-plane key.
 
 ### Fixed
+- The chat tenant's ε-greedy draw now records the probability it served with. In learning mode its decision records said
+  `p: null`, so no chat log could support an off-policy estimate, although the probability is known: the draw explores
+  uniformly over all strategies, the greedy one included, so the greedy one has 1-ε+ε/m and each other ε/m.
+  `EpsilonGreedyBandit.choose(ctx)` returns the arm with that probability and draws exactly as `select` does, so seeded
+  runs make the same choices. Decision records, from the chat tenant and from `BanditOptimizer`, now carry
+  `propensity_status: EXACT`. `propensity_status()` honours a recorded `UNAVAILABLE` or `INVALID`, and rejects a `p`
+  outside (0, 1]. `offpolicy_estimate(..., on_ineligible="refuse")` raises `IneligiblePropensity` instead of leaving such
+  rows out. Records written before this change keep `p: null` and stay excluded; their probability is never
+  reconstructed.
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
   They are now purged at least once an hour.

@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import logging
-from typing import Protocol
+from typing import NamedTuple, Protocol
 
 _log = logging.getLogger("context_runtime.learning")
 
@@ -52,6 +52,21 @@ def learning_frozen() -> bool:
 class Arm(Protocol):
     @property
     def key(self) -> str: ...
+
+
+class Choice(NamedTuple):
+    """One ε-greedy draw, with the probabilities an off-policy estimate needs.
+
+    ``arm``: the arm served. ``mode``: ``"explore"`` when the draw took the exploration branch (which can still land on
+    the greedy arm), else ``"exploit"``. ``greedy``: the arm the policy serves when it does not explore. ``p``: the
+    probability that this policy serves an arm with ``arm.key`` from the state the draw saw, over both branches (the
+    arm-marginal probability). ``p_candidate``: the probability of serving this particular arm object, which differs from
+    ``p`` only when two declared arms share a key."""
+    arm: object
+    mode: str
+    p: float
+    p_candidate: float
+    greedy: object
 
 
 class EpsilonGreedyBandit:
@@ -115,16 +130,35 @@ class EpsilonGreedyBandit:
         return d
 
     def select(self, ctx: str):
+        return self.choose(ctx).arm
+
+    def choose(self, ctx: str) -> Choice:
+        """``select`` plus the probabilities it served with (see ``Choice``). It draws from the random stream exactly as
+        ``select`` always has, so a seeded run makes the same choices either way.
+
+        The exploration branch, taken with probability ε, picks uniformly among ALL declared arms, the greedy one
+        included. So an arm key k is served with probability (1-ε)·[k is greedy] + ε·(arms with key k)/m, for m declared
+        arms: with m = 6 and ε = 0.12, 0.90 for the greedy arm and 0.02 for each other. While frozen ε is 0 and the
+        greedy arm is certain. These are the probabilities of the sampling rule itself, exact up to the 2^-32 resolution
+        of the generator, not estimates."""
         frozen = self.is_frozen
         with self._lock:
             arms = self._ctx(ctx)
-            if not frozen and self._rand() < self.epsilon:
-                return self.arms[int(self._rand() * len(self.arms)) % len(self.arms)]
             # among the DECLARED arms only: a persisted file may still name an arm that has since been removed (or never
             # existed). Ranking it made select() raise as soon as its mean was the highest.
             declared = {a.key for a in self.arms}
             best = max((k for k in arms if k in declared), key=lambda k: arms[k][1])
-            return next(a for a in self.arms if a.key == best)
+            greedy = next(a for a in self.arms if a.key == best)
+            m = len(self.arms)
+            if not frozen and self._rand() < self.epsilon:
+                arm, mode = self.arms[int(self._rand() * m) % m], "explore"
+            else:
+                arm, mode = greedy, "exploit"
+            eps = 0.0 if frozen else min(1.0, max(0.0, float(self.epsilon)))
+            share = sum(1 for a in self.arms if a.key == arm.key) / m
+            p = (1.0 - eps) * (arm.key == best) + eps * share
+            p_candidate = (1.0 - eps) * (arm is greedy) + eps / m
+            return Choice(arm, mode, p, p_candidate, greedy)
 
     def update(self, ctx: str, arm, reward: float, provenance: dict | None = None) -> None:
         """Record one observation. ``provenance`` (source, run_id, principal, plan_hash), or the enclosing

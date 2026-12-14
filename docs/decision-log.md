@@ -37,6 +37,7 @@ The record is a plain dict with schema `cr.decision-log/1` and `kind: "decision"
 | `eligible` | one entry per eligible candidate: `arm` (plan key), `prior` (cost-model total, the value an unseen arm is ranked by), `n` and `mean` learned so far (`mean` is `null` when `n` is 0) |
 | `m` | number of eligible candidates |
 | `arm`, `mode`, `p`, `p_candidate`, `p_basis` | exactly what the optimizer logged in `plan.extra["bandit"]`, so `propensity_status(record)` is `"valid"` |
+| `propensity_status` | `EXACT`: `p` is the selector's own probability of serving the logged arm, computed from its sampling rule and the state the choice saw. `UNAVAILABLE`: the selector did not record one |
 | `epsilon`, `discount`, `frozen` | the bandit's settings, and whether the kill switch was on |
 | `policy_version` | digest of the optimizer's parameters and the Context Runtime version |
 | `shadow` | optional: per shadow candidate, its `name`, `epsilon`, the `arm` and `mode` it would have served, its `p`/`p_candidate`, and `probs` (its probability for every eligible arm, summing to 1) |
@@ -44,6 +45,21 @@ The record is a plain dict with schema `cr.decision-log/1` and `kind: "decision"
 Shadow candidates use their own random stream, so the optimizer's draws, and therefore what is served, are the same with
 or without them. Their probabilities stay under `shadow`. They never appear in the served `p`.
 Today a candidate can differ in `epsilon` only. It ranks with the same learned state as the served policy.
+
+## Which records an off-policy estimate may use
+
+`offpolicy_estimate` (and `offpolicy_values`) weight a row only when `propensity_status(row)` is `"valid"`:
+
+- `propensity_status: EXACT` with a `p` in (0, 1] and `p_basis: arm-marginal/1`;
+- rows from before `propensity_status` was recorded, with `p_basis: arm-marginal/1`, or with `p == 1`.
+
+Everything else is left out and counted in `skipped`. That covers a recorded `UNAVAILABLE` or `INVALID`, a `p` of
+`null`, a `p` outside (0, 1], and an older `BanditOptimizer` `p` without a basis. Chat decisions recorded before the chat
+tenant logged its probability have `mode: "bandit"` and `p: null`, so they are always left out. Their probability is
+never reconstructed from the other fields.
+
+Pass `on_ineligible="refuse"` to make the estimate raise `IneligiblePropensity` instead, with the counts, whenever the
+log holds such a row.
 
 ## Outcome records
 

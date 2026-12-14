@@ -314,8 +314,15 @@ class LibreChatTenant:
         genuinely better method/provider isn't locked out by cheapness. Default ⇒ the bandit.
         A fixed strategy, when set, is served as is. While learning is frozen the ledger is not
         explored (it no longer learns, so exploring would repeat the same arm): what it learned decides."""
+        return self._select_logged(ctx_key)[0]
+
+    def _select_logged(self, ctx_key: str) -> tuple[RetrievalStrategy, str, float, float]:
+        """``_select`` plus how the arm was chosen: ``(strategy, mode, p, p_candidate)``. ``mode`` is ``fixed``,
+        ``quality`` (deterministic given the ledger), or the bandit draw's ``explore``/``exploit``. ``p`` is the exact
+        probability that this selection serves the strategy's key from the current state (``Choice.p``); the fixed and
+        quality paths are deterministic, so 1."""
         if self.fixed_strategy is not None:
-            return self.fixed_strategy
+            return self.fixed_strategy, "fixed", 1.0, 1.0
         if self.quality_routing and self.quality_ledger is not None:
             keys = [s.key for s in self.strategies]
             if self.bandit.is_frozen:
@@ -324,15 +331,16 @@ class LibreChatTenant:
                 key = self.quality_ledger.route(ctx_key, keys, min_samples=self.quality_min_samples)
             chosen = next((s for s in self.strategies if s.key == key), None)
             if chosen is not None:
-                return chosen
-        return self.bandit.select(ctx_key)
+                return chosen, "quality", 1.0, 1.0
+        c = self.bandit.choose(ctx_key)
+        return c.arm, c.mode, c.p, c.p_candidate
 
     def retrieve(self, request: str) -> ChatContext:
         """Plan the request, let the bandit pick a strategy, and retrieve context.
         No judging yet — call record_feedback (native signal) or record_judgment (bootstrap)."""
         plan = self.runtime.plan(Goal(text=request))
         ctx_key = self._select_ctx(plan, request)
-        strategy = self._select(ctx_key)
+        strategy, mode, p, p_candidate = self._select_logged(ctx_key)
         rq = self._expand(request)
         hits = tuple(self.retriever.search(rq, k=strategy.final_k, method=strategy.method))
         if strategy.rerank:
@@ -352,7 +360,8 @@ class LibreChatTenant:
 
         context = "\n\n".join(f"[{i+1}] {h.text}" for i, h in enumerate(hits))
         key = self._key(request)
-        decision = self._log_decision(ctx_key, strategy, abstain) if self.decision_log is not None else None
+        decision = (self._log_decision(ctx_key, strategy, abstain, mode=mode, p=p, p_candidate=p_candidate)
+                    if self.decision_log is not None else None)
         with self._maps_lock:
             self._pending[key] = (plan, strategy, hits, ctx_key)
             self._last[key] = (plan, strategy, hits, ctx_key)   # persists for late implicit feedback
@@ -611,13 +620,18 @@ class LibreChatTenant:
             verification_passed=score >= 0.6))
         return reward
 
-    def _log_decision(self, ctx_key: str, strategy: RetrievalStrategy, abstain: bool) -> tuple[str, bool] | None:
+    def _log_decision(self, ctx_key: str, strategy: RetrievalStrategy, abstain: bool, *, mode: str | None = None,
+                      p: float | None = None, p_candidate: float | None = None) -> tuple[str, bool] | None:
         """Write a decision record for the arm just chosen; return (decision id, abstained), or None if it was not written.
-        Reads state only. The record holds a (salted) digest of the context key, arm keys and numbers: no request text."""
+        Reads state only. The record holds a (salted) digest of the context key, arm keys and numbers: no request text.
+
+        ``mode``, ``p`` and ``p_candidate`` come from the selection that served the arm (``_select_logged``), so the
+        record's propensity is the exact one, marked ``propensity_status: EXACT``. Without them the record says
+        ``UNAVAILABLE`` and off-policy estimates leave it out; a probability is never filled in after the fact."""
         log = self.decision_log
         try:
             from ..optimizer.decision_log import policy_version
-            from ..optimizer.online import P_BASIS
+            from ..optimizer.online import EXACT, P_BASIS, UNAVAILABLE
             frozen = self.bandit.is_frozen
             eligible = []
             for s in self.strategies:
@@ -625,17 +639,21 @@ class LibreChatTenant:
                 eligible.append({"arm": s.key, "prior": self.bandit.optimistic, "n": n,
                                  "mean": round(mean, 6) if n > 0 else None})
             if self.fixed_strategy is not None:
-                mode, p = "fixed", 1.0
+                policy = "fixed"
             elif self.quality_routing and self.quality_ledger is not None:
-                mode, p = "quality", 1.0          # deterministic given the ledger
+                policy = "quality"                # deterministic given the ledger
             elif frozen:
-                mode, p = "exploit", 1.0          # a frozen bandit does not explore
+                policy = "exploit"                # a frozen bandit does not explore
             else:
-                mode, p = "bandit", None          # a live ε-greedy draw: its propensity is not recorded
-            served = {"arm": strategy.key, "mode": mode, "p": p, "p_candidate": p,
-                      "p_basis": P_BASIS if p is not None else None, "epsilon": self.bandit.epsilon,
-                      "discount": self.bandit.discount, "frozen": frozen}
-            version = policy_version({"selector": "LibreChatTenant", "mode": mode, "epsilon": self.bandit.epsilon,
+                policy = "bandit"                 # a live ε-greedy draw
+            if p is None:
+                mode, p_candidate, status = policy, None, UNAVAILABLE
+            else:
+                p, p_candidate, status = round(float(p), 6), round(float(p_candidate if p_candidate is not None else p), 6), EXACT
+            served = {"arm": strategy.key, "mode": mode, "p": p, "p_candidate": p_candidate,
+                      "p_basis": P_BASIS if p is not None else None, "propensity_status": status,
+                      "epsilon": self.bandit.epsilon, "discount": self.bandit.discount, "frozen": frozen}
+            version = policy_version({"selector": "LibreChatTenant", "mode": policy, "epsilon": self.bandit.epsilon,
                                       "strategies": [s.key for s in self.strategies]})
             decision_id = log.new_decision_id()
         except Exception:                                       # noqa: BLE001 — a log never breaks serving
