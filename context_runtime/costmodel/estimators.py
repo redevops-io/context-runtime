@@ -1,9 +1,10 @@
-"""Cost estimators (SPEC §3, §3.1). v0.1 = heuristic; path → learned → neural.
+"""Cost estimators (SPEC §3, §3.1). Heuristic today; learned and neural estimators are planned.
 
 ``estimate()`` predicts the PlanScore fields for a candidate; ``observe()`` records
 estimate-vs-actual into the statistics store (the trust layer); ``statistics()``
-exposes calibration. The learner that *consumes* observations to improve estimates is
-v0.3 — v0.1 just collects honestly.
+exposes calibration. No learner consumes the statistics store yet: ``estimate()`` does not
+read it. What does feed ``estimate()`` is measured stage latency from an optional
+``CostProfile`` and the observed cost of local ``graph.closure`` providers.
 """
 from __future__ import annotations
 

@@ -1,8 +1,9 @@
 """Online-learning optimizer — Generation 4 (Whitepaper v3).
 
 Generations 1-2 pick the plan with the best *estimated* cost/quality. But estimates go stale, so a
-Gen-4 planner must **explore**: it treats plan selection as a contextual bandit keyed by intent bucket,
-seeded with the cost model's estimate as an optimistic prior and refined by measured reward. Selection
+Gen-4 planner must **explore**: it treats plan selection as a tabular bandit keyed by the intent-bucket string.
+An arm with no observations is ranked by the cost model's ``PlanScore.total``; once observed, by its mean measured
+reward. The two values are on different scales, and the estimate is not an optimistic prior. Selection
 balances exploitation (the best learned plan) against exploration (trying alternatives), and every
 choice records its selection probability so alternatives can be evaluated off-policy — the cheapest
 exploration tier.
@@ -10,8 +11,9 @@ exploration tier.
 Layered exploration (paper's "cheapest form that answers the question"):
   • Tier 1 — off-policy evaluation: score alternative plans from executions already observed, using the
     logged selection probabilities (``offpolicy_values``). Zero user-facing latency.
-  • Tier 2 — shadow execution: run a candidate off the serving path (``select(..., shadow=True)`` marks
-    a shadow pick; the caller executes it asynchronously and feeds the reward back via ``learn``).
+  • Tier 2 — shadow execution: ``select(..., shadow=True)`` only labels an exploratory pick ``mode="shadow"``.
+    Nothing here executes it; a caller would have to run it off the serving path and feed the reward back via
+    ``learn``. No such executor exists in this package.
   • Tier 3 — live exploration: the ε-greedy branch actually serves an exploratory plan.
 
 Decision logging (``decision_log=``, off by default; ``optimizer.decision_log``) records each decision and the state it
@@ -135,8 +137,8 @@ class BanditOptimizer:
         return replace(s, feasible=ok)
 
     def _arm_value(self, ctx: str, cand: Candidate, sc: PlanScore, goal: Goal) -> tuple[float, float]:
-        """Value to rank by: the learned mean once observed, else the cost-model total as an optimistic
-        prior. With ``trust_weight`` (Gen 5) trust is folded into the objective; it is also the secondary
+        """Value to rank by: the learned mean once observed, else the cost-model total (a prior on a
+        different scale from the reward, not an optimistic one). With ``trust_weight`` (Gen 5) trust is folded into the objective; it is also the secondary
         tie-breaker (the Phase-0 seam shape)."""
         key = plan_key(cand)
         self._ensure_arm(key)

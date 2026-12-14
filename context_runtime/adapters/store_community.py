@@ -10,7 +10,7 @@ best-matching community summary rather than a lone chunk.
 
 Pipeline (deterministic core, optional LLM summaries):
   1. passage graph  — passages linked by count of shared significant terms
-  2. communities    — deterministic label propagation (no deps, no randomness)
+  2. communities    — deterministic greedy modularity (Clauset-Newman-Moore; no deps, no randomness)
   3. summaries      — extractive by default (top central passages); LLM if a model is given
   4. search         — score the query against community term profiles, return summaries
 

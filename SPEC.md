@@ -156,13 +156,13 @@ PlanScore.total =
   configured scale for the $ / seconds terms). Normalization is REQUIRED — the terms
   have different units and an un-normalized sum is meaningless.
 - Weights `w_*` come from config (`costmodel.weights`), overridden per request by
-  `Constraints.weight_overrides`. Weights are themselves tunable offline (Optuna).
+  `Constraints.weight_overrides`. Weights may be tuned offline (an Optuna tuner is planned, not implemented).
 - **Feasibility is separate.** `Constraints` numeric ceilings and boolean
   requirements define a hard-constraint set evaluated by `constraints/` and enforced
   by `optimizer/`. PlanScore only *ranks* the feasible set. A candidate that violates
   `max_cost_usd` is `feasible=False` and excluded regardless of its score.
-- The estimator behind these fields is the `costmodel/estimators.py` plugin: v0.1
-  heuristic, later learned/neural. Its outputs are the **only** thing the learning
+- The estimator behind these fields is the `costmodel/estimators.py` plugin: heuristic
+  today; learned/neural estimators are planned. Its outputs are the **only** thing the learning
   loop updates (§6.4).
 
 ### 3.1 Cost-model statistics (the trust layer)
@@ -586,6 +586,10 @@ The `(Plan, Trace)` pair is the bandit/BO training row. Feedback updates the
 **cost-model estimators only** (`expected_accuracy`, `cost_usd`, etc.) — never the
 optimizer or solver, which stay deterministic functions of those estimates. v0.1
 MUST persist `(Plan, Trace)` pairs even though the learner ships in v0.3.
+
+*Status (0.7.x): no learner consumes these pairs to update the estimators yet. The online learner
+that exists, `BanditOptimizer` (`optimizer/online.py`), keeps learned values per (intent bucket, plan)
+in the shared ε-greedy bandit and runs only when a runtime is built with `learning=True`.*
 
 ---
 
