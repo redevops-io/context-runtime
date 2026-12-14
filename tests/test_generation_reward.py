@@ -74,7 +74,10 @@ def test_apply_feedback_folds_generation_reward_into_the_strategy_arm():
     for _ in range(3):
         out = apply_feedback(opt, plan_d, "token expiry", _CTX, bucket="multi_hop")
         assert out["reward"] >= 0.9 and out["escalate_to"] is None
-    # the learned reward on the decompose arm now beats reason's prior
+    # reason has never been tried, so it is tried once before learned values decide
+    assert opt.select(scored, goal, context="multi_hop").chosen is reason
+    opt.learn("multi_hop", reason, 0.4)
+    # the learned reward on the decompose arm now beats reason's learned reward
     assert opt.select(scored, goal, context="multi_hop").chosen is decompose
     n, mean = opt.bandit.value("multi_hop", plan_key(decompose))
     assert n == 3 and mean >= 0.9

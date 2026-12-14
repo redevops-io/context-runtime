@@ -46,11 +46,14 @@ def test_learning_shifts_the_exploit_choice():
     goal = Goal(text="q")
     a, b = _cand("premium", "hybrid"), _cand("local", "graph")   # a prior 0.9 > b prior 0.4
     scored = [(a, _score(0.9)), (b, _score(0.4))]
-    assert opt.select(scored, goal, context="multi_hop").chosen is a   # prior wins first
+    assert opt.select(scored, goal, context="multi_hop").chosen is a   # nothing tried yet: the cost model orders them
 
     for _ in range(3):                                # b turns out to be worth 1.0 in practice
         opt.learn("multi_hop", b, 1.0)
-    assert opt.select(scored, goal, context="multi_hop").chosen is b   # learned value beats a's prior
+    # a has never been tried: it is tried before any learned value decides (its prior is never compared with b's mean)
+    assert opt.select(scored, goal, context="multi_hop").chosen is a
+    opt.learn("multi_hop", a, 0.3)                    # a turns out worse
+    assert opt.select(scored, goal, context="multi_hop").chosen is b   # learned values decide once both are known
 
 
 def test_learn_from_plan_uses_recorded_context_and_arm():

@@ -79,6 +79,14 @@
   `decision.executed`, `decision.selection` and a `status` per candidate). The new `ContextRuntime.decide()` is the real
   decision, and `run()` uses it. Inspection writes nothing at all, the plan cache included: only `decide()` caches a plan,
   with any optimizer.
+- `BanditOptimizer` (`ContextRuntime(learning=True)`) no longer compares a cost-model score with a learned reward. An
+  untried plan was ranked by `PlanScore.total`, a utility on its own scale (roughly -3.4 to 1.7), against the learned mean
+  reward (in [0, 1]) of the plans already tried. The first plan observed usually beat every untried one, and greedy locked
+  onto it. The greedy rule is now lexicographic. While learning, every eligible plan is tried once, in cost-model order,
+  before learned means decide among them (forced initial exploration). While frozen, plans with evidence rank above
+  untried ones, and with no evidence at all the cost model decides as before. The logged probabilities are unchanged
+  (1-ε for the greedy plan, ε/(m-1) for each other) and stay exact. On the frozen selector benchmark (`eval/selector`,
+  synthetic) the change is worse in no scenario for any of its three configurations.
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
   They are now purged at least once an hour.
