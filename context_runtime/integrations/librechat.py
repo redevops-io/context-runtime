@@ -314,7 +314,8 @@ class LibreChatTenant:
                  query_classifier=None, quality_ledger=None, quality_routing: bool = False,
                  quality_min_samples: int = 3, fixed_strategy: RetrievalStrategy | None = None,
                  decision_log=None, learning_scope: LearningScope | None = None, outcome_window_s: float = 7 * 86400.0,
-                 max_open_decisions: int = 10_000, learned_max_age_s: float | None = None):
+                 max_open_decisions: int = 10_000, learned_max_age_s: float | None = None,
+                 unscoped_fallback: RetrievalStrategy | None = None):
         self.runtime = runtime or ContextRuntime.default([])
         self.retriever = retriever or InMemoryStore([])
         # optional query rewrite applied to the RETRIEVAL query only (e.g. cross-language
@@ -357,6 +358,13 @@ class LibreChatTenant:
         if fixed_strategy is not None and fixed_strategy not in strategies:
             raise ValueError(f"the fixed strategy {fixed_strategy.key} is not one of this tenant's strategies")
         self.fixed_strategy = fixed_strategy
+        # unscoped_fallback: served as the fixed strategy while learning is frozen and the learned state this tenant loaded
+        # holds nothing in its learning scope (a missing scope is never a wildcard: evidence from another scope, or from
+        # before scoping, never stands in for this one). The control plane sets it with CR_FROZEN_POLICY=learned.
+        if unscoped_fallback is not None and unscoped_fallback not in strategies:
+            raise ValueError(f"the fallback strategy {unscoped_fallback.key} is not one of this tenant's strategies")
+        self.unscoped_fallback = unscoped_fallback
+        self._scope_held: dict[tuple, bool] = {}     # (scope ref, bandit contexts, ledger contexts) -> holds state there
         # decision_log (optimizer.decision_log.DecisionLog, opt-in): one decision record per retrieve and one outcome record
         # per judgment or feedback, joined by a random id. Records only: it changes no choice and learns nothing, and the
         # kill switch does not stop it, so a frozen tenant can still be evaluated offline (see docs/chat-demo-learning-modes.md).
@@ -373,6 +381,42 @@ class LibreChatTenant:
         self._maps_lock = threading.Lock()   # guards _by_text (FastAPI threadpool)
         if self.quality_ledger is not None and getattr(self.bandit, "on_expire", None) is None:
             self.bandit.on_expire = self.quality_ledger.forget      # retention: the ledger forgets what the bandit does
+
+    @property
+    def fixed_strategy(self) -> RetrievalStrategy | None:
+        """The strategy served for every request, if any: the one the control plane fixed, else ``unscoped_fallback``
+        while learning is frozen and the loaded learned state holds no context in this tenant's current learning scope."""
+        if self._fixed_strategy is not None or self.unscoped_fallback is None or not self.bandit.is_frozen:
+            return self._fixed_strategy
+        scope = self.learning_scope()
+        if scope is None or self._holds_scope(scope.ref):
+            return None
+        return self.unscoped_fallback
+
+    @fixed_strategy.setter
+    def fixed_strategy(self, value: RetrievalStrategy | None) -> None:
+        self._fixed_strategy = value
+
+    def _holds_scope(self, ref: str) -> bool:
+        """Whether the learned state this tenant reads has any context in scope ``ref`` (one not past its retention).
+        Reads state only. The first time it finds none for a ref, it logs why the fallback strategy is served."""
+        from ..learning.scope import SEP
+        prefix = f"{ref}{SEP}"
+        ledger = self.quality_ledger
+        key = (ref, len(self.bandit.stats), len(ledger.to_dict()) if ledger is not None else 0)
+        held = self._scope_held.get(key)
+        if held is None:
+            held = (self.bandit.has_evidence(prefix)
+                    or (ledger is not None and any(c.startswith(prefix) and any(r[0] > 0 for r in rows.values())
+                                                   for c, rows in ledger.to_dict().items())))
+            if not held and not any(k[0] == ref for k in self._scope_held):
+                import logging
+                logging.getLogger("context_runtime.learning").warning(
+                    "frozen learned policy: the loaded learned state holds no context in this tenant's learning scope %s "
+                    "(a missing scope is never a wildcard: state from another scope or from before scoping is not used); "
+                    "serving the fixed strategy %s instead", ref, self.unscoped_fallback.key)
+            self._scope_held[key] = held
+        return held
 
     def ingest(self, corpus_dir: str) -> dict:
         """Index (more of) the corpus into the retriever. For a scoped tenant the corpus is part of the learning scope,

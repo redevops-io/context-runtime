@@ -81,9 +81,11 @@ entry to the bandit's ledger with the components, so a ledger can be read back t
 uses the same keys. EXPLAIN (`/librechat/explain`) shows `context_key` as the context label, as before scoping, and the
 scope's ref in a separate `scope_ref` field.
 
-Learned files written before scoping hold unscoped keys. A scoped tenant never reads them and never removes them, so
-`CR_FROZEN_POLICY=learned` over such a file serves the declared order of strategies until learning in the scope has
-happened. Set `CR_CORPUS_VERSION` when a corpus changes in ways the manifest digest cannot see (an edit in the middle of a
+Learned files written before scoping hold unscoped keys. A scoped tenant never reads them and never removes them. With
+`CR_FROZEN_POLICY=learned`, a loaded file that holds no context in the tenant's current scope counts as no policy: a
+missing scope is never a wildcard, so the tenant serves the fixed default (`hybrid:k5:norr`), as it does when no approved
+file was loaded, and logs the scope ref it found nothing for. The standard mode (`CR_FROZEN_POLICY=default`) reads no
+learned state at all and is unaffected. Set `CR_CORPUS_VERSION` when a corpus changes in ways the manifest digest cannot see (an edit in the middle of a
 large file that keeps its size). Computing the manifest digest reads the head and tail of every file once at start-up:
 about 0.6 s for a corpus of 5,000 files (20 MB) on a first read, 0.14 s once the files are cached, next to the indexing
 the same start-up already does.

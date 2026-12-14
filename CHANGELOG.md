@@ -57,8 +57,9 @@
   learning, from evidence gathered under the old one. Every tenant the control plane builds now
   learns in a `LearningScope` (`context_runtime/learning/scope.py`: model fingerprint, prompt, strategy set, workload,
   corpus digest, authorization boundary, reward definition), and its context keys are prefixed with the scope's ref.
-  Learned files written before this change are kept but never read by a scoped tenant, so `CR_FROZEN_POLICY=learned`
-  over such a file serves the declared strategy order until the scope has learned. New: `CR_LEARNING_MODEL_FINGERPRINT`,
+  Learned files written before this change are kept but never read by a scoped tenant. With `CR_FROZEN_POLICY=learned`,
+  a loaded file that holds no context in the tenant's scope counts as no policy (a missing scope is never a wildcard):
+  the tenant serves the fixed default and logs why. New: `CR_LEARNING_MODEL_FINGERPRINT`,
   `CR_CORPUS_VERSION`, and `LibreChatTenant(learning_scope=...)`. That is a different thing from a learned-state file's
   header `scope` (which learner and tenant the file is for). A policy file's header also names the learning scope its
   latest learning was in (`scope.learning_scope`); this is for an operator and is not checked at load.

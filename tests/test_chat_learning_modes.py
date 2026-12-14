@@ -208,6 +208,38 @@ def test_frozen_on_learned_state_serves_the_saved_policy_and_writes_nothing(chat
     assert _files(state) == before_files
 
 
+
+def test_frozen_learned_policy_with_nothing_in_the_tenants_scope_serves_the_fixed_default(chat, fresh_quarantine, caplog):
+    """An approved, loaded policy file that holds only contexts from before scoping (or from another scope) is no policy
+    for this tenant's scope: a missing scope is never a wildcard. The tenant serves the fixed default, not the declared
+    strategy order and not what the unscoped state prefers, logs why, and reads and writes nothing else."""
+    import logging
+    env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        tenant, client, state = chat(env)                           # approved, versioned files with unscoped contexts only
+        assert tenant.bandit.loaded and tenant.quality_ledger.loaded and not tenant.bandit.quarantined
+        assert tenant.bandit.has_evidence() and not tenant.bandit.has_evidence(tenant.learning_scope().ref)
+        before, observations = _files(state), _observations(tenant)
+        served = _converse(client)
+    assert served == [DEFAULT.key] * len(served), served          # never FAVOURED (the unscoped state), never strategies[0]
+    assert DEFAULT != DEFAULT_STRATEGIES[0] and DEFAULT != FAVOURED
+    assert tenant.fixed_strategy == DEFAULT
+    reasons = [r.message for r in caplog.records if "holds no context in this tenant's learning scope" in r.message]
+    assert len(reasons) == 1 and tenant.learning_scope().ref in reasons[0] and DEFAULT.key in reasons[0]
+    assert _files(state) == before and _observations(tenant) == observations    # nothing learned, nothing written
+    assert client.get("/learning/status").json()["tenants"][cp._DEFAULT_TENANT_ID]["fixed_strategy"] == DEFAULT.key
+    decision = client.post("/librechat/explain", json={"request": Q1}).json()["decision"]
+    assert decision["selection"] == "fixed"
+
+
+@pytest.mark.parametrize("env", [STANDARD, {"CR_LEARNING_FROZEN": "1"}, RESEARCH], ids=["standard", "unset", "research"])
+def test_the_scope_fallback_is_off_outside_the_frozen_learned_policy(chat, env):
+    """The fallback exists only for CR_FROZEN_POLICY=learned. The demo's standard mode keeps its fixed default (set at
+    start-up, reading no learned state), and research mode learns."""
+    tenant, _, _ = chat(env)
+    assert tenant.unscoped_fallback is None
+    assert tenant.fixed_strategy == (None if env is RESEARCH else DEFAULT)
+
 def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat):
     salt = "test-salt-not-a-secret"
     tenant, client, state = chat({**STANDARD, "CR_DECISION_LOG": "1", "CR_DECISION_LOG_SALT": salt})

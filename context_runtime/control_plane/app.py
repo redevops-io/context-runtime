@@ -1465,6 +1465,16 @@ def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalS
     return None
 
 
+
+def _unscoped_fallback(strategies) -> _RetrievalStrategy | None:
+    """While frozen with CR_FROZEN_POLICY=learned: the fixed default, served by a scoped chat tenant whose loaded learned
+    state holds no context in its learning scope (LibreChatTenant.unscoped_fallback). A loaded file counts as no policy
+    for a scope it has nothing in: a missing scope is never a wildcard. None in every other mode."""
+    if not _learning_mode()[0] or _frozen_serves_default():
+        return None
+    default = _RetrievalStrategy()
+    return default if default in strategies else strategies[0]
+
 # The other learners this process persists follow the same modes: frozen with CR_FROZEN_POLICY=default, no learned file is
 # read for the vibexgen planner or the module fleet's tenants either (their policies start unlearned and nothing is written;
 # the fleet's mode is set before fleet.up(), above). Where a file is read, only an approved one of the right scope is loaded.
@@ -1665,7 +1675,8 @@ librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost mod
                             fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger),
                             decision_log=_decision_log_for(_lc_tenant_id, ""),
                             learning_scope=_learning_scope_for(_lc_tenant_id, os.getenv("CR_CORPUS_DIR", "")),
-                            learned_max_age_s=_learned_retention_s())
+                            learned_max_age_s=_learned_retention_s(),
+                            unscoped_fallback=_unscoped_fallback(_lc_strategies))
 _lc_corpus = os.getenv("CR_CORPUS_DIR", "")
 if _lc_corpus and os.path.isdir(_lc_corpus) and not _shards_spec:   # shards self-index at build
     try:
@@ -1812,7 +1823,8 @@ def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTen
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
         fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx),
-        learning_scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s())
+        learning_scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s(),
+        unscoped_fallback=_unscoped_fallback(_lc_strategies))
 
 
 _TENANTS: dict[str, LibreChatTenant] = {}

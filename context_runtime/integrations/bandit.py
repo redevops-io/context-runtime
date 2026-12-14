@@ -613,6 +613,13 @@ class EpsilonGreedyBandit:
         with self._lock:
             return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items() if not self._stale(ctx)}
 
+    def has_evidence(self, prefix: str = "") -> bool:
+        """Whether any context whose key starts with ``prefix`` holds an observation (n > 0) and is not past its retention.
+        Read only."""
+        with self._lock:
+            return any(ctx.startswith(prefix) and not self._stale(ctx) and any(v[0] > 0 for v in a.values())
+                       for ctx, a in self.stats.items())
+
     def greedy(self, ctx: str):
         """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm
         counts as ``optimistic``), ties going to the same arm ``select`` would take. Read only: no random draw, no context
