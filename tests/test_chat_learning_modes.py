@@ -54,15 +54,28 @@ def _bucket(text: str) -> str:
     return cp.fleet.runtime.plan(Goal(text=text)).intent.bucket
 
 
-def _seed_learned_state(state) -> None:
+_KINDS = (("bandit-policy", {"learner": "EpsilonGreedyBandit", "tenant": TENANT}),
+          ("quality-ledger", {"learner": "QualityLedger", "tenant": TENANT}),
+          ("calibration-map", {"learner": "CalibrationMap", "tenant": TENANT}))
+
+
+def _seed_learned_state(state, *, legacy: bool = False, approved: bool = True) -> None:
     """Files an earlier learning period left behind: every one of them prefers FAVOURED, and the calibration map would
-    turn every score into a confidence of 0.01."""
+    turn every score into a confidence of 0.01. By default they are versioned and approved by an operator (the only
+    state the service loads); ``legacy`` writes them as before the versioned header existed, ``approved=False`` leaves
+    them unapproved."""
     buckets = {_bucket(q) for q in (Q1, Q2, Q3)}
     bandit = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1] for s in DEFAULT_STRATEGIES} for b in buckets}
     ledger = {b: {s.key: [50, 0.99 if s == FAVOURED else 0.1, 0.0] for s in DEFAULT_STRATEGIES} for b in buckets}
     calib = {s.method: {"breakpoints": [[0.0, 0.01]], "n": 50} for s in DEFAULT_STRATEGIES}
-    for name, data in zip(LEARNED_FILES, (bandit, ledger, calib), strict=True):
-        (state / name).write_text(json.dumps(data), encoding="utf-8")
+    from context_runtime.learning import state as learned_state
+    for name, data, (kind, scope) in zip(LEARNED_FILES, (bandit, ledger, calib), _KINDS, strict=True):
+        if legacy:
+            (state / name).write_text(json.dumps(data), encoding="utf-8")
+            continue
+        (state / name).write_text(learned_state.dumps(learned_state.header(kind, scope), json.dumps(data)), encoding="utf-8")
+        if approved:
+            learned_state.approve(state / name, by="test operator")
 
 
 def _files(root) -> dict[str, bytes]:
@@ -231,22 +244,24 @@ def test_research_mode_learns_and_persists_as_before(chat):
 
     assert _observations(tenant) > 0
     files = _files(state)
-    policy = json.loads(files[f"librechat_bandit_{TENANT}.json"])
+    policy = json.loads(files[f"librechat_bandit_{TENANT}.json"])["state"]
     assert sum(v[0] for arms in policy.values() for v in arms.values()) == _observations(tenant)
     assert f"librechat_bandit_{TENANT}.json.ledger.jsonl" in files
-    ledger = json.loads(files[f"librechat_quality_{TENANT}.json"])
+    ledger = json.loads(files[f"librechat_quality_{TENANT}.json"])["state"]
     assert sum(row[0] for rows in ledger.values() for row in rows.values()) > 0
     assert _estimator()[0] > samples_before                        # the cost-model statistics learned too
 
 
 def test_research_mode_continues_from_the_saved_state(chat):
-    """With learning on, the files already in the state directory are loaded and extended, exactly as before."""
+    """With learning on, approved files already in the state directory are loaded and extended, as before; what is
+    written back is new learning, so it is no longer marked approved."""
     tenant, client, state = chat(RESEARCH)
     assert _observations(tenant) == 50 * len(DEFAULT_STRATEGIES) * len({_bucket(q) for q in (Q1, Q2, Q3)})
     before = _observations(tenant)
     _converse(client)
     assert _observations(tenant) > before
-    assert json.loads((state / f"librechat_bandit_{TENANT}.json").read_text(encoding="utf-8")) == tenant.bandit.stats
+    saved = json.loads((state / f"librechat_bandit_{TENANT}.json").read_text(encoding="utf-8"))
+    assert saved["state"] == tenant.bandit.stats and saved["cr_learned_state"]["approval"] == {"status": "unapproved"}
 
 
 def test_a_frozen_tenant_writes_no_learned_state(tmp_path, monkeypatch):
@@ -413,3 +428,138 @@ def test_retention_up_to_90_days_with_a_complete_authorization_is_accepted(chat,
 def test_retention_over_90_days_or_not_a_whole_positive_number_is_refused(chat, days):
     with pytest.raises(RuntimeError, match="from 1 to 90"):
         chat({**SHADOW, **AUTHORIZED, "CR_DECISION_LOG_MAX_AGE_DAYS": days})   # an authorization does not lift the cap
+
+
+# ── legacy learned state is quarantined; missing configuration fails closed ──
+
+@pytest.fixture
+def fresh_quarantine(monkeypatch):
+    from context_runtime.learning import state as learned_state
+    monkeypatch.setattr(learned_state, "_quarantined", {})
+    return learned_state
+
+
+def test_an_unset_frozen_policy_serves_the_fixed_default_and_reads_nothing(chat, fresh_quarantine):
+    """CR_FROZEN_POLICY unset while frozen used to mean `learned`. A missing setting now fails closed."""
+    tenant, client, state = chat({"CR_LEARNING_FROZEN": "1"})
+    before = _files(state)
+    assert tenant.bandit.persist_path is None and tenant.fixed_strategy == DEFAULT
+    assert _converse(client) == [DEFAULT.key] * 5
+    assert _files(state) == before and fresh_quarantine.quarantined() == []          # not even opened
+
+
+@pytest.mark.parametrize("seed", [{"legacy": True}, {"approved": False}], ids=["legacy", "unapproved"])
+def test_learned_policy_without_approved_state_falls_back_to_the_fixed_default(chat, fresh_quarantine, caplog, seed):
+    """CR_FROZEN_POLICY=learned asks learned state to decide; files written before the versioned header existed, or never
+    approved, are quarantined and the fixed default decides."""
+    import logging
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        tenant, client, state = chat({**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}, seed=False)
+        _seed_learned_state(state, **seed)
+        before = _files(state)
+        tenant, client, state = chat({**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}, seed=False)
+    assert tenant.fixed_strategy == DEFAULT and not tenant.bandit.loaded and tenant.bandit.quarantined
+    assert tenant.calibration is None and tenant.quality_ledger.to_dict() == {}
+    assert any("serving the fixed default strategy" in r.message for r in caplog.records)
+    assert _converse(client) == [DEFAULT.key] * 5                   # never FAVOURED, which the files prefer
+    assert _files(state) == before                                  # every file still there, byte for byte
+    status = client.get("/learning/status").json()
+    assert status["quarantined"] == 3 and {f["path"] for f in status["quarantined_files"]} == {str(state / n) for n in LEARNED_FILES}
+    assert status["tenants"][cp._DEFAULT_TENANT_ID]["fixed_strategy"] == DEFAULT.key
+    explain = client.post("/librechat/explain", json={"request": Q1}).json()["reward"]["learned_state"]
+    assert explain == {"loaded": False, "quarantined": True}
+
+
+def test_research_mode_never_learns_on_top_of_legacy_state_and_never_overwrites_it(chat, fresh_quarantine):
+    tenant, client, state = chat(RESEARCH, seed=False)
+    _seed_learned_state(state, legacy=True)
+    before = _files(state)
+    tenant, client, state = chat(RESEARCH, seed=False)
+    assert tenant.bandit.quarantined == "legacy: no versioned header" and _observations(tenant) == 0
+    _converse(client)
+    assert _observations(tenant) > 0                                # learning starts blank, in memory
+    after = _files(state)
+    assert {k: v for k, v in after.items() if k in before} == before    # the legacy files are untouched
+    assert not any(k.startswith(f"librechat_bandit_{TENANT}.json.") for k in after)   # not even a ledger beside them
+
+
+def test_learning_status_is_admin_only(chat):
+    _, _, _ = chat(STANDARD)
+    assert TestClient(cp.app).get("/learning/status").status_code in (401, 403)
+
+
+# ── CR_LEARNING_FROZEN fails closed in the service: it learns only when told to ─────────────────────────────────────────
+@pytest.fixture
+def reads(monkeypatch):
+    """Every learned-state file the code under test tries to read."""
+    from context_runtime.learning import state as learned_state
+    seen, real = [], learned_state.read
+
+    def spy(path, **kw):
+        seen.append(str(path))
+        return real(path, **kw)
+    monkeypatch.setattr(learned_state, "read", spy)
+    return seen
+
+
+def _calibration_rows(state) -> int:
+    log = state / f"librechat_calib_log_{TENANT}.jsonl"
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+@pytest.mark.parametrize("value", [None, "", "maybe", "2", "no"], ids=["unset", "empty", "garbage", "two", "no"])
+def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quarantine, reads, value):
+    """The service learns only when CR_LEARNING_FROZEN is explicitly 0, false or off. Unset, or any other value, is frozen:
+    no learned file read, no calibration row, nothing persisted, even for a caller that may learn."""
+    env = {"CR_CALIBRATE": "1", "CR_QUALITY": "1"} | ({} if value is None else {"CR_LEARNING_FROZEN": value})
+    tenant, client, state = chat(env)                               # learned files on disk that would be read otherwise
+    before, before_estimator = _files(state), _estimator()
+    assert tenant.bandit.frozen is True and tenant.bandit.persist_path is None and tenant.fixed_strategy == DEFAULT
+    served = _converse(client)                                      # the test key may learn: the mode alone stops it
+    tenant.record_judgment(Q1, 0.9)                                 # a direct call is frozen too, not only requests
+    assert served == [DEFAULT.key] * 5
+    assert reads == [] and fresh_quarantine.quarantined() == []     # no learned file was even opened
+    assert _calibration_rows(state) == 0 and _observations(tenant) == 0
+    assert _files(state) == before and _estimator() == before_estimator
+    status = client.get("/learning/status").json()
+    assert status["learning_frozen"] is True and status["learning_mode"] == "frozen"
+    assert status["learning_mode_reason"].endswith("-> frozen (fail-closed)")
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", " OFF "])
+def test_learning_switch_explicitly_off_means_learning(chat, value):
+    tenant, client, state = chat({"CR_LEARNING_FROZEN": value, "CR_CALIBRATE": "1", "CR_QUALITY": "1"}, seed=False)
+    assert tenant.bandit.frozen is False and tenant.fixed_strategy is None and tenant.bandit.persist_path
+    _converse(client)
+    assert _observations(tenant) > 0 and _calibration_rows(state) > 0
+    assert f"librechat_bandit_{TENANT}.json" in _files(state)       # persisted
+    status = client.get("/learning/status").json()
+    assert status["learning_frozen"] is False and status["learning_mode"] == "learning"
+    assert status["learning_mode_reason"] == f"CR_LEARNING_FROZEN={value.strip().lower()} -> learning"
+
+
+@pytest.mark.parametrize("value, reason", [
+    (None, "learning mode: frozen (CR_LEARNING_FROZEN unset -> frozen (fail-closed))"),
+    ("maybe", "learning mode: frozen (CR_LEARNING_FROZEN='maybe' is not recognised -> frozen (fail-closed))"),
+    ("0", "learning mode: learning (CR_LEARNING_FROZEN=0 -> learning)")])
+def test_the_learning_mode_is_logged_with_its_reason(monkeypatch, caplog, value, reason):
+    import logging
+    if value is None:
+        monkeypatch.delenv("CR_LEARNING_FROZEN", raising=False)
+    else:
+        monkeypatch.setenv("CR_LEARNING_FROZEN", value)
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        cp._log_learning_mode()
+    assert [r.getMessage() for r in caplog.records if r.name == "context_runtime.learning"] == [reason]
+
+
+def test_the_module_fleet_and_vibexgen_follow_the_service_mode(monkeypatch):
+    """Every learner the service builds is given the mode explicitly, not left to the library's permissive default."""
+    import inspect
+    src = inspect.getsource(cp)
+    assert "frozen=_learning_mode()[0]" in src and "fleet.learning_frozen = _learning_mode()[0]" in src
+    from context_runtime.integrations.bandit import EpsilonGreedyBandit
+    monkeypatch.delenv("CR_LEARNING_FROZEN", raising=False)
+    assert cp._bandit_for(DEFAULT_STRATEGIES, "x.json", tenant="t").is_frozen               # service: fail closed
+    assert not EpsilonGreedyBandit(DEFAULT_STRATEGIES).is_frozen                           # library: as before
+    assert EpsilonGreedyBandit(DEFAULT_STRATEGIES, frozen=True).is_frozen                   # library: opt in

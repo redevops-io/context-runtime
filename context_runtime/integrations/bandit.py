@@ -42,11 +42,21 @@ def request_learning(allowed: bool):
 def learning_frozen() -> bool:
     """True when nothing may be learned here: the process-wide kill switch is on (``CR_LEARNING_FROZEN=1``), or the work
     runs for a caller that is not authorized to change learned state (``request_learning(False)``). Every learner that
-    honours the switch reads it here, so they all agree on what "frozen" means."""
+    honours the switch reads it here, so they all agree on what "frozen" means.
+
+    For the library this is permissive on purpose: ``CR_LEARNING_FROZEN`` unset, or set to anything but ``1``/``true``/
+    ``yes``/``on``, means learning is on, so code that embeds a learner keeps learning as it always has. A process that
+    must fail closed does not rely on it: it decides itself and says so explicitly, with ``EpsilonGreedyBandit(...,
+    frozen=True)`` and ``request_learning(False)``. The control plane does that, and there an unset or unrecognised
+    ``CR_LEARNING_FROZEN`` means frozen (see ``control_plane/app.py`` ``_learning_mode``)."""
     import os
     if not _REQUEST_MAY_LEARN.get():
         return True
     return os.environ.get("CR_LEARNING_FROZEN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+#: the ``kind`` of a persisted bandit policy in its learned-state header (learning/state.py)
+POLICY_KIND = "bandit-policy"
 
 
 class Arm(Protocol):
@@ -79,7 +89,8 @@ class EpsilonGreedyBandit:
 
     def __init__(self, arms: tuple, epsilon: float = 0.15, optimistic: float = 1.0,
                  seed: int = 0x9E3779B9, persist_path: str | None = None, discount: float = 0.0,
-                 ledger_max_bytes: int = 20_000_000):
+                 ledger_max_bytes: int = 20_000_000, *, scope: dict | None = None, require_approved: bool = False,
+                 frozen: bool = False):
         import threading
         self.arms = arms
         self.epsilon = epsilon
@@ -96,14 +107,22 @@ class EpsilonGreedyBandit:
         # stats dict lose updates or raise "dict changed size during iteration".
         self._lock = threading.Lock()
         self._save_lock = threading.Lock()   # serializes disk writes, off the stats lock
-        self.frozen = False                  # this instance's kill switch; CR_LEARNING_FROZEN=1 stops every instance
+        # this instance's kill switch; CR_LEARNING_FROZEN=1 stops every instance. ``frozen=True`` freezes it from the start,
+        # before its file is read, so nothing is written even once (a caller that decides learning itself passes it)
+        self.frozen = bool(frozen)
         self.refused_while_frozen = 0
         self.ledger_max_bytes = ledger_max_bytes
         self.ledger_errors = 0
         self._ledger_lock = threading.Lock()
         self._seq = 0
-        self._persist_blocked = False        # set when an unreadable policy file could not be moved aside: never overwrite it
-        self._set_aside_reason = ""
+        self._persist_blocked = False        # set when the policy file is quarantined: it is never written over
+        # The persisted policy is a versioned learned-state file (learning/state.py). ``scope`` is what it is learned for (a
+        # file for another scope is not loaded); with ``require_approved`` only a file an operator approved is loaded.
+        self.scope = {"learner": "EpsilonGreedyBandit", **(scope or {})}
+        self.require_approved = require_approved
+        self.quarantined: str | None = None  # why the file at persist_path was not loaded (it is left as it is)
+        self.loaded = False                  # True when learned state was loaded from persist_path
+        self._header: dict | None = None
         if persist_path:
             self._load()
             self._open_ledger()
@@ -214,12 +233,8 @@ class EpsilonGreedyBandit:
                 pass
             return
         self._seq = entries[-1]["seq"] if entries else 0
-        if self.is_frozen:
-            return                         # frozen: nothing is written, the ledger included (it is reconciled once learning resumes)
-        if self._set_aside_reason and entries and not self._persist_blocked:
-            self._seq += 1                 # the policy restarted blank: the history says so, or it would no longer reproduce it
-            self._append({"seq": self._seq, "op": "reset", "ctx": None,
-                          "provenance": {"source": "system", "principal": f"unreadable policy file ({self._set_aside_reason})"}})
+        if self.is_frozen or self._persist_blocked:
+            return                         # frozen, or the policy is quarantined: nothing is written, the ledger included
         if not os.path.exists(self.ledger_path) and any(v[0] > 0 for arms in self.stats.values() for v in arms.values()):
             self._seq += 1                 # a policy learned before there was a ledger: that is where its history starts
             self._append({"seq": self._seq, "op": "baseline", "stats": json.loads(json.dumps(self.stats))})
@@ -230,6 +245,8 @@ class EpsilonGreedyBandit:
         import json
         import os
         import time
+        if self._persist_blocked:          # the policy file is quarantined: its ledger is left as it is too
+            return
         entry = {"ts": round(time.time(), 3), **entry}
         try:
             with self._ledger_lock:
@@ -309,50 +326,56 @@ class EpsilonGreedyBandit:
             observed = sum(int(v[0]) for arms in self.stats.values() for v in arms.values())
             return {"frozen": self.frozen or self.is_frozen, "refused_while_frozen": self.refused_while_frozen,
                     "contexts": len(self.stats), "observations": observed, "persisted": bool(self.persist_path),
-                    "ledger": self.ledger_path, "ledger_errors": self.ledger_errors, "persist_blocked": self._persist_blocked}
+                    "ledger": self.ledger_path, "ledger_errors": self.ledger_errors, "persist_blocked": self._persist_blocked,
+                    "loaded": self.loaded, "quarantined": self.quarantined,
+                    "approval": ((self._header or {}).get("approval") or {}).get("status")}
 
     # ── persistence (so learning survives restarts) ──
     def _load(self) -> None:
-        import json
-        import os
-        if self.persist_path and os.path.exists(self.persist_path):
-            try:
-                with open(self.persist_path, encoding="utf-8") as fh:
-                    raw = json.load(fh)
-                import math
+        """Load the persisted policy if it is a versioned learned-state file of this scope (and approved, where that is
+        required). Anything else (a file written before versioned headers existed, an unreadable one, another scope, an
+        unapproved one where approval is required) is quarantined: not loaded, left in place byte for byte, never written
+        over, and reported (``status()["quarantined"]``, one warning, ``learning.state.quarantined()``)."""
+        import math
 
-                def clean(v) -> list:
-                    # a value that is not a finite number (written before non-finite rewards were refused) is forgotten:
-                    # the arm starts again as unseen instead of staying NaN
-                    # (the wrong SHAPE is something else: a damaged or foreign file, which is set aside below)
-                    if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) for x in v)):
-                        raise ValueError("a policy entry is not [observations, mean]")
-                    n, mean = v
-                    if not all(math.isfinite(x) for x in (n, mean)):
-                        _log.warning("a learned value in %s was not a finite number; that arm starts again as unseen", self.persist_path)
-                        return [0.0, self.optimistic]
-                    return [n, mean]
-                loaded = {ctx: {k: clean(v) for k, v in arms.items()} for ctx, arms in raw.items()}
-                with self._lock:
-                    self.stats = loaded
-            except Exception as exc:      # noqa: BLE001
-                self._set_aside(type(exc).__name__)
-
-    def _set_aside(self, why: str) -> None:
-        """A policy file that cannot be read is KEPT under another name (it is the evidence, and may be repairable) and
-        said so once. It used to be replaced by a blank policy with no trace."""
-        import os
-        import time
-        self._set_aside_reason = why
-        kept = f"{self.persist_path}.corrupt-{time.strftime('%Y%m%dT%H%M%S')}-{os.getpid()}"
+        from ..learning import state as learned_state
+        if not self.persist_path:
+            return
         try:
-            os.replace(self.persist_path, kept)
-            _log.warning("the learned policy %s could not be read (%s); it was kept as %s and learning starts blank",
-                         self.persist_path, why, kept)
-        except OSError:
-            self._persist_blocked = True
-            _log.warning("the learned policy %s could not be read (%s) and could not be moved aside; it will NOT be overwritten",
-                         self.persist_path, why)
+            got = learned_state.read(self.persist_path, kind=POLICY_KIND, scope=self.scope,
+                                     require_approved=self.require_approved)
+        except learned_state.Quarantined as q:
+            self._quarantine(q.reason)
+            return
+        if got is None:
+            return
+        raw, head = got
+
+        def clean(v) -> list:
+            # a value that is not a finite number (written before non-finite rewards were refused) is forgotten:
+            # the arm starts again as unseen instead of staying NaN
+            if not (isinstance(v, list) and len(v) == 2 and all(isinstance(x, (int, float)) for x in v)):
+                raise ValueError("a policy entry is not [observations, mean]")
+            n, mean = v
+            if not all(math.isfinite(x) for x in (n, mean)):
+                _log.warning("a learned value in %s was not a finite number; that arm starts again as unseen", self.persist_path)
+                return [0.0, self.optimistic]
+            return [n, mean]
+        try:
+            loaded = {ctx: {k: clean(v) for k, v in arms.items()} for ctx, arms in raw.items()}
+        except Exception as exc:      # noqa: BLE001 — the wrong shape: a damaged or foreign file
+            learned_state.quarantine(self.persist_path, f"unreadable: {type(exc).__name__}")
+            self._quarantine(f"unreadable: {type(exc).__name__}")
+            return
+        with self._lock:
+            self.stats = loaded
+        self._header = head
+        self.loaded = True
+
+    def _quarantine(self, why: str) -> None:
+        """The file at persist_path is not loaded and never written over; learning (if on) starts blank in memory."""
+        self.quarantined = why
+        self._persist_blocked = True
 
     def save(self) -> None:
         """Write the policy to its file. Nothing is written while learning is frozen: what was learned stays on disk as it was."""
@@ -367,11 +390,17 @@ class EpsilonGreedyBandit:
     def _write_snapshot(self, data: str) -> None:
         """Atomically write an already-serialized stats snapshot. Serialized by its own
         lock (not the stats lock) so persistence I/O stays off the learning hot path."""
+        from ..learning import state as learned_state
         from ..platform_services import atomic_write
         if self._persist_blocked:
+            learned_state.warn_not_persisted(self.persist_path, self.quarantined or "quarantined", learner="a bandit policy")
             return
         with self._save_lock:
-            atomic_write(self.persist_path, data)
+            # The header keeps what the state is and who created it; what is written now is new learning, which no
+            # operator has approved, whatever the file it started from was.
+            head = self._header or learned_state.header(POLICY_KIND, self.scope)
+            self._header = {**head, "approval": {"status": learned_state.UNAPPROVED}}
+            atomic_write(self.persist_path, learned_state.dumps(self._header, data))
 
     def policy(self) -> dict[str, str]:
         """Current best arm key per context — the learned policy, for inspection."""

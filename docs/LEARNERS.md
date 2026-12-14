@@ -26,12 +26,20 @@ changing the learners in between:
 An observation nobody attributed is recorded as `unattributed`. A policy learned before the ledger existed starts it as a
 baseline. The ledger is bounded (20 MB, then one older file; history restarts from a baseline).
 
-**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`): nothing is learned, nothing is explored and nothing is
+**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`, or `EpsilonGreedyBandit(..., frozen=True)` to freeze it
+before its file is read): nothing is learned, nothing is explored and nothing is
 written (no snapshot, no ledger entry); what was already learned still decides. To stop the learned values deciding, reset
 them. The switch also stops the quality ledger, the cost-model statistics, calibration rows and the chat tenant's passage
 judge; [chat-demo-learning-modes.md](chat-demo-learning-modes.md#what-the-kill-switch-stops) lists what it stops and what it
 leaves on. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
 default strategy instead and reads no learned file (see [chat-demo-learning-modes.md](chat-demo-learning-modes.md)).
+
+**Who decides the default.** For the library the switch is permissive, as it always was: `CR_LEARNING_FROZEN` unset, or
+anything but `1`/`true`/`yes`/`on`, means learning is on (`learning_frozen()`). A service that must fail closed decides
+itself and passes its decision explicitly (`frozen=True` on each learner it builds, `request_learning(False)` around the
+work it serves). The control plane does: it learns only when `CR_LEARNING_FROZEN` is explicitly `0`, `false` or `off`, and
+an unset or unrecognised value means frozen. A research or learning deployment of the control plane must therefore set
+`CR_LEARNING_FROZEN=0`.
 
 **Undo.** With the service stopped:
 
@@ -39,12 +47,18 @@ default strategy instead and reads no learned file (see [chat-demo-learning-mode
     python -m context_runtime.learning.admin rollback policy.json --by NAME --principal P          # preview
     python -m context_runtime.learning.admin rollback policy.json --by NAME --principal P --apply
     python -m context_runtime.learning.admin reset    policy.json --by NAME --context CTX --apply
+    python -m context_runtime.learning.admin approve  policy.json --by NAME --apply        # versioned files only
 
 A rollback is applied only if the ledger reproduces the live policy. If an entry was ever lost (a full disk, a deleted
 line) it refuses, because it could not say what the policy would have been.
 
-**A damaged policy file** is renamed to `<policy>.corrupt-<time>` with one warning and learning starts blank. If it cannot be
-renamed it is never overwritten.
+**Versioned, approved, or quarantined.** A persisted policy is a versioned learned-state file (`learning/state.py`): a
+header with the format, schema version, kind, creating version, scope and approval status, then the state. A file without
+that header (anything written before it existed), a damaged one, or one of another kind or scope is **quarantined**: not
+loaded, left where it is byte for byte (it used to be renamed), never written over (its ledger included), and reported
+(`status()["quarantined"]`, one warning, `learning.state.quarantined()`). Learning, if on, starts blank in memory. With
+`require_approved=True`, which the control plane always sets, a file is loaded only once an operator approved it
+(`admin approve`). New learning is written back as unapproved.
 
 ## Selecting from a Self-Improvement Memory
 

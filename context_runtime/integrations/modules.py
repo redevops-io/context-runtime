@@ -231,7 +231,8 @@ class ModuleTenant:
                  bandit: EpsilonGreedyBandit | None = None, approver=None, epsilon: float = 0.12,
                  persist_path: str | None = None,
                  authorizer=None, local_trust: bool = False, local_trust_reason: str = "",
-                 authorizer_on_missing: str = "raise", privileged: bool = True):
+                 authorizer_on_missing: str = "raise", privileged: bool = True, require_approved: bool = False,
+                 frozen: bool = False):
         self.spec = spec
         # ``privileged=False`` is a promise about this object, not a request: it says the caller is a
         # read-only surface, so ``act`` is refused here as well as at the registry. A surface that could
@@ -239,7 +240,9 @@ class ModuleTenant:
         self.privileged = privileged
         self.runtime = runtime or ContextRuntime.default([])
         self.arms = _bundles(spec.sources)
-        self.bandit = bandit or EpsilonGreedyBandit(self.arms, epsilon=epsilon, persist_path=persist_path)
+        self.bandit = bandit or EpsilonGreedyBandit(self.arms, epsilon=epsilon, persist_path=persist_path,
+                                                    scope={"tenant": spec.name}, require_approved=require_approved,
+                                                    frozen=frozen)
         # The approval policy decides whether a confirmed caller may run a side-effecting tool; who is
         # allowed to ask at all is a separate answer, named here (explicit ``authorizer``, else a plane
         # installed with set_default_authorizer, else declared local authority — see tools/authz.py).

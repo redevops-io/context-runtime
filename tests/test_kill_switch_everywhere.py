@@ -75,7 +75,9 @@ def test_cost_model_statistics_follow_the_kill_switch_on_execute(tmp_path, froze
 
 def _legacy_policy(path) -> bytes:
     """A policy learned before the ledger existed: the first unfrozen open writes its baseline."""
-    data = json.dumps({"conceptual": {s.key: [5, 0.5] for s in DEFAULT_STRATEGIES}}).encode()
+    from context_runtime.learning import state
+    data = state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}),
+                       json.dumps({"conceptual": {s.key: [5, 0.5] for s in DEFAULT_STRATEGIES}})).encode()
     path.write_bytes(data)
     return data
 
@@ -163,7 +165,10 @@ def test_vibex_and_fleet_read_learned_files_only_when_the_mode_allows(env, monke
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(cp.fleet, "home", tmp_path)
     reads = not (env == STANDARD)
-    (tmp_path / "vibex_bandit.json").write_text(json.dumps({"ctx": {"x": [9, 0.9]}}), encoding="utf-8")
+    from context_runtime.learning import state
+    (tmp_path / "vibex_bandit.json").write_text(
+        state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}), json.dumps({"ctx": {"x": [9, 0.9]}})),
+        encoding="utf-8")
     path = cp._learned_state_file("vibex_bandit.json")
     assert (path is not None) is reads
     planner = VibexgenPlanner(runtime=cp.fleet.runtime, persist_path=path)
@@ -184,7 +189,7 @@ def test_the_module_level_learners_use_the_mode_helpers():
     """The service builds vibex and the fleet flag from the same helpers the chat tenants use."""
     import inspect
     src = inspect.getsource(cp)
-    assert 'persist_path=_learned_state_file("vibex_bandit.json")' in src
+    assert 'bandit=_bandit_for(_VIBEX_CHAINS, "vibex_bandit.json"' in src and "_learned_state_file(name)" in src
     assert "fleet.learned_state = not _frozen_serves_default()" in src
 
 
@@ -196,9 +201,12 @@ set_default_authorizer(local_trusted_authorizer(plane="test-import-as-deployed")
 import context_runtime.control_plane.app as cp
 seen = {n: {"persist_path": t.bandit.persist_path, "learned": bool(t.bandit.stats)} for n, t in cp.fleet.tenants.items()}
 for n, t in cp.fleet.tenants.items():       # outside any request, as the chatops gateway or a background dispatch would
+    picks = set()
     for _ in range(20):
         arm = t.bandit.select("ctx")
+        picks.add(arm.key)
         t.bandit.update("ctx", arm, 1.0)
+    seen[n]["picks"] = len(picks)
     seen[n]["after"] = {k: v for k, v in t.bandit.stats.get("ctx", {}).items() if v[0]}
 print(json.dumps({"tenants": seen, "privileged": cp.fleet.privileged}))
 """
@@ -221,22 +229,33 @@ def _import_as_deployed(tmp_path, env: dict[str, str]) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
-def test_the_service_imported_as_deployed_reads_and_writes_no_module_policy(tmp_path):
-    """CR_LEARNING_FROZEN=1, CR_FROZEN_POLICY=default: the module fleet is stood up at import, and it must already know the
-    mode then. A learned policy for every module on disk is neither read nor written, at import or afterwards."""
+@pytest.mark.parametrize("env, reads", [
+    (STANDARD, False),                                              # the deployed demo
+    ({}, False),                                                    # nothing set: frozen, fixed default (fail closed)
+    ({"CR_LEARNING_FROZEN": "1", "CR_FROZEN_POLICY": "learned"}, True),
+    ({"CR_LEARNING_FROZEN": "garbage", "CR_FROZEN_POLICY": "learned"}, True),
+], ids=["standard", "unset", "frozen-learned", "garbage-learned"])
+def test_the_service_imported_as_deployed_reads_and_writes_no_module_policy(tmp_path, env, reads):
+    """The module fleet is stood up at import, and it must already know the mode then. An unapproved, versioned policy for
+    every module on disk is not loaded and not written, at import or when the bandits are driven outside a request (as
+    the chatops gateway and background dispatches do): frozen bandits do not explore and learn nothing."""
     from context_runtime.control_plane.registry import Registry
+    from context_runtime.learning import state
     names = [m.name for m in Registry.load()]
     bandits = tmp_path / "bandits"
     bandits.mkdir()
     for n in names:
-        (bandits / f"{n}.json").write_text(json.dumps({"ctx": {"x": [9, 0.9]}}), encoding="utf-8")
+        (bandits / f"{n}.json").write_text(state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit",
+                                                                                      "tenant": n}),
+                                                       json.dumps({"ctx": {"x": [9, 0.9]}})), encoding="utf-8")
     before = {p.name: p.read_bytes() for p in bandits.iterdir()}
 
-    got = _import_as_deployed(tmp_path, STANDARD)
+    got = _import_as_deployed(tmp_path, env)
 
     assert got["privileged"] and set(got["tenants"]) == set(names)
     for name, t in got["tenants"].items():
-        assert t["persist_path"] is None, name               # no learned file for the module tenant
-        assert t["learned"] is False, name                   # nothing was read
-        assert t["after"] == {}, name                        # and nothing is learned outside a request
+        assert (t["persist_path"] is not None) is reads, name     # a learned file only where CR_FROZEN_POLICY=learned
+        assert t["learned"] is False, name                       # never loaded: unapproved
+        assert t["after"] == {}, name                            # frozen outside a request too: nothing learned
+        assert t["picks"] == 1, name                             # and no exploration: the same arm every time
     assert {p.name: p.read_bytes() for p in bandits.iterdir()} == before     # no file written, no ledger beside them

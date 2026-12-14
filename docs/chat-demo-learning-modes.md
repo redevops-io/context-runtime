@@ -62,8 +62,8 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 
 | Variable | Default in code | Effect |
 |---|---|---|
-| `CR_LEARNING_FROZEN` | off | The kill switch. When it is on, nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. |
-| `CR_FROZEN_POLICY` | `learned` | What decides while frozen. `learned` serves what earlier learning saved in the state directory. `default` serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. It has no effect while learning is on. |
+| `CR_LEARNING_FROZEN` | frozen (fails closed) | The kill switch. The control plane learns only when it is explicitly `0`, `false` or `off`. Unset, empty, or any other value means frozen: nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. The mode in effect and why is logged once at start-up (`learning mode: frozen (CR_LEARNING_FROZEN unset -> frozen (fail-closed))`) and shown by `GET /learning/status`. |
+| `CR_FROZEN_POLICY` | `default` | What decides while frozen. `default` (also when it is unset: a missing setting fails closed) serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. `learned` serves learned state an operator approved (see [Learned-state files](#learned-state-files-versions-approval-quarantine)); without any, it serves the fixed default and logs that it did. It has no effect while learning is on. |
 | `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
 | `CR_LEARNING_KEYS` | none | Credentials, `;`-separated, that may change learned state besides the control-plane key. A key listed here still needs `CR_TENANT_KEYS` for its tenants and never opens an admin route. |
@@ -125,8 +125,8 @@ CR_FROZEN_POLICY=default
 
 To freeze while serving what was learned before, set `CR_FROZEN_POLICY=learned`. The saved bandit policy then decides,
 and with `CR_QUALITY_ROUTING=1` the saved quality ledger decides, without exploring. Nothing is written in either case.
-A policy file that cannot be read is still set aside at start-up, as it is in every mode that reads it
-([LEARNERS.md](LEARNERS.md)).
+Only files an operator approved are loaded; when there is none (no file, or only quarantined ones), the fixed default
+strategy is served instead and the start-up log says so.
 
 ## Shadow evaluation
 
@@ -172,16 +172,54 @@ CR_LLM_JUDGE=1          # optional; needs a judge model and data-use terms that 
 CR_LEARNING_FROZEN=0
 ```
 
-`CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at the compose default is fine. For a request made
+`CR_LEARNING_FROZEN=0` must be set explicitly: a control plane started without it is frozen (it fails closed), and so is
+one started with a value it does not recognise. `CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at
+the compose default is fine. For a request made
 with a credential that may learn (the control-plane key, or a key in `CR_LEARNING_KEYS`), behaviour is what it was
 before these modes existed.
 
 A deployment whose chat traffic arrives through a proxy that adds a read-only tenant key learns nothing from that traffic,
 even with these switches on. To run research over it, the operator lists that key in `CR_LEARNING_KEYS` as well
 (`CR_LEARNING_KEYS=<the proxy's key>`), or gives the research traffic a separate key that is listed there and bound in
-`CR_TENANT_KEYS`. Either is an explicit decision; take it back out of `CR_LEARNING_KEYS` when the research ends. The tenant loads the policy and the quality ledger from the state directory. It
-explores, learns from every turn's feedback and judgment, and persists after each update, including the cost-model
-statistics.
+`CR_TENANT_KEYS`. Either is an explicit decision; take it back out of `CR_LEARNING_KEYS` when the research ends. The tenant loads the policy and the quality ledger from
+the state directory if an operator approved them; any other file there is quarantined and the tenant starts blank, in
+memory only, for that file. It explores, learns from every turn's feedback and judgment, and persists after each update,
+including the cost-model statistics. What it writes is unapproved: after a restart it is loaded again only once an
+operator approves it.
+
+## Learned-state files: versions, approval, quarantine
+
+A bandit policy, a quality ledger and a calibration map are written as versioned learned-state files
+(`context_runtime/learning/state.py`). The header has the format and schema version, the kind of state, the version that
+created it, its scope (the learner and the tenant), and an approval status. A learner writes `unapproved`. Only an
+operator approves a file, with the service that uses it stopped:
+
+```bash
+python -m context_runtime.learning.admin approve <state-dir>/librechat_bandit_<tenant>.json --by "<role or ticket>"           # preview
+python -m context_runtime.learning.admin approve <state-dir>/librechat_bandit_<tenant>.json --by "<role or ticket>" --apply
+```
+
+The control plane loads a learned-state file only if it is versioned, of the tenant's scope, and approved. Any other file
+is **quarantined**:
+
+- files written before the header existed;
+- unreadable files;
+- files of another kind, schema or tenant;
+- unapproved files.
+
+A quarantined file is not loaded and is left in place byte for byte: never renamed, rewritten or deleted. Nothing is
+written over it, its ledger included. It is reported once in the log (logger `context_runtime.learning`) and listed with
+the reason and a count by the admin route `GET /learning/status`. `/librechat/explain` shows `learned_state.quarantined`
+per tenant. A file without the header cannot be approved. A tenant that learns over a quarantined file learns in memory
+only, and the log says so once, at error level (`... is LEARNING IN MEMORY ONLY ...`): nothing it learns survives a
+restart until the file is approved or moved.
+
+A calibration map is scoped to the tenant it was fit for: save it with
+`fit_from_log(log).save(path, scope={"tenant": "<tenant>"})`, then approve it. A map fit for another tenant, or saved
+without a tenant, is quarantined. To start a new learning period, point the state directory at a
+new one (below).
+
+In standard mode (`CR_FROZEN_POLICY=default`) no learned file is opened at all, so none is reported there.
 
 With `CR_DECISION_LOG=1` as well, each decision record carries the probability the ε-greedy draw served its arm with,
 marked `propensity_status: EXACT`. The draw explores uniformly over all declared strategies, the greedy one included, so
@@ -201,6 +239,8 @@ back, point it at the old directory again.
 
 A deployment that keeps its own copy of the chat compose file should carry the same defaults:
 `CR_QUALITY_ROUTING=${CR_QUALITY_ROUTING:-0}`, `CR_LLM_JUDGE=${CR_LLM_JUDGE:-0}`,
-`CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}` and `CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}`. Without a control plane
+`CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}` and `CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}`. The control plane
+itself now fails closed on both (unset means frozen and `default`); the compose defaults say the same thing explicitly.
+A research or learning deployment must set `CR_LEARNING_FROZEN=0`. Without a control plane
 image that includes this change, `CR_FROZEN_POLICY` is ignored. A frozen tenant then serves the saved policy, and the
 cost-model statistics keep being written.

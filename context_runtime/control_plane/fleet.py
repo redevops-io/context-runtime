@@ -105,6 +105,8 @@ class Fleet:
         # False: the tenants' learned policies are neither read nor written (the control plane sets it while learning is
         # frozen with CR_FROZEN_POLICY=default)
         self.learned_state = True
+        self.require_approved_state = False   # True: a tenant loads only an approved learned-state file (learning/state.py)
+        self.learning_frozen = False          # True: the tenants' policies learn nothing (the control plane decides it)
         self._up: set[str] = set()
         self.jobs: dict[str, dict] = {}
 
@@ -126,7 +128,8 @@ class Fleet:
             # each tenant's learned policy persists to the /data volume → survives restarts.
             self.tenants[n] = ModuleTenant(
                 spec_for(m), runtime=self.runtime, approver=lambda a: False,
-                persist_path=str(self.home / "bandits" / f"{n}.json") if self.learned_state else None)
+                persist_path=str(self.home / "bandits" / f"{n}.json") if self.learned_state else None,
+                require_approved=self.require_approved_state, frozen=self.learning_frozen)
             self._up.add(n)
             out.append(ModuleStatus(n, True, m.agents, "context-runtime tenant"))
         return out
