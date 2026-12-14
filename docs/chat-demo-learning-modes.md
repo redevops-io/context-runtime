@@ -55,7 +55,8 @@ observations of local `graph.closure` providers, which a chat turn never records
 chat tenant does not write them (see below).
 
 A calibration map (`librechat_calibration_<tenant>.json`) is only ever written by an operator running
-`context_runtime/scripts/fit_calibration.py`. When present, it changes the confidence shown for each hit, the reward and,
+`python -m context_runtime.scripts.fit_calibration` (with `--tenant <tenant>` for a `CR_TENANTS` tenant), and loaded
+only once approved. When present, it changes the confidence shown for each hit, the reward and,
 if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 
 ## The switches
@@ -214,9 +215,17 @@ per tenant. A file without the header cannot be approved. A tenant that learns o
 only, and the log says so once, at error level (`... is LEARNING IN MEMORY ONLY ...`): nothing it learns survives a
 restart until the file is approved or moved.
 
-A calibration map is scoped to the tenant it was fit for: save it with
-`fit_from_log(log).save(path, scope={"tenant": "<tenant>"})`, then approve it. A map fit for another tenant, or saved
-without a tenant, is quarantined. To start a new learning period, point the state directory at a
+A calibration map is scoped to the tenant it was fit for. Fit it with the script, which saves it for one tenant, then
+approve it and restart:
+
+```bash
+python -m context_runtime.scripts.fit_calibration                    # the single chat tenant (CR_SHIM_MODEL_ID)
+python -m context_runtime.scripts.fit_calibration --tenant finance   # a CR_TENANTS tenant: librechat_calibration_finance.json
+python -m context_runtime.learning.admin approve <state-dir>/librechat_calibration_finance.json --by "<role or ticket>" --apply
+```
+
+From code, `fit_from_log(log).save(path, scope={"tenant": "<tenant>"})` does the same. A map fit for another tenant, or
+saved without a tenant, is quarantined. To start a new learning period, point the state directory at a
 new one (below).
 
 In standard mode (`CR_FROZEN_POLICY=default`) no learned file is opened at all, so none is reported there.

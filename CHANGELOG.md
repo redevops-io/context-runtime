@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Security
+- `python -m context_runtime.scripts.fit_calibration` saves the map for one tenant. Since calibration maps became
+  tenant-scoped, the control plane loads only a map fit for the tenant that loads it, but the script still saved maps
+  without a tenant, so every map it wrote was quarantined. It now writes `scope.tenant` into the header: the single chat
+  tenant (`CR_SHIM_MODEL_ID`) by default, or `--tenant NAME` for a `CR_TENANTS` tenant, whose per-tenant log and map
+  file names it then uses. Its output says the map must still be approved before the service loads it.
 - Learned state is versioned and approved, and anything else is quarantined.
   - Bandit policies, quality ledgers and calibration maps are now written with a versioned header: format, schema
     version, kind, creating version, scope (learner, tenant) and approval status. A learner writes `unapproved`; an
