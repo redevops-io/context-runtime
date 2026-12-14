@@ -155,5 +155,5 @@ def test_the_limit_fallback_never_executes_what_policy_rejects(kind):
 
 def test_without_a_policy_the_cache_still_replays():
     rt, _ = _runtime(None, "knapsack")
-    a, b = rt.plan(QUESTION), rt.plan(QUESTION)
+    a, b = rt.decide(QUESTION), rt.decide(QUESTION)
     assert a.cache != "hit" and b.cache == "hit" and a.chosen == b.chosen

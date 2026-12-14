@@ -44,11 +44,11 @@ def test_tenant_b_never_receives_tenant_a_cached_plan():
     """End-to-end: tenant A seeds the cache, tenant B's identical request MISSES (re-plans under B)."""
     rt = ContextRuntime.default(DOCS)
     assert isinstance(rt.plan_cache, SnapshotPlanCache)
-    a1 = rt.plan(Q, sources=SRC, constraints=_c(tenant="acme"))
+    a1 = rt.decide(Q, sources=SRC, constraints=_c(tenant="acme"))
     assert a1.cache in ("miss", "bypass")
-    a2 = rt.plan(Q, sources=SRC, constraints=_c(tenant="acme"))     # A replays its own plan
+    a2 = rt.decide(Q, sources=SRC, constraints=_c(tenant="acme"))     # A replays its own plan
     assert a2.cache == "hit"
-    b1 = rt.plan(Q, sources=SRC, constraints=_c(tenant="globex"))   # B must NOT hit A's entry
+    b1 = rt.decide(Q, sources=SRC, constraints=_c(tenant="globex"))   # B must NOT hit A's entry
     assert b1.cache in ("miss", "bypass")
 
 
@@ -75,7 +75,7 @@ def test_permission_order_is_canonical():
 def test_single_tenant_default_still_replays():
     """Backward-compat: with no tenant/permissions set, identical requests still replay (HIT)."""
     rt = ContextRuntime.default(DOCS)
-    p1 = rt.plan(Q, sources=SRC)
+    p1 = rt.decide(Q, sources=SRC)
     assert p1.cache in ("miss", "bypass")
-    p2 = rt.plan(Q, sources=SRC)
+    p2 = rt.decide(Q, sources=SRC)
     assert p2.cache == "hit"

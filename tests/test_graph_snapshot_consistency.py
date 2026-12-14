@@ -20,7 +20,7 @@ def test_a_graph_that_changed_between_plan_and_execute_is_planned_again_never_an
     g = FakeGraph()
     rt = runtime(g)
     goal = rt._coerce_goal(Q, None, None)
-    plan = rt.plan(Q)
+    plan = rt.decide(Q)
     assert plan.extra["graph"]["snapshot_id"] == "snap-1"
     g.add_edge()                                                # a writer commits after planning
     ctx = rt.build_context(plan, goal)
@@ -34,7 +34,7 @@ def test_a_graph_that_changed_between_plan_and_execute_is_planned_again_never_an
 def test_through_run_the_trace_says_the_plan_was_replanned_and_which_snapshots_were_involved():
     g = FakeGraph()
     rt = runtime(g)
-    plan = rt.plan(Q)
+    plan = rt.decide(Q)
     g.add_edge()
     res = rt.execute(rt.build_context(plan, rt._coerce_goal(Q, None, None)), rt._coerce_goal(Q, None, None))
     spans = graph_spans(res)
@@ -78,8 +78,8 @@ def test_hits_of_one_answer_that_name_different_snapshots_are_refused():
 def test_the_plan_cache_never_serves_a_plan_across_a_snapshot_change_and_replays_within_one():
     g = FakeGraph()
     rt = runtime(g)
-    a = rt.plan(Q)
-    assert rt.plan(Q).id == a.id
+    a = rt.decide(Q)
+    assert rt.decide(Q).id == a.id
     g.add_edge()
-    b = rt.plan(Q)
+    b = rt.decide(Q)
     assert b.id != a.id and b.extra["graph"]["snapshot_id"] != a.extra["graph"]["snapshot_id"]

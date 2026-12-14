@@ -81,7 +81,7 @@ def test_a_commit_between_plan_and_execute_is_planned_again_and_the_answer_is_fr
     rt = runtime(GraphClosureRetriever(p, s, query="dependents_of"))
     c = Constraints(tenant="acme", require_exact=True, require_complete=True)
     goal = rt._coerce_goal(Q, None, c)
-    plan = rt.plan(goal)
+    plan = rt.decide(goal)
     old = p.snapshot_id(s)
     assert plan.extra["graph"]["snapshot_id"] == old
     commit(p, s, edges=[edge(s, "core.depends_on", "svc-d", "svc-c", locator="L3", source="calls.md", version="v7")])
@@ -92,8 +92,8 @@ def test_a_commit_between_plan_and_execute_is_planned_again_and_the_answer_is_fr
     used = [sp.attrs for sp in res.trace.spans if sp.name == "graph"]
     assert used[0]["outcome"] == "replanned" and used[0]["planned_snapshot_id"] == old and used[0]["read_snapshot_id"] == new
     assert used[-1]["outcome"] == "used" and used[-1]["snapshot_id"] == new == used[-1]["plan_snapshot_id"]
-    fresh = rt.plan(goal)                                         # the old plan is not replayed; the new snapshot is a new entry
-    assert fresh.cache != "hit" and fresh.extra["graph"]["snapshot_id"] == new and rt.plan(goal).cache == "hit"
+    fresh = rt.decide(goal)                                         # the old plan is not replayed; the new snapshot is a new entry
+    assert fresh.cache != "hit" and fresh.extra["graph"]["snapshot_id"] == new and rt.decide(goal).cache == "hit"
 
 
 def test_deletion_between_plan_and_execute_is_a_typed_refusal_never_a_stale_answer(env):
@@ -103,7 +103,7 @@ def test_deletion_between_plan_and_execute_is_a_typed_refusal_never_a_stale_answ
     rt = runtime(GraphClosureRetriever(p, s, query="dependents_of"))
     c = Constraints(tenant="acme")
     goal = rt._coerce_goal(Q, None, c)
-    plan = rt.plan(goal)
+    plan = rt.decide(goal)
     p.drop(s)
     ctx = rt.build_context(plan, goal)
     assert ctx.limitation is not None and ctx.limitation.kind == "no_eligible_plan" and not ctx.hits
@@ -123,12 +123,12 @@ def test_expiry_between_plan_and_execute_never_serves_expired_content(env):
     rt = runtime(GraphClosureRetriever(p, s, query="dependents_of"))
     c = Constraints(tenant="acme", require_exact=True)
     goal = rt._coerce_goal(Q, None, c)
-    plan = rt.plan(goal)
+    plan = rt.decide(goal)
     before = plan.extra["graph"]["snapshot_id"]
-    assert rt.plan(goal).cache == "hit"
+    assert rt.decide(goal).cache == "hit"
     clock.advance(2 * 86_400)                                    # the retention window passes: the edges are invisible, expire() has not run
     assert p.snapshot_id(s) != before, "expiry must move the snapshot"
-    assert rt.plan(goal).cache != "hit", "the cached plan was made against evidence that no longer exists"
+    assert rt.decide(goal).cache != "hit", "the cached plan was made against evidence that no longer exists"
     res = rt.execute(rt.build_context(plan, goal), goal)
     assert res.limitation is not None and not res.answer and not any(cid.startswith("graph::") for cid in res.citations)
     reasons = [d["reason"] for d in res.trace.extra["graph"]["demotions"]]
