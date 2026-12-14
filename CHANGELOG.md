@@ -19,11 +19,13 @@
   never observed there could still win on its optimistic prior (1.0 against a learned 0.9): retrieve and suggest served
   it and EXPLAIN called it "highest learned reward (1.0)" with n=0. While frozen, `EpsilonGreedyBandit` now ranks only
   arms with at least one observation when there is one (with none, the rule is unchanged, and the chat tenant serves its
-  fixed default); learning keeps trying unseen arms first. EXPLAIN calls an arm with no observation "not yet observed",
+  fixed default). A caller allowed to learn still tries unseen arms first; a read-only caller (one that may not change
+  learned state, such as an anonymous or reader key) is served the best observed declared arm even while learning is on,
+  because its outcome is never learned. EXPLAIN calls an arm with no observation "not yet observed",
   never learned, and its `selection` names what decided: `quality` only when the quality ledger named the arm, `greedy`
   when the bandit did (as the decision record's `exploit` says). The bandit and the quality ledger share one rule for an
-  observation (`learning.ledger.is_observed`: a count of at least 1), so a fractional count below 1 is not evidence in
-  `observed()` while `best()` ignores it.
+  observation (`learning.ledger.is_observed`: a count of at least 1), so a fractional count below 1 is evidence nowhere:
+  not in `observed()`, `best()`, `/learning/status` `in_scope`, or the plan optimizer's frozen tier.
 - `python -m context_runtime.scripts.fit_calibration` saves the map for one tenant. Since calibration maps became
   tenant-scoped, the control plane loads only a map fit for the tenant that loads it, but the script still saved maps
   without a tenant, so every map it wrote was quarantined. It now writes `scope.tenant` into the header: the single chat

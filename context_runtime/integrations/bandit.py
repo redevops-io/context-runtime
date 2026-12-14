@@ -614,8 +614,8 @@ class EpsilonGreedyBandit:
             return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items() if not self._stale(ctx)}
 
     def has_evidence(self, prefix: str = "") -> bool:
-        """Whether any context whose key starts with ``prefix`` holds an observation (n > 0) for a declared arm and is not
-        past its retention. Read only."""
+        """Whether any context whose key starts with ``prefix`` holds an observation (``is_observed``: n >= 1) for a
+        declared arm and is not past its retention. Read only."""
         from ..learning.ledger import is_observed
         keys = {a.key for a in self.arms}
         with self._lock:
@@ -623,9 +623,9 @@ class EpsilonGreedyBandit:
                        for ctx, a in self.stats.items())
 
     def observed(self, ctx: str, arms=None) -> bool:
-        """Whether context ``ctx`` holds an observation (n > 0) for a declared arm (``arms``, keys; default: this bandit's
-        arms) and is not past its retention. An arm a loaded file holds but that is not declared now is not evidence: it
-        can never be served. Read only; one context's arms are read, whatever the size of the policy."""
+        """Whether context ``ctx`` holds an observation (``is_observed``: n >= 1) for a declared arm (``arms``, keys;
+        default: this bandit's arms) and is not past its retention. An arm a loaded file holds but that is not declared
+        now is not evidence: it can never be served. Read only; one context's arms are read, whatever the size of the policy."""
         from ..learning.ledger import is_observed
         keys = [a.key for a in self.arms] if arms is None else list(arms)
         with self._lock:

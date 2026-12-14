@@ -8,7 +8,7 @@ import itertools
 
 import pytest
 
-from context_runtime.integrations.bandit import EpsilonGreedyBandit
+from context_runtime.integrations.bandit import EpsilonGreedyBandit, request_learning
 from context_runtime.integrations.librechat import (
     DEFAULT_STRATEGIES,
     LibreChatTenant,
@@ -170,3 +170,28 @@ def test_with_quality_routing_and_no_ledger_row_explain_and_the_decision_log_bot
     record = [r for r in store.records() if r.get("kind", r.get("type")) != "outcome"][-1]
     served = record.get("served") or record
     assert served.get("mode") == "exploit"
+
+
+def test_while_learning_a_read_only_caller_gets_the_best_observed_arm_and_a_learning_caller_explores(tmp_path,
+                                                                                                    monkeypatch):
+    """Research mode (learning on). A caller allowed to learn still tries an arm never observed in the context first (its
+    outcome will be learned). A read-only caller (``request_learning(False)``: an anonymous or reader key) is served the
+    best observed declared arm, as frozen: its outcome is never learned, so exploring for it would teach nothing. Both
+    views agree for each caller, and the read-only one writes nothing."""
+    monkeypatch.setenv("CR_LEARNING_FROZEN", "0")
+    d = tmp_path / "corpus"
+    d.mkdir()
+    (d / "doc.txt").write_text("Steroid profile: testosterone and cortisol measured by LC-MS/MS.", encoding="utf-8")
+    t = LibreChatTenant(corpus_dir=str(d), learning_scope=LearningScope(**BASE),
+                        bandit=EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0), quality_ledger=QualityLedger())
+    assert not t.bandit.is_frozen
+    t.bandit.stats[_ctx(t)] = _bandit_state("partial", t.bandit.optimistic)
+    before = {k: list(v) for k, v in t.bandit.stats[_ctx(t)].items()}
+    with request_learning(False):
+        assert t.bandit.is_frozen
+        assert t.bandit.greedy(_ctx(t)).key == B_ARM.key
+        assert t.retrieve(Q).strategy.key == B_ARM.key and t.suggest(Q) == B_ARM.key
+    assert t.bandit.stats[_ctx(t)] == before
+    with request_learning(True):
+        assert t.bandit.greedy(_ctx(t)).key == FIRST.key              # an unseen arm, on its optimistic prior
+        assert t.retrieve(Q).strategy.key == FIRST.key

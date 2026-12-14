@@ -188,6 +188,18 @@ def test_frozen_ranks_evidence_above_no_evidence_and_otherwise_keeps_the_cost_mo
         assert (b["arm"], b["mode"], b["p"]) == (KEYS[3], "exploit", 1.0)
 
 
+
+def test_frozen_a_fractional_count_is_not_evidence(monkeypatch):
+    """The plan optimizer's frozen tier uses the one rule for an observation (a count of at least 1): a plan whose count
+    is below 1 (a loaded or edited file) is ranked with the plans never observed, not above an observed one. A guard:
+    ``value()`` already reported such a count as 0."""
+    opt = BanditOptimizer(_Est(), epsilon=0.0)
+    opt.learn("c", CANDS[1], 0.99)
+    opt.learn("c", CANDS[3], 0.6)
+    opt.bandit.stats["c"][KEYS[1]][0] = 0.5
+    monkeypatch.setenv("CR_LEARNING_FROZEN", "1")
+    assert opt.select(_scored(MISLEADING), GOAL, context="c").extra["bandit"]["arm"] == KEYS[3]
+
 # ── convergence on stationary rewards, with exact logged probabilities ────────────────────────────────────────────────
 
 @pytest.mark.parametrize("seed", [1, 2, 3, 4, 5])
