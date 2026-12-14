@@ -32,6 +32,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from .learning.ledger import is_observed
 from .platform_services import atomic_write
 
 DEFAULT_COST_WEIGHT = 0.15   # same trade-off as the reward's COST_LAMBDA, kept comparable
@@ -155,19 +156,19 @@ class QualityLedger:
 
     # ── inspection ──
     def observed(self, ctx: str, choices=None) -> bool:
-        """Whether context ``ctx`` holds an observation (n > 0) for one of ``choices`` (keys; default: any). Pass the
+        """Whether context ``ctx`` holds an observation for one of ``choices`` (keys; default: any): at least one whole
+        observation (``learning.ledger.is_observed``), the same rule ``stat``, ``best`` and ``route`` use. Pass the
         choices that may be served now: a row for one that is not is not evidence. Read only; one context's rows are
         read, whatever the size of the ledger."""
         with self._lock:
             rows = self._m.get(ctx, {})
-            if choices is None:
-                return any(row[0] > 0 for row in rows.values())
-            return any(rows[c][0] > 0 for c in choices if c in rows)
+            keys = rows.keys() if choices is None else [c for c in choices if c in rows]
+            return any(is_observed(rows[c][0]) for c in keys)
 
     def stat(self, ctx: str, choice: str) -> QualityStat | None:
         with self._lock:
             row = self._m.get(ctx, {}).get(choice)
-            if not row or row[0] <= 0:
+            if not row or not is_observed(row[0]):           # the rule observed() uses: one whole observation
                 return None
             return QualityStat(choice, int(row[0]), round(row[1], 6), round(row[2], 6))
 

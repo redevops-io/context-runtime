@@ -15,6 +15,15 @@
   evidence; a loaded file's arm or ledger choice that is no longer declared does not (it used to let the first declared
   arm be served on its optimistic prior, shown in EXPLAIN as a learned reward). `suggest()` counts quality-ledger evidence
   when quality routing is on, as `retrieve` does.
+- A frozen bandit serves only an arm with evidence. Where a context had observations for some declared arms, an arm
+  never observed there could still win on its optimistic prior (1.0 against a learned 0.9): retrieve and suggest served
+  it and EXPLAIN called it "highest learned reward (1.0)" with n=0. While frozen, `EpsilonGreedyBandit` now ranks only
+  arms with at least one observation when there is one (with none, the rule is unchanged, and the chat tenant serves its
+  fixed default); learning keeps trying unseen arms first. EXPLAIN calls an arm with no observation "not yet observed",
+  never learned, and its `selection` names what decided: `quality` only when the quality ledger named the arm, `greedy`
+  when the bandit did (as the decision record's `exploit` says). The bandit and the quality ledger share one rule for an
+  observation (`learning.ledger.is_observed`: a count of at least 1), so a fractional count below 1 is not evidence in
+  `observed()` while `best()` ignores it.
 - `python -m context_runtime.scripts.fit_calibration` saves the map for one tenant. Since calibration maps became
   tenant-scoped, the control plane loads only a map fit for the tenant that loads it, but the script still saved maps
   without a tenant, so every map it wrote was quarantined. It now writes `scope.tenant` into the header: the single chat

@@ -87,6 +87,15 @@ def read(path: str) -> list[dict]:
     return sorted(out, key=lambda e: e["seq"])
 
 
+def is_observed(n) -> bool:
+    """Whether a learned count is at least one whole observation: the one rule for "this arm (or choice) has evidence",
+    shared by the bandit and the quality ledger. A fractional count below 1 (from a hand-edited or foreign file) is not."""
+    try:
+        return float(n) >= 1.0
+    except (TypeError, ValueError):
+        return False
+
+
 def update_mean(n: float, mean: float, reward: float, discount: float) -> list[float]:
     """One observation folded in: sample average (``discount`` 0) or constant step ``discount``."""
     n += 1

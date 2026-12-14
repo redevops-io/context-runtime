@@ -203,7 +203,7 @@ class EpsilonGreedyBandit:
         self._expire_if_stale(ctx)
         with self._lock:
             arms = self._view(ctx)
-            best = self._greedy_key(arms)
+            best = self._greedy_key(arms, frozen)
             greedy = next(a for a in self.arms if a.key == best)
             m = len(self.arms)
             if not frozen and self._rand() < self.epsilon:
@@ -616,36 +616,47 @@ class EpsilonGreedyBandit:
     def has_evidence(self, prefix: str = "") -> bool:
         """Whether any context whose key starts with ``prefix`` holds an observation (n > 0) for a declared arm and is not
         past its retention. Read only."""
+        from ..learning.ledger import is_observed
         keys = {a.key for a in self.arms}
         with self._lock:
-            return any(ctx.startswith(prefix) and not self._stale(ctx) and any(v[0] > 0 for k, v in a.items() if k in keys)
+            return any(ctx.startswith(prefix) and not self._stale(ctx) and any(is_observed(v[0]) for k, v in a.items() if k in keys)
                        for ctx, a in self.stats.items())
 
     def observed(self, ctx: str, arms=None) -> bool:
         """Whether context ``ctx`` holds an observation (n > 0) for a declared arm (``arms``, keys; default: this bandit's
         arms) and is not past its retention. An arm a loaded file holds but that is not declared now is not evidence: it
         can never be served. Read only; one context's arms are read, whatever the size of the policy."""
+        from ..learning.ledger import is_observed
         keys = [a.key for a in self.arms] if arms is None else list(arms)
         with self._lock:
             a = self.stats.get(ctx)
-            return bool(a) and not self._stale(ctx) and any(a[k][0] > 0 for k in keys if k in a)
+            return bool(a) and not self._stale(ctx) and any(is_observed(a[k][0]) for k in keys if k in a)
 
     def greedy(self, ctx: str):
         """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm
         counts as ``optimistic``), ties going to the same arm ``select`` would take. Read only: no random draw, no context
         created, nothing counted, nothing forgotten (a context past its retention reads as never observed, as it does for
         ``select``). This is what an inspection path (EXPLAIN, a dry run) reports."""
+        frozen = self.is_frozen
         with self._lock:
-            best = self._greedy_key(self._view(ctx))
+            best = self._greedy_key(self._view(ctx), frozen)
             return next(a for a in self.arms if a.key == best)
 
-    def _greedy_key(self, known: dict) -> str:
+    def _greedy_key(self, known: dict, frozen: bool = False) -> str:
         """The one ranking rule ``choose`` and ``greedy`` share: the declared arm with the highest learned mean (an arm not
         yet in ``known`` counts as ``optimistic``), ties going to the first in the context's stored order, then declared
         order. Only DECLARED arms rank: a persisted file may still name an arm that has since been removed (or never
-        existed), and ranking it made select() raise as soon as its mean was the highest."""
+        existed), and ranking it made select() raise as soon as its mean was the highest.
+
+        While ``frozen``, only arms with at least one observation (``learning.ledger.is_observed``) rank, when there is
+        one: nothing more will be learned, so an arm never observed would be served for good on its optimistic prior
+        alone. With no observed arm the rule is as above."""
+        from ..learning.ledger import is_observed
         declared = {a.key for a in self.arms}
         order = [k for k in known if k in declared] + [a.key for a in self.arms if a.key not in known]
+        if frozen:
+            seen = [k for k in order if k in known and is_observed(known[k][0])]
+            order = seen or order
         return max(order, key=lambda k: known[k][1] if k in known else self.optimistic)
 
     def value(self, ctx: str, arm_key: str) -> tuple[int, float]:

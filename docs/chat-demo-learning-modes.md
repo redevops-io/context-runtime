@@ -87,7 +87,9 @@ Learned files written before scoping hold unscoped keys. A scoped tenant never r
 evidence: no observation in that context under the tenant's current scope, in the bandit, or in the quality ledger when
 `CR_QUALITY_ROUTING=1` (only then does the ledger choose an arm). Missing evidence is not a match: evidence from before
 scoping, from another scope or from another context never stands in, and the declared first strategy is never served for
-lack of evidence. The log names the scope the first time this happens in it. `/librechat/explain` shows
+lack of evidence. Evidence is also counted per arm: where a context has observations for some declared arms, only those
+arms decide (the best of them), and an arm never observed there is not served on its optimistic prior. An observation is
+a count of at least 1 in the bandit or the ledger. The log names the scope the first time this happens in it. `/librechat/explain` shows
 `reward.learned_state.evidence_here` for the request; `GET /learning/status` shows each tenant's `scope_ref`, whether any
 loaded state is `in_scope`, and each learner's `loaded`/`quarantined` (bandit, quality ledger, calibration map). The
 standard mode (`CR_FROZEN_POLICY=default`) reads no learned state at all and is unaffected.
