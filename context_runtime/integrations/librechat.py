@@ -663,12 +663,9 @@ class LibreChatTenant:
         routed = self._routed(ctx_key)                                  # evidence and scope worked out once here
         chosen = routed[0] if routed is not None else self.bandit.greedy(ctx_key)
         fixed = chosen if routed is not None and routed[1] == "fixed" else None
-        if fixed is not None:
-            selection = "fixed"
-        elif self.quality_routing and self.quality_ledger is not None:
-            selection = "quality"
-        else:
-            selection = "greedy"
+        # what actually decided: the fixed strategy, the quality ledger (only when it named an arm; frozen with no row for
+        # this context it does not, and the bandit decides), else the bandit's greedy arm
+        selection = routed[1] if routed is not None else "greedy"
 
         # ── decision: every arm, its learned value + quality/cost decomposition + why ──
         candidates = []
@@ -691,10 +688,13 @@ class LibreChatTenant:
                                if self.fixed_strategy is not None else
                                "fixed default strategy: learning is frozen and this context holds no learned evidence "
                                "in the tenant's learning scope")
+            elif c["chosen"] and selection == "quality":
+                c["reason"] = "quality-routed: best learned quality"
+            elif c["chosen"] and c["bandit"]["n"] < 1:
+                # never call an arm with no observation learned: it is served on the optimistic prior
+                c["reason"] = f"not yet observed: served on the optimistic prior ({c['bandit']['value']})"
             elif c["chosen"]:
-                c["reason"] = ("quality-routed: best learned quality"
-                               if self.quality_routing and self.quality_ledger is not None
-                               else f"highest learned reward ({c['bandit']['value']})")
+                c["reason"] = f"highest learned reward ({c['bandit']['value']})"
             elif c["bandit"]["n"] < self.quality_min_samples:
                 c["reason"] = f"under-explored (n={c['bandit']['n']})"
             else:

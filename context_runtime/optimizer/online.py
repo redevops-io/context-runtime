@@ -46,6 +46,7 @@ from dataclasses import dataclass, replace
 
 from ..constraints.hard import feasible as _hard_feasible
 from ..integrations.bandit import EpsilonGreedyBandit
+from ..learning.ledger import is_observed
 from ..plugins.base import CostEstimator, PolicyProvider, TrustProvider, policy_permitted
 from ..types import Candidate, Goal, Intent, Plan, PlanScore
 
@@ -205,7 +206,7 @@ class BanditOptimizer:
             n, mean = self.bandit.value(ctx, key)      # read only: registering an arm is select()'s job
         except KeyError:
             n, mean = 0, 0.0                           # an arm never registered has no observations
-        seen = n > 0
+        seen = is_observed(n)                         # the one rule for an observation (a count of at least 1)
         base = mean if seen else sc.total
         t = self.trust.score(cand, goal) if self.trust is not None else 0.0
         if self.trust_weight > 0.0 and self.trust is not None:

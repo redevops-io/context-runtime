@@ -237,6 +237,31 @@ def test_frozen_learned_policy_with_nothing_in_the_tenants_scope_serves_the_fixe
     assert explain["reward"]["learned_state"]["evidence_here"] is False
 
 
+
+@pytest.mark.parametrize("learner, n", [("quality-ledger", 0.5), ("quality-ledger", 1), ("bandit", 0.5), ("bandit", 1)])
+def test_learning_status_counts_an_observation_as_the_tenant_does(chat, fresh_quarantine, learner, n):
+    """/learning/status ``in_scope`` uses the one rule for an observation (a count of at least 1), as serving and EXPLAIN
+    do: approved state whose only in-scope rows have a count below 1 is not evidence. The status says in_scope false,
+    the fixed default is served and EXPLAIN says evidence_here false; with one whole observation all three say it decides."""
+    from context_runtime.learning import state as learned_state
+    env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
+    tenant, client, state = chat(env, seed=False)
+    ref = tenant.learning_scope().ref
+    row = [n, 0.99, 0.0] if learner == "quality-ledger" else [n, 0.99]
+    data = {f"{ref}|{_bucket(q)}": {FAVOURED.key: row} for q in (Q1, Q2, Q3)}
+    i = 1 if learner == "quality-ledger" else 0
+    (state / LEARNED_FILES[i]).write_text(learned_state.dumps(learned_state.header(*_KINDS[i]), json.dumps(data)),
+                                          encoding="utf-8")
+    learned_state.approve(state / LEARNED_FILES[i], by="test operator")
+    tenant, client, state = chat(env, seed=False)
+    evidence = n >= 1
+    status = client.get("/learning/status").json()["tenants"][cp._DEFAULT_TENANT_ID]
+    assert status["in_scope"] is evidence
+    assert _converse(client) == [FAVOURED.key if evidence else DEFAULT.key] * 5
+    explain = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert explain["reward"]["learned_state"]["evidence_here"] is evidence
+    assert (explain["decision"]["selection"] == "fixed") is not evidence
+
 @pytest.mark.parametrize("env", [STANDARD, {"CR_LEARNING_FROZEN": "1"}, RESEARCH], ids=["standard", "unset", "research"])
 def test_the_scope_fallback_is_off_outside_the_frozen_learned_policy(chat, env):
     """The fallback exists only for CR_FROZEN_POLICY=learned. The demo's standard mode keeps its fixed default (set at

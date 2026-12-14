@@ -28,8 +28,9 @@ baseline. The ledger is bounded (20 MB, then one older file; history restarts fr
 
 **Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`, or `EpsilonGreedyBandit(..., frozen=True)` to freeze it
 before its file is read): nothing is learned, nothing is explored and nothing is
-written (no snapshot, no ledger entry); what was already learned still decides. To stop the learned values deciding, reset
-them. The switch also stops the quality ledger, the cost-model statistics, calibration rows and the chat tenant's passage
+written (no snapshot, no ledger entry); what was already learned still decides. While frozen, only arms with at least
+one observation decide, where a context has any: an arm never observed is not served on its optimistic prior, because
+nothing would ever correct it. To stop the learned values deciding, reset them. The switch also stops the quality ledger, the cost-model statistics, calibration rows and the chat tenant's passage
 judge; [chat-demo-learning-modes.md](chat-demo-learning-modes.md#what-the-kill-switch-stops) lists what it stops and what it
 leaves on. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
 default strategy instead and reads no learned file (see [chat-demo-learning-modes.md](chat-demo-learning-modes.md)).

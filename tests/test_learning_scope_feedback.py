@@ -399,11 +399,12 @@ def test_retention_is_suspended_while_frozen(tmp_path, monkeypatch):
     b.on_expire = q.forget
     b.update("old", arm, 0.9)
     q.observe("old", arm.key, 0.9, 0.1)
-    served = b.select("old").key
+    assert b.select("old").key == DEFAULT_STRATEGIES[0].key                          # learning: an unseen arm's prior
     files = {p: open(p, "rb").read() for p in (path, f"{path}.ledger.jsonl", str(tmp_path / "q.json"))}
     clock.t += 200
     monkeypatch.setenv("CR_LEARNING_FROZEN", "1")
-    assert b.select("old").key == served and b.value("old", arm.key)[0] == 1     # still the learned policy
+    # Still the learned policy: frozen, the one arm with evidence is served, never an unseen arm on its prior.
+    assert b.select("old").key == arm.key and b.value("old", arm.key)[0] == 1
     assert b.expire() == [] and "old" in b.stats and q.stat("old", arm.key) is not None
     assert q.forget(["old"]) == 0
     again = EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, persist_path=path, max_age_s=100, clock=clock)
