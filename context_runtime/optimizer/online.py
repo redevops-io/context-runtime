@@ -11,16 +11,18 @@ its own scale (roughly -3.4 to 1.7), and it is not an optimistic prior; a learne
 (``DefaultReward`` is in [0, 1]). Comparing them made the first plan observed beat every unseen one, so greedy locked
 onto it. The greedy rule (``_arm_value``) is therefore lexicographic:
 
-  • learning: **forced initial exploration**. While any eligible plan in the context has no observation,
-    the greedy plan is the unseen one with the best cost-model score. Once every eligible plan has been
-    observed, the greedy plan is the one with the highest learned mean. The cost model orders untried plans;
-    rewards alone order tried ones.
+  • learning: **forced initial exploration**. A plan without a reward that has been served fewer than
+    ``forced_attempts`` times in the context (default ``FORCED_ATTEMPTS``) is tried before any other, best cost-model
+    score first. A plan with a reward is ranked by its learned mean. A plan served ``forced_attempts`` times without a
+    reward (its execution failed, its reward was not recorded, or the rewards have not arrived) ranks below both, by
+    cost-model score, so a plan that never yields a reward is not served greedily forever; when a reward arrives it is
+    ranked by it. The cost model orders untried plans; rewards alone order rewarded ones.
   • frozen (the kill switch): nothing more will be learned, so trying an unseen plan teaches nothing.
-    Plans with evidence rank above plans without, by learned mean; with no evidence at all the cost model
-    decides, exactly as before.
+    Plans with a reward rank above plans without, by learned mean; with no reward at all the cost model decides,
+    exactly as before. A frozen selection counts no attempt.
 
-The greedy plan is a deterministic function of the state, so the logged probabilities (1-ε for it, ε/(m-1)
-for each other eligible plan) stay exact.
+The greedy plan is a deterministic function of the state (rewards and attempts), so the logged probabilities (1-ε for
+it, ε/(m-1) for each other eligible plan) stay exact. Attempts are counted in memory, per context and plan.
 
 Layered exploration (paper's "cheapest form that answers the question"):
   • Tier 1 — off-policy evaluation: score alternative plans from executions already observed, using the
@@ -63,6 +65,15 @@ EXACT = "EXACT"
 UNAVAILABLE = "UNAVAILABLE"
 INVALID = "INVALID"
 PROPENSITY_STATUSES = (EXACT, UNAVAILABLE, INVALID)
+
+
+# How many times a plan with no reward is served by forced exploration before it ranks below the plans that have one.
+# A reward that is late cannot be told from one that will never come (execution failed, learning skipped by the data-use
+# guard, feedback that is never given); one attempt gives up on a plan whose only outcome is still pending, and no limit
+# keeps serving a plan that never yields a reward. 10 was chosen on the selector benchmark (eval/selector, synthetic) from
+# 1, 3, 5 and 10: in its delayed scenario only 30% of decisions ever get feedback, and fewer attempts gave up on good
+# plans there, while 10 is worse than the earlier rule in no scenario under either prior.
+FORCED_ATTEMPTS = 10
 
 class _Arm:
     """Minimal Arm (exposes ``.key``) so plan shapes can be registered into the shared bandit."""
@@ -121,7 +132,11 @@ class BanditOptimizer:
         context_of=None,
         seed: int = 0x1234567,
         decision_log=None,
+        forced_attempts: int = FORCED_ATTEMPTS,
     ):
+        if isinstance(forced_attempts, bool) or not isinstance(forced_attempts, int) or forced_attempts < 1:
+            raise ValueError("forced_attempts must be a whole number of at least 1")
+        self.forced_attempts = forced_attempts
         self.estimator = estimator
         # discount > 0 → recency-weighted learning (tracks a drifting best arm); see EpsilonGreedyBandit.
         self.bandit = bandit or EpsilonGreedyBandit(arms=(), epsilon=epsilon, discount=discount)
@@ -138,6 +153,9 @@ class BanditOptimizer:
         # evidence collection. None (the default) logs nothing; it never changes a choice either way.
         self.decision_log = decision_log
         self._known: set[str] = {a.key for a in self.bandit.arms}
+        # times each plan was served while learning, per context: forced_attempts of them without a reward end its forced
+        # exploration (see the module docstring)
+        self._attempts: dict[str, dict[str, int]] = {}
 
     # ── deterministic rng (xorshift), independent of the bandit's own ──
     def _rand(self) -> float:
@@ -176,9 +194,10 @@ class BanditOptimizer:
         """The greedy rank key ``(tier, value, trust)``, compared lexicographically (see the module docstring).
 
         ``value`` is the learned mean for an observed plan and the cost-model total for an unseen one; ``tier`` keeps
-        the two apart, so they are never compared with each other. Learning: unseen plans are tier 1 (tried first, in
-        cost-model order), observed plans tier 0. Frozen: observed plans are tier 1, unseen tier 0. With ``trust_weight``
-        (Gen 5) trust is folded into ``value``; it is also the last tie-breaker (the Phase-0 seam shape)."""
+        the two apart, so they are never compared with each other. Learning: plans never served in the context are tier
+        2 (tried first, in cost-model order), plans with a reward tier 1, plans served without a reward yet tier 0.
+        Frozen: plans with a reward are tier 1, the others tier 0. With ``trust_weight`` (Gen 5) trust is folded into
+        ``value``; it is also the last tie-breaker (the Phase-0 seam shape)."""
         key = plan_key(cand)
         if frozen is None:
             frozen = self.bandit.is_frozen
@@ -191,7 +210,10 @@ class BanditOptimizer:
         t = self.trust.score(cand, goal) if self.trust is not None else 0.0
         if self.trust_weight > 0.0 and self.trust is not None:
             base = (1.0 - self.trust_weight) * base + self.trust_weight * t
-        tier = int(seen) if frozen else int(not seen)
+        if frozen or seen:
+            tier = int(seen)
+        else:
+            tier = 0 if self._attempts.get(ctx, {}).get(key, 0) >= self.forced_attempts else 2
         return (tier, base, t)
 
     def _eligible(self, scored, goal: Goal):
@@ -263,6 +285,9 @@ class BanditOptimizer:
             chosen_i, mode = greedy_i, "exploit"
 
         chosen, chosen_sc = eff_pool[chosen_i]
+        if not frozen:                    # counted after the probabilities' state was read (greedy_i above)
+            per_ctx = self._attempts.setdefault(ctx, {})
+            per_ctx[plan_key(chosen)] = per_ctx.get(plan_key(chosen), 0) + 1
 
         # Selection probabilities, logged for off-policy evaluation. Given the eligible pool and the state before this
         # decision, the greedy candidate is served with probability 1-ε, and the explore branch picks one of the other m-1
