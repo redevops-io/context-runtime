@@ -83,10 +83,19 @@ uses the same keys. EXPLAIN (`/librechat/explain`) shows `context_key` as the co
 scope's ref in a separate `scope_ref` field.
 
 Learned files written before scoping hold unscoped keys. A scoped tenant never reads them and never removes them. With
-`CR_FROZEN_POLICY=learned`, a loaded file that holds no context in the tenant's current scope counts as no policy: a
-missing scope is never a wildcard, so the tenant serves the fixed default (`hybrid:k5:norr`), as it does when no approved
-file was loaded, and logs the scope ref it found nothing for. The standard mode (`CR_FROZEN_POLICY=default`) reads no
-learned state at all and is unaffected. Set `CR_CORPUS_VERSION` when a corpus changes in ways the manifest digest cannot see (an edit in the middle of a
+`CR_FROZEN_POLICY=learned`, the fixed default (`hybrid:k5:norr`) is served for each request whose context holds no learned
+evidence: no observation in that context under the tenant's current scope, in the bandit, or in the quality ledger when
+`CR_QUALITY_ROUTING=1` (only then does the ledger choose an arm). Missing evidence is not a match: evidence from before
+scoping, from another scope or from another context never stands in, and the declared first strategy is never served for
+lack of evidence. The log names the scope the first time this happens in it. `/librechat/explain` shows
+`reward.learned_state.evidence_here` for the request; `GET /learning/status` shows each tenant's `scope_ref`, whether any
+loaded state is `in_scope`, and each learner's `loaded`/`quarantined` (bandit, quality ledger, calibration map). The
+standard mode (`CR_FROZEN_POLICY=default`) reads no learned state at all and is unaffected.
+
+The calibration map is part of the reward definition, so approving a map, or a new one, starts a new scope. A policy
+and a ledger learned before that map was approved still load, but hold no evidence in the new scope, and the fixed
+default is served (`in_scope: false`). Approve the calibration map before the learning period whose policy it should be
+used with. Set `CR_CORPUS_VERSION` when a corpus changes in ways the manifest digest cannot see (an edit in the middle of a
 large file that keeps its size). Computing the manifest digest reads the head and tail of every file once at start-up:
 about 0.6 s for a corpus of 5,000 files (20 MB) on a first read, 0.14 s once the files are cached, next to the indexing
 the same start-up already does.
@@ -133,6 +142,7 @@ refused.
 | `CR_LEARNING_FROZEN` | frozen (fails closed) | The kill switch. The control plane learns only when it is explicitly `0`, `false` or `off`. Unset, empty, or any other value means frozen: nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. The mode in effect and why is logged once at start-up (`learning mode: frozen (CR_LEARNING_FROZEN unset -> frozen (fail-closed))`) and shown by `GET /learning/status`. |
 | `CR_FROZEN_POLICY` | `default` | What decides while frozen. `default` (also when it is unset: a missing setting fails closed) serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. `learned` serves learned state an operator approved (see [Learned-state files](#learned-state-files-versions-approval-quarantine)); without any, it serves the fixed default and logs that it did. It has no effect while learning is on. |
 | `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
+| `CR_CALIBRATION_PATH` | `<state-dir>/librechat_calibration.json` | Where the single chat tenant loads its calibration map from (only an approved map fit for that tenant is loaded), and where `fit_calibration` writes it without `--tenant`. A `CR_TENANTS` tenant always uses `librechat_calibration_<tenant>.json` in the state directory. |
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
 | `CR_LEARNING_KEYS` | none | Credentials, `;`-separated, that may change learned state besides the control-plane key. A key listed here still needs `CR_TENANT_KEYS` for its tenants and never opens an admin route. |
 | `CR_DECISION_LOG` | off | Write decision and outcome records (shadow evaluation). Needs `CR_DECISION_LOG_SALT`. |
@@ -289,12 +299,15 @@ A calibration map is scoped to the tenant it was fit for. Fit it with the script
 approve it and restart:
 
 ```bash
-python -m context_runtime.scripts.fit_calibration                    # the single chat tenant (CR_SHIM_MODEL_ID)
+python -m context_runtime.scripts.fit_calibration                    # the single chat tenant (CR_SHIM_MODEL_ID): CR_CALIBRATION_PATH if set
 python -m context_runtime.scripts.fit_calibration --tenant finance   # a CR_TENANTS tenant: librechat_calibration_finance.json
 python -m context_runtime.learning.admin approve <state-dir>/librechat_calibration_finance.json --by "<role or ticket>" --apply
 ```
 
-From code, `fit_from_log(log).save(path, scope={"tenant": "<tenant>"})` does the same. A map fit for another tenant, or
+The single chat tenant loads its map from `CR_CALIBRATION_PATH` when that is set (default:
+`<state-dir>/librechat_calibration.json`), and the script writes there by default too; `--out` overrides it. A `CR_TENANTS`
+tenant always uses `<state-dir>/librechat_calibration_<tenant>.json`. From code,
+`fit_from_log(log).save(path, scope={"tenant": "<tenant>"})` does the same. A map fit for another tenant, or
 saved without a tenant, is quarantined. To start a new learning period, point the state directory at a
 new one (below).
 

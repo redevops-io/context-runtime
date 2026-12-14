@@ -210,9 +210,10 @@ def test_frozen_on_learned_state_serves_the_saved_policy_and_writes_nothing(chat
 
 
 def test_frozen_learned_policy_with_nothing_in_the_tenants_scope_serves_the_fixed_default(chat, fresh_quarantine, caplog):
-    """An approved, loaded policy file that holds only contexts from before scoping (or from another scope) is no policy
-    for this tenant's scope: a missing scope is never a wildcard. The tenant serves the fixed default, not the declared
-    strategy order and not what the unscoped state prefers, logs why, and reads and writes nothing else."""
+    """An approved, loaded policy file that holds only contexts from before scoping (or from another scope) has no
+    evidence for any of this tenant's contexts: missing evidence is not a match. The tenant serves the fixed default in
+    each of them, not the declared strategy order and not what the unscoped state prefers, logs why once per scope, and
+    reads and writes nothing else."""
     import logging
     env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
     with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
@@ -223,13 +224,17 @@ def test_frozen_learned_policy_with_nothing_in_the_tenants_scope_serves_the_fixe
         served = _converse(client)
     assert served == [DEFAULT.key] * len(served), served          # never FAVOURED (the unscoped state), never strategies[0]
     assert DEFAULT != DEFAULT_STRATEGIES[0] and DEFAULT != FAVOURED
-    assert tenant.fixed_strategy == DEFAULT
-    reasons = [r.message for r in caplog.records if "holds no context in this tenant's learning scope" in r.message]
+    assert tenant.fixed_strategy is None and tenant.unscoped_fallback == DEFAULT   # decided per context, not fixed
+    reasons = [r.message for r in caplog.records if "holds no learned evidence" in r.message]
     assert len(reasons) == 1 and tenant.learning_scope().ref in reasons[0] and DEFAULT.key in reasons[0]
     assert _files(state) == before and _observations(tenant) == observations    # nothing learned, nothing written
-    assert client.get("/learning/status").json()["tenants"][cp._DEFAULT_TENANT_ID]["fixed_strategy"] == DEFAULT.key
-    decision = client.post("/librechat/explain", json={"request": Q1}).json()["decision"]
-    assert decision["selection"] == "fixed"
+    status = client.get("/learning/status").json()["tenants"][cp._DEFAULT_TENANT_ID]
+    assert status["fallback_strategy"] == DEFAULT.key and status["in_scope"] is False
+    assert status["scope_ref"] == tenant.learning_scope().ref
+    assert status["learners"]["bandit"]["loaded"] and status["learners"]["quality_ledger"]["loaded"]
+    explain = client.post("/librechat/explain", json={"request": Q1}).json()
+    assert explain["decision"]["selection"] == "fixed" and explain["reward"]["fixed_strategy"] == DEFAULT.key
+    assert explain["reward"]["learned_state"]["evidence_here"] is False
 
 
 @pytest.mark.parametrize("env", [STANDARD, {"CR_LEARNING_FROZEN": "1"}, RESEARCH], ids=["standard", "unset", "research"])
@@ -239,6 +244,34 @@ def test_the_scope_fallback_is_off_outside_the_frozen_learned_policy(chat, env):
     tenant, _, _ = chat(env)
     assert tenant.unscoped_fallback is None
     assert tenant.fixed_strategy == (None if env is RESEARCH else DEFAULT)
+
+
+def test_approving_a_calibration_map_after_learning_starts_a_new_scope_and_status_says_so(chat, fresh_quarantine):
+    """The calibration map is part of the reward definition, so a policy learned before its map was approved is evidence
+    for another scope: the files load, but nothing in them is in the tenant's scope now. /learning/status shows each
+    learner loaded, no stale quarantine entries, and in_scope false; the fixed default is served."""
+    from context_runtime.learning import state as learned_state
+    env = {**STANDARD, "CR_FROZEN_POLICY": "learned", "CR_QUALITY_ROUTING": "1"}
+    tenant, client, state = chat(env, seed=False)
+    ref = tenant.learning_scope().ref                               # no calibration map loaded
+    _seed_learned_state(state, scope_ref=ref, approved=False)
+    tenant, client, state = chat(env, seed=False)                   # all three quarantined: unapproved
+    assert fresh_quarantine.quarantined() and not tenant.bandit.loaded
+    for name in LEARNED_FILES[:2]:
+        learned_state.approve(state / name, by="test operator")
+    tenant, client, state = chat(env, seed=False)                   # bandit and ledger approved: the same scope, it decides
+    assert tenant.learning_scope().ref == ref and _converse(client) == [FAVOURED.key] * 5
+    status = client.get("/learning/status").json()
+    assert [f["path"] for f in status["quarantined_files"]] == [str(state / LEARNED_FILES[2])]   # loaded ones dropped
+    learned_state.approve(state / LEARNED_FILES[2], by="test operator")
+    tenant, client, state = chat(env, seed=False)                   # now the map loads too: a new reward definition
+    assert tenant.calibration is not None and tenant.learning_scope().ref != ref
+    status = client.get("/learning/status").json()
+    assert status["quarantined"] == 0
+    mine = status["tenants"][cp._DEFAULT_TENANT_ID]
+    assert mine["learners"]["bandit"]["loaded"] and mine["learners"]["quality_ledger"]["loaded"]
+    assert mine["learners"]["calibration"]["loaded"] and mine["in_scope"] is False
+    assert _converse(client) == [DEFAULT.key] * 5
 
 def test_shadow_evaluation_records_decisions_and_outcomes_without_learning(chat):
     salt = "test-salt-not-a-secret"
@@ -515,7 +548,8 @@ def test_learned_policy_without_approved_state_falls_back_to_the_fixed_default(c
     assert status["quarantined"] == 3 and {f["path"] for f in status["quarantined_files"]} == {str(state / n) for n in LEARNED_FILES}
     assert status["tenants"][cp._DEFAULT_TENANT_ID]["fixed_strategy"] == DEFAULT.key
     explain = client.post("/librechat/explain", json={"request": Q1}).json()["reward"]["learned_state"]
-    assert explain == {"loaded": False, "quarantined": True}
+    assert explain == {"loaded": False, "quarantined": True, "quality_ledger": {"loaded": False, "quarantined": True},
+                       "evidence_here": False}
 
 
 def test_research_mode_never_learns_on_top_of_legacy_state_and_never_overwrites_it(chat, fresh_quarantine):

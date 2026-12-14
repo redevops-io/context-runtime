@@ -358,13 +358,15 @@ class LibreChatTenant:
         if fixed_strategy is not None and fixed_strategy not in strategies:
             raise ValueError(f"the fixed strategy {fixed_strategy.key} is not one of this tenant's strategies")
         self.fixed_strategy = fixed_strategy
-        # unscoped_fallback: served as the fixed strategy while learning is frozen and the learned state this tenant loaded
-        # holds nothing in its learning scope (a missing scope is never a wildcard: evidence from another scope, or from
-        # before scoping, never stands in for this one). The control plane sets it with CR_FROZEN_POLICY=learned.
+        # unscoped_fallback: while learning is frozen, served as the fixed strategy for a request whose context holds no
+        # learned evidence (no observation in that context under the tenant's current learning scope, by the bandit, or by
+        # the quality ledger when quality routing is on). Missing evidence is not a match: evidence from another scope,
+        # from before scoping, or from another context never stands in for it. The control plane sets it with
+        # CR_FROZEN_POLICY=learned.
         if unscoped_fallback is not None and unscoped_fallback not in strategies:
             raise ValueError(f"the fallback strategy {unscoped_fallback.key} is not one of this tenant's strategies")
         self.unscoped_fallback = unscoped_fallback
-        self._scope_held: dict[tuple, bool] = {}     # (scope ref, bandit contexts, ledger contexts) -> holds state there
+        self._fallback_noted: set[str] = set()       # scope refs whose first fallback was logged (bounded)
         # decision_log (optimizer.decision_log.DecisionLog, opt-in): one decision record per retrieve and one outcome record
         # per judgment or feedback, joined by a random id. Records only: it changes no choice and learns nothing, and the
         # kill switch does not stop it, so a frozen tenant can still be evaluated offline (see docs/chat-demo-learning-modes.md).
@@ -382,41 +384,33 @@ class LibreChatTenant:
         if self.quality_ledger is not None and getattr(self.bandit, "on_expire", None) is None:
             self.bandit.on_expire = self.quality_ledger.forget      # retention: the ledger forgets what the bandit does
 
-    @property
-    def fixed_strategy(self) -> RetrievalStrategy | None:
-        """The strategy served for every request, if any: the one the control plane fixed, else ``unscoped_fallback``
-        while learning is frozen and the loaded learned state holds no context in this tenant's current learning scope."""
-        if self._fixed_strategy is not None or self.unscoped_fallback is None or not self.bandit.is_frozen:
-            return self._fixed_strategy
-        scope = self.learning_scope()
-        if scope is None or self._holds_scope(scope.ref):
+    def _fixed_for(self, ctx_key: str) -> RetrievalStrategy | None:
+        """The strategy served as is for context ``ctx_key``, if any: the one the control plane fixed, else, while learning
+        is frozen, ``unscoped_fallback`` when the context holds no learned evidence (``_evidence``). Reads one context's
+        state: its cost does not grow with the size of the policy or the ledger."""
+        if self.fixed_strategy is not None:
+            return self.fixed_strategy
+        if self.unscoped_fallback is None or not self.bandit.is_frozen or self._evidence(ctx_key):
             return None
+        ref = scope_ref_of(ctx_key) or "(unscoped)"
+        if ref not in self._fallback_noted and len(self._fallback_noted) < 1024:
+            self._fallback_noted.add(ref)
+            import logging
+            logging.getLogger("context_runtime.learning").warning(
+                "frozen learned policy: a context in learning scope %s holds no learned evidence (missing evidence is not a "
+                "match: state from another scope, from before scoping or from another context is not used); serving the "
+                "fixed strategy %s there. Logged once per scope.", ref, self.unscoped_fallback.key)
         return self.unscoped_fallback
 
-    @fixed_strategy.setter
-    def fixed_strategy(self, value: RetrievalStrategy | None) -> None:
-        self._fixed_strategy = value
-
-    def _holds_scope(self, ref: str) -> bool:
-        """Whether the learned state this tenant reads has any context in scope ``ref`` (one not past its retention).
-        Reads state only. The first time it finds none for a ref, it logs why the fallback strategy is served."""
-        from ..learning.scope import SEP
-        prefix = f"{ref}{SEP}"
-        ledger = self.quality_ledger
-        key = (ref, len(self.bandit.stats), len(ledger.to_dict()) if ledger is not None else 0)
-        held = self._scope_held.get(key)
-        if held is None:
-            held = (self.bandit.has_evidence(prefix)
-                    or (ledger is not None and any(c.startswith(prefix) and any(r[0] > 0 for r in rows.values())
-                                                   for c, rows in ledger.to_dict().items())))
-            if not held and not any(k[0] == ref for k in self._scope_held):
-                import logging
-                logging.getLogger("context_runtime.learning").warning(
-                    "frozen learned policy: the loaded learned state holds no context in this tenant's learning scope %s "
-                    "(a missing scope is never a wildcard: state from another scope or from before scoping is not used); "
-                    "serving the fixed strategy %s instead", ref, self.unscoped_fallback.key)
-            self._scope_held[key] = held
-        return held
+    def _evidence(self, ctx_key: str) -> bool:
+        """Whether the learned state that chooses an arm holds an observation in context ``ctx_key`` for one of this
+        tenant's declared strategies: the bandit's (not past its retention), or the quality ledger's when quality routing
+        is on (only then does the ledger choose). Evidence only for an arm that is not declared now is no evidence."""
+        keys = [s.key for s in self.strategies]
+        if self.bandit.observed(ctx_key, keys):
+            return True
+        return bool(self.quality_routing and self.quality_ledger is not None
+                    and self.quality_ledger.observed(ctx_key, keys))
 
     def ingest(self, corpus_dir: str) -> dict:
         """Index (more of) the corpus into the retriever. For a scoped tenant the corpus is part of the learning scope,
@@ -492,8 +486,9 @@ class LibreChatTenant:
     def _routed(self, ctx_key: str) -> tuple[RetrievalStrategy, str] | None:
         """The deterministic part of the selection: ``(strategy, "fixed"|"quality")``, or None when the bandit decides.
         Reads state only."""
-        if self.fixed_strategy is not None:
-            return self.fixed_strategy, "fixed"
+        fixed = self._fixed_for(ctx_key)
+        if fixed is not None:
+            return fixed, "fixed"
         if self.quality_routing and self.quality_ledger is not None:
             keys = [s.key for s in self.strategies]
             if self.bandit.is_frozen:
@@ -602,8 +597,10 @@ class LibreChatTenant:
         # what EXPLAIN shows as "would be served" (fixed, quality-routed, else the bandit's greedy arm), read only; a context
         # past its retention reads as never observed. "learned": the arm has live evidence in this context.
         ctx_key = self._select_ctx(plan, request)
-        chosen = self._select(ctx_key, inspect=True)
-        key = None if self.fixed_strategy is not None or self.bandit.value(ctx_key, chosen.key)[0] == 0 else chosen.key
+        routed = self._routed(ctx_key)
+        chosen = routed[0] if routed is not None else self.bandit.greedy(ctx_key)
+        fixed = routed is not None and routed[1] == "fixed"
+        key = None if fixed or self.bandit.value(ctx_key, chosen.key)[0] == 0 else chosen.key
         hits = self.retriever.search(rq, k=chosen.final_k, method=chosen.method)
         if chosen.rerank:
             hits = hits[:chosen.final_k]
@@ -663,8 +660,10 @@ class LibreChatTenant:
         ctx_key = self._select_ctx(plan, request)
         qtype = self.query_classifier(request) if self.query_classifier is not None else None
         # what the current policy would serve now (respects quality routing), read without deciding: no exploratory draw
-        chosen = self._select(ctx_key, inspect=True)
-        if self.fixed_strategy is not None:
+        routed = self._routed(ctx_key)                                  # evidence and scope worked out once here
+        chosen = routed[0] if routed is not None else self.bandit.greedy(ctx_key)
+        fixed = chosen if routed is not None and routed[1] == "fixed" else None
+        if fixed is not None:
             selection = "fixed"
         elif self.quality_routing and self.quality_ledger is not None:
             selection = "quality"
@@ -687,8 +686,11 @@ class LibreChatTenant:
             })
         candidates.sort(key=lambda c: (not c["chosen"], -c["bandit"]["value"]))
         for c in candidates:
-            if c["chosen"] and self.fixed_strategy is not None:
-                c["reason"] = "fixed default strategy: learning is frozen and learned state is not used"
+            if c["chosen"] and fixed is not None:
+                c["reason"] = ("fixed default strategy: learning is frozen and learned state is not used"
+                               if self.fixed_strategy is not None else
+                               "fixed default strategy: learning is frozen and this context holds no learned evidence "
+                               "in the tenant's learning scope")
             elif c["chosen"]:
                 c["reason"] = ("quality-routed: best learned quality"
                                if self.quality_routing and self.quality_ledger is not None
@@ -737,10 +739,16 @@ class LibreChatTenant:
             "reward_beta": self.reward_beta,
             "quality_routing": self.quality_routing and self.quality_ledger is not None,
             "learning_frozen": self.bandit.is_frozen,
-            "fixed_strategy": self.fixed_strategy.key if self.fixed_strategy is not None else None,
+            "fixed_strategy": fixed.key if fixed is not None else None,
             # whether learned state was loaded for this tenant, and whether a file was found and quarantined instead
             "learned_state": {"loaded": bool(getattr(self.bandit, "loaded", False)),
-                              "quarantined": getattr(self.bandit, "quarantined", None) is not None},
+                              "quarantined": getattr(self.bandit, "quarantined", None) is not None,
+                              # the quality ledger's own, when there is one (it chooses arms only with quality routing on)
+                              **({} if self.quality_ledger is None else {"quality_ledger": {
+                                  "loaded": bool(getattr(self.quality_ledger, "loaded", False)),
+                                  "quarantined": getattr(self.quality_ledger, "quarantined", None) is not None}}),
+                              # whether the learned state that chooses an arm holds evidence in this context and scope
+                              "evidence_here": self._evidence(ctx_key)},
             # evaluation records (opt-in): whether they are kept, for how long, and who authorized a longer retention
             "decision_log": (None if self.decision_log is None else
                              {"on": True, **getattr(self.decision_log.sink, "retention", {})}),
@@ -977,7 +985,7 @@ class LibreChatTenant:
                 n, mean = self.bandit.value(ctx_key, s.key)
                 eligible.append({"arm": s.key, "prior": self.bandit.optimistic, "n": n,
                                  "mean": round(mean, 6) if n > 0 else None})
-            if self.fixed_strategy is not None:
+            if mode == "fixed" or (mode is None and self._fixed_for(ctx_key) is not None):
                 policy = "fixed"
             elif self.quality_routing and self.quality_ledger is not None:
                 policy = "quality"                # deterministic given the ledger
@@ -1077,7 +1085,10 @@ class LibreChatTenant:
             return self.fixed_strategy.key
         plan = self.runtime.plan(Goal(text=request))
         ctx_key = self._select_ctx(plan, request)
-        if not any(self.bandit.value(ctx_key, s.key)[0] > 0 for s in self.strategies):
+        fixed = self._fixed_for(ctx_key)
+        if fixed is not None:
+            return fixed.key                             # frozen, and nothing learned here: the fixed default is served
+        if not self._evidence(ctx_key):                  # what retrieve counts: declared arms, the ledger with routing
             return "(unlearned)"                         # nothing live in this context (never seen, or past retention)
         return self._select(ctx_key, inspect=True).key   # the arm EXPLAIN and compare show
 

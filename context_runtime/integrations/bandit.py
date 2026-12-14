@@ -614,11 +614,21 @@ class EpsilonGreedyBandit:
             return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items() if not self._stale(ctx)}
 
     def has_evidence(self, prefix: str = "") -> bool:
-        """Whether any context whose key starts with ``prefix`` holds an observation (n > 0) and is not past its retention.
-        Read only."""
+        """Whether any context whose key starts with ``prefix`` holds an observation (n > 0) for a declared arm and is not
+        past its retention. Read only."""
+        keys = {a.key for a in self.arms}
         with self._lock:
-            return any(ctx.startswith(prefix) and not self._stale(ctx) and any(v[0] > 0 for v in a.values())
+            return any(ctx.startswith(prefix) and not self._stale(ctx) and any(v[0] > 0 for k, v in a.items() if k in keys)
                        for ctx, a in self.stats.items())
+
+    def observed(self, ctx: str, arms=None) -> bool:
+        """Whether context ``ctx`` holds an observation (n > 0) for a declared arm (``arms``, keys; default: this bandit's
+        arms) and is not past its retention. An arm a loaded file holds but that is not declared now is not evidence: it
+        can never be served. Read only; one context's arms are read, whatever the size of the policy."""
+        keys = [a.key for a in self.arms] if arms is None else list(arms)
+        with self._lock:
+            a = self.stats.get(ctx)
+            return bool(a) and not self._stale(ctx) and any(a[k][0] > 0 for k in keys if k in a)
 
     def greedy(self, ctx: str):
         """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm
