@@ -37,6 +37,17 @@ from ..types import Candidate, Goal, Intent, Plan, PlanScore
 #: `propensity_status`.
 P_BASIS = "arm-marginal/1"
 
+#: What a logged ``p`` is, recorded beside it as ``propensity_status``. Only ``EXACT`` rows can be used by a
+#: propensity-dependent estimate (IPS / SNIPS):
+#:   EXACT        computed from the selector's own sampling rule and the state the draw saw, when the choice was made
+#:   UNAVAILABLE  the selector did not record its probability; it is unknown and is never filled in afterwards
+#:   INVALID      a number was recorded, but it is not the probability the selector used (an earlier wrong formula, or a
+#:                value made up for a deterministic selector)
+EXACT = "EXACT"
+UNAVAILABLE = "UNAVAILABLE"
+INVALID = "INVALID"
+PROPENSITY_STATUSES = (EXACT, UNAVAILABLE, INVALID)
+
 
 class _Arm:
     """Minimal Arm (exposes ``.key``) so plan shapes can be registered into the shared bandit."""
@@ -204,7 +215,7 @@ class BanditOptimizer:
 
         extra = {"bandit": {"context": ctx, "arm": arm, "mode": mode,
                             "p": round(p, 6), "p_candidate": round(p_candidate, 6), "p_basis": P_BASIS,
-                            "eligible": m, "epsilon": self.bandit.epsilon}}
+                            "propensity_status": EXACT, "eligible": m, "epsilon": self.bandit.epsilon}}
         if frozen:
             extra["bandit"]["frozen"] = True
         if self.decision_log is not None:
@@ -237,8 +248,8 @@ class BanditOptimizer:
                                  "mean": round(mean, 6) if n > 0 else None})
             shadow = log.shadow_choices([e["arm"] for e in eligible], greedy_i, frozen) if log.shadow else None
             served = {"arm": b["arm"], "mode": b["mode"], "p": b["p"], "p_candidate": b["p_candidate"],
-                      "p_basis": b["p_basis"], "epsilon": self.bandit.epsilon, "discount": self.bandit.discount,
-                      "frozen": frozen}
+                      "p_basis": b["p_basis"], "propensity_status": b["propensity_status"],
+                      "epsilon": self.bandit.epsilon, "discount": self.bandit.discount, "frozen": frozen}
             version = policy_version({"optimizer": "BanditOptimizer", "epsilon": self.bandit.epsilon,
                                       "discount": self.bandit.discount, "trust_weight": self.trust_weight,
                                       "seed": self._seed, "p_basis": P_BASIS})
@@ -277,18 +288,43 @@ def propensity_status(row) -> str:
     """Whether a logged selection probability can be used for off-policy estimates: ``"valid"``, ``"invalid"`` or
     ``"missing"``. ``row`` is a log row or a plan's ``extra['bandit']``.
 
+    A row that records its own ``propensity_status`` is taken at its word when that word rules it out: ``UNAVAILABLE`` is
+    ``"missing"``, ``INVALID`` (or anything that is not ``EXACT``) is ``"invalid"``. An ``EXACT`` row, like any other, still
+    needs a ``p`` in (0, 1] and the ``P_BASIS`` that says what ``p`` means.
+
     Before ``P_BASIS`` existed, ``BanditOptimizer`` logged ε/m + (1-ε) for the greedy plan and ε/m for an explored one,
     although exploration never picks the greedy plan: the true values are 1-ε and ε/(m-1). Such a ``p`` is right only when
     it is 1 (one eligible plan, or no exploration). The rest cannot be corrected from the record, because it does not say
-    whether two eligible candidates shared the arm, so they are ``"invalid"``, never repaired."""
+    whether two eligible candidates shared the arm, so they are ``"invalid"``, never repaired. Chat decisions recorded
+    before their probability was logged carry ``p: null`` and are ``"missing"``, never reconstructed."""
+    import math
+    recorded = row.get("propensity_status") or None         # "" (an event that did not record one) = not recorded
+    if recorded == UNAVAILABLE:
+        return "missing"
+    if recorded is not None and recorded != EXACT:
+        return "invalid"
     if "p" not in row or row.get("p") is None:
         return "missing"
-    if row.get("p_basis") == P_BASIS:
-        return "valid"
     try:
-        return "valid" if float(row["p"]) == 1.0 else "invalid"
+        p = float(row["p"])
     except (TypeError, ValueError):
         return "invalid"
+    if not (math.isfinite(p) and 0.0 < p <= 1.0):
+        return "invalid"                                    # a served arm has a positive probability, at most 1
+    if row.get("p_basis") == P_BASIS:
+        return "valid"
+    if recorded == EXACT:
+        return "invalid"                                    # EXACT, but nothing says whether p is per arm or per candidate
+    return "valid" if p == 1.0 else "invalid"
+
+
+class IneligiblePropensity(ValueError):
+    """An off-policy estimate was asked to refuse rows whose propensity cannot be trusted, and the log has some.
+    ``skipped`` counts them by ``propensity_status`` (``"invalid"`` / ``"missing"``)."""
+
+    def __init__(self, skipped: dict[str, int]):
+        self.skipped = dict(skipped)
+        super().__init__(f"the log has rows whose propensity cannot be used for an off-policy estimate: {self.skipped}")
 
 
 #: What ``offpolicy_estimate`` / ``offpolicy_values`` may use: only rows whose propensity is ``"valid"`` (the default), or
@@ -305,18 +341,29 @@ class OffPolicyEstimate:
     skipped: dict[str, int]
 
 
-def offpolicy_estimate(logs, *, include: str = "valid") -> OffPolicyEstimate:
+#: What ``offpolicy_estimate`` does with a row it cannot use: leave it out and count it (``"skip"``, the default), or refuse
+#: to estimate at all (``"refuse"``, raising ``IneligiblePropensity``).
+OFFPOLICY_ON_INELIGIBLE = ("skip", "refuse")
+
+
+def offpolicy_estimate(logs, *, include: str = "valid", on_ineligible: str = "skip") -> OffPolicyEstimate:
     """Tier-1 off-policy evaluation: estimate each arm's value per context from already-observed
     executions, WITHOUT running anything. Self-normalized inverse-propensity weighting over the logged
     selection probabilities corrects for the fact that exploratory data isn't uniformly sampled.
 
     ``logs``: iterable of dicts ``{"context", "arm", "reward", "p", "p_basis"}`` (as recorded in Plan.extra).
     With ``include="valid"`` (the default) a row is weighted only when ``propensity_status`` says its ``p`` can be
-    trusted; the others are counted in ``skipped``. ``include="all"`` weights every row the way this function did
-    before that check (a row without ``p`` as if ``p`` were 1), only to reproduce earlier numbers.
+    trusted; the others are counted in ``skipped``, or, with ``on_ineligible="refuse"``, make the whole estimate raise
+    ``IneligiblePropensity`` before anything is returned. ``include="all"`` weights every row the way this function did
+    before that check (a row without ``p`` as if ``p`` were 1), only to reproduce earlier numbers; it cannot be combined
+    with ``on_ineligible="refuse"``.
     """
     if include not in OFFPOLICY_INCLUDE:
         raise ValueError(f"include must be one of {OFFPOLICY_INCLUDE}, not {include!r}")
+    if on_ineligible not in OFFPOLICY_ON_INELIGIBLE:
+        raise ValueError(f"on_ineligible must be one of {OFFPOLICY_ON_INELIGIBLE}, not {on_ineligible!r}")
+    if include == "all" and on_ineligible == "refuse":
+        raise ValueError('include="all" weights every row, so it cannot refuse ineligible ones')
     acc: dict[str, dict[str, list[float]]] = {}
     used, skipped = 0, {"invalid": 0, "missing": 0}
     for row in logs:
@@ -335,14 +382,18 @@ def offpolicy_estimate(logs, *, include: str = "valid") -> OffPolicyEstimate:
         cell[0] += w
         cell[1] += w * float(row["reward"])
         used += 1
+    if on_ineligible == "refuse" and any(skipped.values()):
+        raise IneligiblePropensity(skipped)
     out: dict[str, dict[str, tuple[float, float]]] = {}
     for ctx, arms in acc.items():
         out[ctx] = {a: (sw, (swr / sw if sw else 0.0)) for a, (sw, swr) in arms.items()}
     return OffPolicyEstimate(values=out, used=used, skipped=skipped)
 
 
-def offpolicy_values(logs, *, include: str = "valid") -> dict[str, dict[str, tuple[float, float]]]:
-    """``offpolicy_estimate(logs, include=include).values``: ``{context: {arm: (effective_weight, estimated_value)}}``,
-    higher value = better plan, letting the planner rank alternatives it never served on the live path. Rows whose
-    propensity cannot be trusted are left out unless ``include="all"``; use ``offpolicy_estimate`` to see how many."""
-    return offpolicy_estimate(logs, include=include).values
+def offpolicy_values(logs, *, include: str = "valid",
+                     on_ineligible: str = "skip") -> dict[str, dict[str, tuple[float, float]]]:
+    """``offpolicy_estimate(logs, include=include, on_ineligible=on_ineligible).values``: ``{context: {arm:
+    (effective_weight, estimated_value)}}``, higher value = better plan, letting the planner rank alternatives it never
+    served on the live path. Rows whose propensity cannot be trusted are left out unless ``include="all"`` (or refused
+    with ``on_ineligible="refuse"``); use ``offpolicy_estimate`` to see how many."""
+    return offpolicy_estimate(logs, include=include, on_ineligible=on_ineligible).values

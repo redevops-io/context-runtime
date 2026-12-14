@@ -20,6 +20,7 @@ class OutcomeEvent:
     mode: str = ""                     # exploit | explore | shadow (from the bandit metadata)
     p: float | None = None             # selection propensity, for off-policy evaluation; None = not known
     p_basis: str = ""                  # what `p` means; "" = an earlier revision's p (optimizer.online.propensity_status)
+    propensity_status: str = ""        # EXACT / UNAVAILABLE / INVALID when the selector recorded it; "" = not recorded
     abstained: bool = False            # the planner declined to serve
     confidence: float | None = None    # calibrated confidence of the served plan
     # optional operator/verification signals, for a trust sink
@@ -51,6 +52,7 @@ class OutcomeEvent:
             mode=b.get("mode", ""),
             p=None if b.get("p") is None else float(b["p"]),   # no logged propensity: say so, never assume 1
             p_basis=str(b.get("p_basis", "")),
+            propensity_status=str(b.get("propensity_status", "")),
             abstained=ab.get("action") == "abstain",
             confidence=ab.get("confidence"),
             **signals,

@@ -299,7 +299,7 @@ def test_the_quality_ledger_honours_the_kill_switch(tmp_path, monkeypatch):
 # ── shadow evaluation turns on nothing but the salted records ──────────────────────────────────────────────────────────
 
 DECISION_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "context_digest", "eligible", "m", "arm", "mode", "p",
-                 "p_candidate", "p_basis", "epsilon", "discount", "frozen", "policy_version"}
+                 "p_candidate", "p_basis", "propensity_status", "epsilon", "discount", "frozen", "policy_version"}
 OUTCOME_KEYS = {"schema", "kind", "decision_id", "at", "tenant", "status", "reward", "abstained", "reason"}
 SIGNALS = {"librechat-judgment", "librechat-feedback:kept", "librechat-feedback:regenerated"}
 
