@@ -79,6 +79,17 @@ def plan_key(candidate: Candidate) -> str:
     return f"{method}:{candidate.model_tier}"
 
 
+class NotADecision(ValueError):
+    """Learning was asked of a plan that was only inspected (``plan``/``explain``/``simulate``), not decided."""
+
+
+def is_inspection(plan: Plan) -> bool:
+    """True for a plan an online optimizer previewed (``extra["bandit"]["executed"] is False``): it shows what would be
+    served and records no decision, so nothing may be learned from it."""
+    b = (getattr(plan, "extra", None) or {}).get("bandit")
+    return isinstance(b, dict) and b.get("executed") is False
+
+
 class BanditOptimizer:
     """A CostOptimizer that selects online. ``score`` is identical to the cost optimizer (estimate +
     hard/policy feasibility); ``select`` runs a subset-aware ε-greedy over the *feasible* candidates."""
@@ -152,17 +163,19 @@ class BanditOptimizer:
         different scale from the reward, not an optimistic one). With ``trust_weight`` (Gen 5) trust is folded into the objective; it is also the secondary
         tie-breaker (the Phase-0 seam shape)."""
         key = plan_key(cand)
-        self._ensure_arm(key)
-        n, mean = self.bandit.value(ctx, key)
+        try:
+            n, mean = self.bandit.value(ctx, key)      # read only: registering an arm is select()'s job
+        except KeyError:
+            n, mean = 0, 0.0                           # an arm never registered has no observations
         base = mean if n > 0 else sc.total
         t = self.trust.score(cand, goal) if self.trust is not None else 0.0
         if self.trust_weight > 0.0 and self.trust is not None:
             base = (1.0 - self.trust_weight) * base + self.trust_weight * t
         return (base, t)
 
-    def select(self, scored, goal: Goal, context: str = "", *, shadow: bool = False) -> Plan:
-        ctx = self._context(goal, context)
-
+    def _eligible(self, scored, goal: Goal):
+        """(eligible pool, rejected): the candidates a decision may choose among, and the others with why. Shared by
+        ``select`` and ``preview``, so an inspection sees exactly the pool a real decision would."""
         rejected: list[tuple[Candidate, str]] = []
         pool: list[tuple[Candidate, PlanScore]] = []
         for cand, sc in scored:
@@ -176,7 +189,39 @@ class BanditOptimizer:
         # never fail to produce a plan for a cost or latency limit (it is marked infeasible) - but exploration and
         # exploitation both stay inside what policy permits
         eff_pool = pool or [(c, replace(s, feasible=False)) for c, s in policy_permitted(scored, self.policy, goal)]
+        return eff_pool, rejected
+
+    def preview(self, scored, goal: Goal, context: str = "") -> Plan:
+        """What ``select`` would serve if it exploited now, for EXPLAIN, ``ContextRuntime.plan`` and simulation. A pure
+        read: no random draw, no arm registered, no decision logged, nothing learned. The plan is labelled as not executed
+        (``extra["bandit"]["mode"] == "inspect"``, ``executed: False``) and carries no selection probability, so it can
+        never be mistaken for a logged decision. While learning is on, a real decision serves this candidate with
+        probability 1-ε and an exploratory alternative otherwise; ``epsilon`` says how much."""
+        ctx = self._context(goal, context)
+        eff_pool, rejected = self._eligible(scored, goal)
         m = len(eff_pool)
+        greedy_i = max(range(m), key=lambda i: self._arm_value(ctx, eff_pool[i][0], eff_pool[i][1], goal))
+        chosen, chosen_sc = eff_pool[greedy_i]
+        for i, (cand, _) in enumerate(eff_pool):
+            if i != greedy_i:
+                rejected.append((cand, "not executed: a lower-ranked alternative (inspection)"))
+        frozen = self.bandit.is_frozen
+        extra = {"bandit": {"context": ctx, "arm": plan_key(chosen), "mode": "inspect", "executed": False,
+                            "eligible": m, "epsilon": self.bandit.epsilon, "explores": (not frozen) and m > 1
+                            and self.bandit.epsilon > 0.0}}
+        if frozen:
+            extra["bandit"]["frozen"] = True
+        if self.abstain_gate is not None:
+            v = self.abstain_gate.evaluate(chosen_sc, goal)
+            extra["abstention"] = {"action": v.action, "confidence": round(v.confidence, 6), "reason": v.reason}
+        return Plan(intent=Intent(bucket="unknown"), chosen=chosen, score=chosen_sc, rejected=tuple(rejected), extra=extra)
+
+    def select(self, scored, goal: Goal, context: str = "", *, shadow: bool = False) -> Plan:
+        ctx = self._context(goal, context)
+        eff_pool, rejected = self._eligible(scored, goal)
+        m = len(eff_pool)
+        for cand, _ in eff_pool:              # register each plan shape (in pool order) so update() can learn it
+            self._ensure_arm(plan_key(cand))
 
         # greedy (exploit) reference — argmax learned/estimated value
         greedy_i = max(range(m), key=lambda i: self._arm_value(ctx, eff_pool[i][0], eff_pool[i][1], goal))
@@ -270,7 +315,12 @@ class BanditOptimizer:
         self.bandit.update(context, _Arm(key), reward)
 
     def learn_from_plan(self, plan: Plan, reward: float) -> None:
-        """Convenience: learn using the (context, arm) recorded in ``plan.extra['bandit']``."""
+        """Convenience: learn using the (context, arm) recorded in ``plan.extra['bandit']``. A plan from ``preview`` (what
+        ``ContextRuntime.plan``/``explain``/``simulate`` return) is refused with ``NotADecision``: the policy did not choose
+        it, so a reward for it is not evidence about the policy's choice. Learn from a plan ``decide()`` returned."""
+        if is_inspection(plan):
+            raise NotADecision("an inspection plan (executed: False) was not chosen by the policy and is never learned from; "
+                               "use a plan from decide() or run()")
         b = (plan.extra or {}).get("bandit")
         if b:
             self.learn(b["context"], b["arm"], reward)

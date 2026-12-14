@@ -650,7 +650,8 @@ class ContextRuntime(Protocol):
     def from_config(cls, path: str) -> "ContextRuntime": ...
 
     def run(self, goal: str | Goal, *, sources=..., constraints=...) -> "RunResult": ...
-    def plan(self, goal, *, sources=..., constraints=...) -> Plan: ...
+    def plan(self, goal, *, sources=..., constraints=...) -> Plan: ...      # read only: what would be served
+    def decide(self, goal, *, sources=..., constraints=...) -> Plan: ...    # the decision run() executes
     def build_context(self, plan: Plan) -> "BuiltContext": ...   # → ExecutionGraph + assembled ctx
     def execute(self, ctx_or_graph) -> "RunResult": ...
     def verify(self, result: "RunResult") -> "RunResult": ...
@@ -658,12 +659,24 @@ class ContextRuntime(Protocol):
     def simulate(self, goal, *, sources=..., constraints=...) -> Simulation: ...   # plan, never execute
 ```
 
-`explain` and `simulate` are both **non-executing** (they call `plan()`, not
-`execute()`) and share its determinism guarantee. `explain` is for debugging a plan;
+`explain` and `simulate` are both **non-executing** (they plan, they do not call
+`execute()`) and share `plan()`'s determinism guarantee. `explain` is for debugging a plan;
 `simulate` is for forecasting its envelope.
 
+**Inspection is read only.** `plan`, `explain` and `simulate` change no learner state: no
+random draw, no exploration counter, no learned value, no calibration row, no decision
+record. With an online optimizer they report the greedy candidate under the current
+policy, labelled `extra["bandit"]["mode"] == "inspect"` and `executed: False`, with no
+selection probability; every other candidate is a hypothetical alternative, "not
+executed". `decide` is the real decision: it may explore and is what a decision log
+records. `explain(analyze=True)` executes the plan to measure it and learns nothing from
+that run. Inspection writes no plan-cache entry either; only `decide` caches. With a static
+optimizer `plan` and `decide` choose the same plan. A plan from `plan` is never learned
+from: `execute` with learning on refuses it (`NotADecision`), as does
+`learn_from_plan`; execute a plan from `decide`.
+
 `RunResult` MUST expose `.answer: str`, `.trace: Trace`, `.plan: Plan`,
-`.citations: tuple[str,...]`, `.cost_usd: float`. `run` is `plan → build_context →
+`.citations: tuple[str,...]`, `.cost_usd: float`. `run` is `decide → build_context →
 execute → verify` composed; the granular methods exist for inspection and reuse.
 
 **Determinism.** `plan(goal)` MUST be a pure function of `(goal, config, source

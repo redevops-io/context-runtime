@@ -486,7 +486,7 @@ under-sampled.
 
 ```python
 # Advanced seams:
-plan  = runtime.plan(goal, sources=sources, constraints=constraints)
+plan  = runtime.decide(goal, sources=sources, constraints=constraints)   # plan() is the read-only preview
 graph = runtime.build_context(plan)      # → Execution Graph
 res   = runtime.execute(graph)
 ver   = runtime.verify(res)

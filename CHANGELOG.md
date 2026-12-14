@@ -38,6 +38,19 @@
   tied to tenants, so a tenant key cannot be scoped to some of them; it is now refused (`401`). Writing already needed the
   control-plane key.
 
+### Changed
+- **API change: `ContextRuntime.plan()` no longer decides.** It is now a read-only inspection, as SPEC §9 always
+  required. The real decision is the new `ContextRuntime.decide()`, which `run()` uses.
+  - With an online optimizer (`learning=True`), `plan()` returns the greedy candidate. It never explores and logs no
+    decision. The plan is marked `extra["bandit"]["executed"] == False`.
+  - `plan()` no longer writes the plan cache, with any optimizer. It may still return a plan that `decide()` cached.
+  - Code that runs `plan()` → `build_context()` → `execute()` on a learning runtime must call `decide()` instead of
+    `plan()`. Learning from an inspection plan is refused: `execute()` raises `NotADecision` before running anything,
+    and so does `BanditOptimizer.learn_from_plan()`. `execute(..., learn=False)` still runs such a plan, to measure it.
+  - With the default (knapsack) optimizer, `plan()` and `decide()` choose the same plan; only the cache write moved to
+    `decide()`.
+  - `ContextRuntimeSkillStore.assembled_context` (sidekick) serves the context it builds, so it now calls `decide()`.
+
 ### Fixed
 - The chat tenant's ε-greedy draw now records the probability it served with. In learning mode its decision records said
   `p: null`, so no chat log could support an off-policy estimate, although the probability is known: the draw explores
@@ -57,6 +70,15 @@
   evaluation records are on. With `CR_FROZEN_POLICY=default` the vibexgen planner and the module fleet's tenants read no
   learned file either; the mode is decided before the fleet stands its tenants up at start-up. What the switch leaves on (evaluation records, the cost-model statistics read for
   `explain`/`simulate` intervals, operator reset and rollback, traces) is listed in `docs/chat-demo-learning-modes.md`.
+- Inspection is read only. `ContextRuntime.plan()`, `explain()` and `simulate()`, and `LibreChatTenant.explain()`, ran the
+  online optimizer's real selection: each call drew from its random generator (changing the next real decision), could
+  return an exploratory pick shown as the chosen plan, and wrote a decision record for a plan nobody executed. Reading a
+  learned value also created the context it read, and `explain(analyze=True)` fed its measuring run into the learner and
+  the cost-model statistics. They now read only: they report the candidate the current policy would serve without
+  exploring, labelled `mode: "inspect"`, `executed: False` and without a selection probability (`/librechat/explain` adds
+  `decision.executed`, `decision.selection` and a `status` per candidate). The new `ContextRuntime.decide()` is the real
+  decision, and `run()` uses it. Inspection writes nothing at all, the plan cache included: only `decide()` caches a plan,
+  with any optimizer.
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
   They are now purged at least once an hour.

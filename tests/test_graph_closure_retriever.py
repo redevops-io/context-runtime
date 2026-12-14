@@ -238,10 +238,10 @@ def test_end_to_end_adding_an_edge_invalidates_the_cached_plan(provider):
     load(provider, s)
     rt = runtime(GraphClosureRetriever(provider, s, query="dependents_of"))
     c = Constraints(tenant="acme")
-    p1 = rt.plan(Q, constraints=c)
-    assert p1.extra["graph"]["snapshot_id"] == provider.snapshot_id(s) and rt.plan(Q, constraints=c).cache == "hit"
+    p1 = rt.decide(Q, constraints=c)
+    assert p1.extra["graph"]["snapshot_id"] == provider.snapshot_id(s) and rt.decide(Q, constraints=c).cache == "hit"
     commit(provider, s, edges=[edge(s, "core.depends_on", "svc-d", "svc-c", locator="calls.md#3", source="calls.md", version="v7")])
-    p2 = rt.plan(Q, constraints=c)
+    p2 = rt.decide(Q, constraints=c)
     assert p2.cache != "hit" and p2.id != p1.id and p2.extra["graph"]["snapshot_id"] == provider.snapshot_id(s)
 
 
@@ -251,14 +251,14 @@ def test_end_to_end_a_revoked_graph_demotes_the_plan_with_the_reason_and_the_cac
     r = GraphClosureRetriever(provider, s, query="dependents_of")
     rt = runtime(r)
     c = Constraints(tenant="acme", allow_approximation=True)
-    plan = rt.plan(Q, constraints=c)
+    plan = rt.decide(Q, constraints=c)
     assert plan.chosen.steps[0].params["method"] == GRAPH_CLOSURE
     provider.drop(s)                                                 # revocation after planning, before execution
     ctx = rt.build_context(plan, rt._coerce_goal(Q, None, c))
     d = ctx.extra["graph_demotions"][0]
     assert d["reason"] == "provider_error" and "ScopeNotFound" in d["error"]
     assert ctx.plan.chosen.steps[0].params["method"] != GRAPH_CLOSURE
-    assert rt.plan(Q, constraints=c).cache != "hit"                  # and the dropped graph is not replayed from the cache
+    assert rt.decide(Q, constraints=c).cache != "hit"                  # and the dropped graph is not replayed from the cache
 
 
 def test_the_measured_cost_of_a_real_provider_is_recorded(provider):
