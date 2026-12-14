@@ -1447,15 +1447,17 @@ def _bandit_for(arms, name: str, *, tenant: str, epsilon: float = 0.12, max_age_
                                require_approved=True, frozen=_learning_mode()[0], max_age_s=max_age_s)
 
 
-def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalStrategy | None:
+def _fixed_strategy(strategies, bandit=None, quality_ledger=None, *, quality_routing: bool = False) -> _RetrievalStrategy | None:
     """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank). Also
-    while frozen with CR_FROZEN_POLICY=learned when no approved learned state was loaded (none on disk, or only quarantined
-    files): learning was asked to decide without valid, approved state, so the fixed default does, and the log says so."""
+    while frozen with CR_FROZEN_POLICY=learned when no approved learned state that chooses an arm was loaded (none on disk,
+    or only quarantined files): learning was asked to decide without valid, approved state, so the fixed default does, and
+    the log says so. A loaded quality ledger counts only with quality routing on: only then does it choose an arm."""
     default = _RetrievalStrategy()
     default = default if default in strategies else strategies[0]
     if _frozen_serves_default():
         return default
-    if _learning_mode()[0] and bandit is not None and not bandit.loaded and not getattr(quality_ledger, "loaded", False):
+    ledger_chooses = quality_routing and bool(getattr(quality_ledger, "loaded", False))
+    if _learning_mode()[0] and bandit is not None and not bandit.loaded and not ledger_chooses:
         import logging
         logging.getLogger("context_runtime.learning").warning(
             "CR_FROZEN_POLICY=learned but no approved learned state was loaded for %s (%s); serving the fixed default "
@@ -1467,9 +1469,9 @@ def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalS
 
 
 def _unscoped_fallback(strategies) -> _RetrievalStrategy | None:
-    """While frozen with CR_FROZEN_POLICY=learned: the fixed default, served by a scoped chat tenant whose loaded learned
-    state holds no context in its learning scope (LibreChatTenant.unscoped_fallback). A loaded file counts as no policy
-    for a scope it has nothing in: a missing scope is never a wildcard. None in every other mode."""
+    """While frozen with CR_FROZEN_POLICY=learned: the fixed default, served by a chat tenant for each request whose context
+    holds no learned evidence in the tenant's learning scope (LibreChatTenant.unscoped_fallback). Missing evidence is not a
+    match: a loaded file's other scopes and contexts never stand in for it. None in every other mode."""
     if not _learning_mode()[0] or _frozen_serves_default():
         return None
     default = _RetrievalStrategy()
@@ -1672,7 +1674,8 @@ librechat = LibreChatTenant(runtime=fleet.runtime,   # shares the fleet cost mod
                             abstain_threshold=_abstain_threshold,
                             reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
                             quality_ledger=_quality_ledger, quality_routing=_quality_routing,
-                            fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger),
+                            fixed_strategy=_fixed_strategy(_lc_strategies, _lc_bandit, _quality_ledger,
+                                                           quality_routing=_quality_routing),
                             decision_log=_decision_log_for(_lc_tenant_id, ""),
                             learning_scope=_learning_scope_for(_lc_tenant_id, os.getenv("CR_CORPUS_DIR", "")),
                             learned_max_age_s=_learned_retention_s(),
@@ -1822,7 +1825,8 @@ def _make_tenant(retriever, *, tenant_id: str, corpus: str = "") -> LibreChatTen
         abstain_threshold=_abstain_threshold,
         reward_beta=float(os.getenv("CR_REWARD_BETA", "0.5")),
         quality_ledger=q_ledger, quality_routing=quality_routing,
-        fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger), decision_log=_decision_log_for(tenant_id, sfx),
+        fixed_strategy=_fixed_strategy(_lc_strategies, bandit, q_ledger, quality_routing=quality_routing),
+        decision_log=_decision_log_for(tenant_id, sfx),
         learning_scope=_learning_scope_for(tenant_id, corpus), learned_max_age_s=_learned_retention_s(),
         unscoped_fallback=_unscoped_fallback(_lc_strategies))
 
@@ -2002,6 +2006,33 @@ def librechat_chat(req: LcRetrieveReq, request: Request) -> dict:
             "suggestion": tenant.suggest(req.request)}
 
 
+def _tenant_learning_status(t: LibreChatTenant) -> dict:
+    """One chat tenant's learned state, for /learning/status. ``loaded``/``quarantined`` are the bandit's (as before);
+    ``learners`` has each learner's own, the quality ledger's and the calibration map's included. ``scope_ref`` is the
+    learning scope the tenant reads now, and ``in_scope`` whether any learned state that chooses an arm holds an
+    observation in it: a loaded file can hold only other scopes (for example evidence learned before a calibration map was
+    approved, which changes the reward definition and so the scope). ``fallback_strategy`` is served, while frozen, for a
+    context with no evidence."""
+    scope = t.learning_scope()
+    ref = scope.ref if scope is not None else None
+    ql = t.quality_ledger
+    prefix = f"{ref}|" if ref else ""
+    in_scope = t.bandit.has_evidence(prefix) or bool(
+        t.quality_routing and ql is not None and any(c.startswith(prefix) and any(r[0] > 0 for r in rows.values())
+                                                     for c, rows in ql.to_dict().items()))
+    return {"loaded": bool(getattr(t.bandit, "loaded", False)), "quarantined": getattr(t.bandit, "quarantined", None),
+            "fixed_strategy": t.fixed_strategy.key if t.fixed_strategy is not None else None,
+            "fallback_strategy": t.unscoped_fallback.key if t.unscoped_fallback is not None else None,
+            "scope_ref": ref, "in_scope": in_scope,
+            "learners": {
+                "bandit": {"loaded": bool(getattr(t.bandit, "loaded", False)),
+                           "quarantined": getattr(t.bandit, "quarantined", None)},
+                "quality_ledger": (None if ql is None else
+                                   {"loaded": bool(getattr(ql, "loaded", False)), "quarantined": getattr(ql, "quarantined", None),
+                                    "chooses": bool(t.quality_routing)}),
+                "calibration": {"loaded": t.calibration is not None}}}
+
+
 @app.get("/learning/status")
 def learning_status() -> dict:
     """What learned state this service uses: the learning mode, each chat tenant's state (loaded, quarantined, or the fixed
@@ -2010,9 +2041,7 @@ def learning_status() -> dict:
     from ..learning.state import quarantined
     files = quarantined()
     frozen, why = _learning_mode()
-    tenants = {tid: {"loaded": bool(getattr(t.bandit, "loaded", False)), "quarantined": getattr(t.bandit, "quarantined", None),
-                     "fixed_strategy": t.fixed_strategy.key if t.fixed_strategy is not None else None}
-               for tid, t in _TENANTS.items()}
+    tenants = {tid: _tenant_learning_status(t) for tid, t in _TENANTS.items()}
     return {"learning_frozen": frozen, "learning_mode": "frozen" if frozen else "learning", "learning_mode_reason": why,
             "frozen_policy": os.getenv("CR_FROZEN_POLICY", "").strip().lower() or "default",
             "quarantined": len(files), "quarantined_files": files, "tenants": tenants}

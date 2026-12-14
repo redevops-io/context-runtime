@@ -100,9 +100,12 @@ def read(path, *, kind: str, scope: dict | None = None, require_approved: bool =
     except Exception as exc:                                         # noqa: BLE001
         raise _record(path, f"unreadable: {type(exc).__name__}") from None
     try:
-        return check(raw, kind=kind, scope=scope, require_approved=require_approved)
+        got = check(raw, kind=kind, scope=scope, require_approved=require_approved)
     except Quarantined as q:
         raise _record(path, q.reason) from None
+    with _lock:                       # loaded now (approved since, say): it is no longer reported as quarantined
+        _quarantined.pop(path, None)
+    return got
 
 
 def _record(path: str, reason: str) -> Quarantined:

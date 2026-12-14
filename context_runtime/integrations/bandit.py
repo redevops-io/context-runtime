@@ -620,6 +620,13 @@ class EpsilonGreedyBandit:
             return any(ctx.startswith(prefix) and not self._stale(ctx) and any(v[0] > 0 for v in a.values())
                        for ctx, a in self.stats.items())
 
+    def observed(self, ctx: str) -> bool:
+        """Whether context ``ctx`` holds an observation (n > 0) and is not past its retention. Read only; one context's
+        arms are read, whatever the size of the policy."""
+        with self._lock:
+            a = self.stats.get(ctx)
+            return bool(a) and not self._stale(ctx) and any(v[0] > 0 for v in a.values())
+
     def greedy(self, ctx: str):
         """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm
         counts as ``optimistic``), ties going to the same arm ``select`` would take. Read only: no random draw, no context

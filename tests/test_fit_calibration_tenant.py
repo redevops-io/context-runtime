@@ -46,6 +46,24 @@ def test_the_single_tenant_default_uses_the_shim_model_id(tmp_path, monkeypatch,
     assert _scope(tmp_path / "librechat_calibration.json") == {"learner": "CalibrationMap", "tenant": "docs-bot"}
 
 
+def test_the_single_tenant_default_out_is_cr_calibration_path_when_set(tmp_path, monkeypatch, fresh_registry):
+    """The single chat tenant's map is loaded from CR_CALIBRATION_PATH when it is set, so that is where it is written. A
+    CR_TENANTS tenant keeps its own file, and an explicit --out wins."""
+    monkeypatch.setenv("CONTEXT_RUNTIME_HOME", str(tmp_path))
+    custom = tmp_path / "elsewhere" / "calibration.json"
+    custom.parent.mkdir()
+    monkeypatch.setenv("CR_CALIBRATION_PATH", str(custom))
+    _log(tmp_path / "librechat_calib_log.jsonl")
+    _log(tmp_path / "librechat_calib_log_finance.jsonl")
+    assert fit_calibration.main(["--min-samples", "5"]) == 0
+    assert custom.exists() and not (tmp_path / "librechat_calibration.json").exists()
+    assert fit_calibration.main(["--tenant", "finance", "--min-samples", "5"]) == 0
+    assert (tmp_path / "librechat_calibration_finance.json").exists()
+    explicit = tmp_path / "explicit.json"
+    assert fit_calibration.main(["--min-samples", "5", "--out", str(explicit)]) == 0
+    assert explicit.exists()
+
+
 def test_no_rows_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setenv("CONTEXT_RUNTIME_HOME", str(tmp_path))
     assert fit_calibration.main(["--tenant", "finance"]) == 1
