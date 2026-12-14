@@ -211,7 +211,9 @@ def _import_as_deployed(tmp_path, env: dict[str, str]) -> dict:
     import sys
     from pathlib import Path
     repo = str(Path(__file__).resolve().parent.parent)
-    keep = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT") if k in os.environ}
+    # what the interpreter itself needs on each platform (Windows finds the home directory through USERPROFILE)
+    keep = {k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT", "USERPROFILE", "HOMEDRIVE", "HOMEPATH",
+                                       "APPDATA", "LOCALAPPDATA", "TEMP", "TMP") if k in os.environ}
     proc = subprocess.run([sys.executable, "-c", _IMPORT_AS_DEPLOYED], capture_output=True, text=True, encoding="utf-8",
                           env={**keep, "PYTHONPATH": repo, "CONTEXT_RUNTIME_HOME": str(tmp_path), **env}, timeout=300,
                           check=False)
