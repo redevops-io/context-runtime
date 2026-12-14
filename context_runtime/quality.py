@@ -154,11 +154,15 @@ class QualityLedger:
         return len(gone)
 
     # ── inspection ──
-    def observed(self, ctx: str) -> bool:
-        """Whether context ``ctx`` holds an observation (n > 0). Read only; one context's rows are read, whatever the size
-        of the ledger."""
+    def observed(self, ctx: str, choices=None) -> bool:
+        """Whether context ``ctx`` holds an observation (n > 0) for one of ``choices`` (keys; default: any). Pass the
+        choices that may be served now: a row for one that is not is not evidence. Read only; one context's rows are
+        read, whatever the size of the ledger."""
         with self._lock:
-            return any(row[0] > 0 for row in self._m.get(ctx, {}).values())
+            rows = self._m.get(ctx, {})
+            if choices is None:
+                return any(row[0] > 0 for row in rows.values())
+            return any(rows[c][0] > 0 for c in choices if c in rows)
 
     def stat(self, ctx: str, choice: str) -> QualityStat | None:
         with self._lock:

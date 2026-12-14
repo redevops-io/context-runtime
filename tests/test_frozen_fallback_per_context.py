@@ -119,3 +119,49 @@ def test_the_check_reads_one_context_whatever_the_size_of_the_learned_state(tmp_
 
     assert t.retrieve(OTHER_Q).strategy == DEFAULT
     assert calls == {"scope": 1, "evidence": 1}
+
+
+UNDECLARED = "zz:k9:rr"                            # an arm a loaded file holds that this tenant does not declare
+
+
+def test_evidence_only_for_an_undeclared_arm_is_no_evidence(tmp_path):
+    """A loaded policy file whose only observation in this context is for an arm the tenant no longer declares: that arm
+    can never be served, so the context has no evidence. The fixed default is served, not the first declared arm on its
+    optimistic prior, and EXPLAIN says why."""
+    import json
+
+    from context_runtime.learning import state as learned_state
+    t = _tenant(tmp_path)
+    ctx = _ctx(t, LEARNED_Q)
+    path = tmp_path / "policy.json"
+    path.write_text(learned_state.dumps(learned_state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}),
+                                        json.dumps({ctx: {UNDECLARED: [50, 0.9]}})), encoding="utf-8")
+    t.bandit = EpsilonGreedyBandit(DEFAULT_STRATEGIES, epsilon=0.0, frozen=True, persist_path=str(path))
+    assert t.bandit.loaded and t.bandit.stats[ctx][UNDECLARED] == [50, 0.9]
+    assert t.retrieve(LEARNED_Q).strategy == DEFAULT
+    explain = t.explain(LEARNED_Q)
+    chosen = next(c for c in explain["decision"]["candidates"] if c["chosen"])
+    assert explain["decision"]["selection"] == "fixed" and chosen["key"] == DEFAULT.key
+    assert "no learned evidence" in chosen["reason"]
+    assert t.suggest(LEARNED_Q) == DEFAULT.key
+    assert not t.bandit.has_evidence(t.learning_scope().ref)
+
+
+def test_a_ledger_row_only_for_an_undeclared_choice_is_no_evidence(tmp_path):
+    t = _tenant(tmp_path, quality_routing=True)
+    t.quality_ledger._m[_ctx(t, LEARNED_Q)] = {UNDECLARED: [50, 0.9, 0.0]}
+    assert t.retrieve(LEARNED_Q).strategy == DEFAULT
+    assert t.explain(LEARNED_Q)["decision"]["selection"] == "fixed"
+
+
+@pytest.mark.parametrize("routing", [True, False])
+def test_suggest_counts_ledger_evidence_exactly_when_retrieve_does(tmp_path, routing):
+    """Without a fallback, suggest says "(unlearned)" only where retrieve has no evidence either: ledger evidence counts
+    with quality routing on, and not otherwise."""
+    t = _tenant(tmp_path, quality_routing=routing, fallback=None)
+    _seed_ledger(t, _ctx(t, LEARNED_Q))
+    served = t.retrieve(LEARNED_Q).strategy
+    if routing:
+        assert served == LEARNED and t.suggest(LEARNED_Q) == LEARNED.key
+    else:
+        assert t.suggest(LEARNED_Q) == "(unlearned)"

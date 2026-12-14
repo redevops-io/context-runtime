@@ -11,7 +11,10 @@
   calibration map starts a new learning scope (it is part of the reward definition), so a policy learned before it no
   longer decides; status now shows that as `in_scope: false`.
 - Serving with a frozen learned policy no longer copies the whole quality ledger on each request: whether a context has
-  evidence is read from that context only.
+  evidence is read from that context only. Only observations for the strategies the tenant declares now count as
+  evidence; a loaded file's arm or ledger choice that is no longer declared does not (it used to let the first declared
+  arm be served on its optimistic prior, shown in EXPLAIN as a learned reward). `suggest()` counts quality-ledger evidence
+  when quality routing is on, as `retrieve` does.
 - `python -m context_runtime.scripts.fit_calibration` saves the map for one tenant. Since calibration maps became
   tenant-scoped, the control plane loads only a map fit for the tenant that loads it, but the script still saved maps
   without a tenant, so every map it wrote was quarantined. It now writes `scope.tenant` into the header: the single chat

@@ -2017,8 +2017,9 @@ def _tenant_learning_status(t: LibreChatTenant) -> dict:
     ref = scope.ref if scope is not None else None
     ql = t.quality_ledger
     prefix = f"{ref}|" if ref else ""
+    keys = {s.key for s in t.strategies}                 # evidence counts only for arms the tenant declares now
     in_scope = t.bandit.has_evidence(prefix) or bool(
-        t.quality_routing and ql is not None and any(c.startswith(prefix) and any(r[0] > 0 for r in rows.values())
+        t.quality_routing and ql is not None and any(c.startswith(prefix) and any(r[0] > 0 for k, r in rows.items() if k in keys)
                                                      for c, rows in ql.to_dict().items()))
     return {"loaded": bool(getattr(t.bandit, "loaded", False)), "quarantined": getattr(t.bandit, "quarantined", None),
             "fixed_strategy": t.fixed_strategy.key if t.fixed_strategy is not None else None,

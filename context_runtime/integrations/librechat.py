@@ -403,11 +403,14 @@ class LibreChatTenant:
         return self.unscoped_fallback
 
     def _evidence(self, ctx_key: str) -> bool:
-        """Whether the learned state that chooses an arm holds an observation in context ``ctx_key``: the bandit's (not past
-        its retention), or the quality ledger's when quality routing is on (only then does the ledger choose)."""
-        if self.bandit.observed(ctx_key):
+        """Whether the learned state that chooses an arm holds an observation in context ``ctx_key`` for one of this
+        tenant's declared strategies: the bandit's (not past its retention), or the quality ledger's when quality routing
+        is on (only then does the ledger choose). Evidence only for an arm that is not declared now is no evidence."""
+        keys = [s.key for s in self.strategies]
+        if self.bandit.observed(ctx_key, keys):
             return True
-        return bool(self.quality_routing and self.quality_ledger is not None and self.quality_ledger.observed(ctx_key))
+        return bool(self.quality_routing and self.quality_ledger is not None
+                    and self.quality_ledger.observed(ctx_key, keys))
 
     def ingest(self, corpus_dir: str) -> dict:
         """Index (more of) the corpus into the retriever. For a scoped tenant the corpus is part of the learning scope,
@@ -1085,7 +1088,7 @@ class LibreChatTenant:
         fixed = self._fixed_for(ctx_key)
         if fixed is not None:
             return fixed.key                             # frozen, and nothing learned here: the fixed default is served
-        if not any(self.bandit.value(ctx_key, s.key)[0] > 0 for s in self.strategies):
+        if not self._evidence(ctx_key):                  # what retrieve counts: declared arms, the ledger with routing
             return "(unlearned)"                         # nothing live in this context (never seen, or past retention)
         return self._select(ctx_key, inspect=True).key   # the arm EXPLAIN and compare show
 
