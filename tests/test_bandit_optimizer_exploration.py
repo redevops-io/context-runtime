@@ -364,3 +364,20 @@ def test_a_plan_learned_in_one_context_does_not_change_another_contexts_choices(
     assert served[:4] == [KEYS[3], KEYS[2], KEYS[1], KEYS[0]]               # b's own cost-model order
     assert served[4:] == [KEYS[1]] * 16                                        # then b's own best
     assert _greedy(opt, a_priors, ctx="a") == KEYS[0]                          # and a is unchanged
+
+
+@pytest.mark.parametrize("frozen", [False, True])
+def test_preview_shows_the_plan_select_exploits_under_the_tiered_key(monkeypatch, frozen):
+    """EXPLAIN (``preview``) ranks with the same tiered key and frozen flag as ``select``. With ε = 0 every select is
+    greedy, so what preview showed is what select then serves: through the forced tries of untried plans, the move to
+    learned means, and while frozen."""
+    if frozen:
+        monkeypatch.setenv("CR_LEARNING_FROZEN", "1")
+    opt = BanditOptimizer(_Est(), epsilon=0.0)
+    rng = random.Random(3)
+    scored = _scored(MISLEADING)
+    for _ in range(3 * len(CANDS)):
+        shown = opt.preview(scored, GOAL, context="c").extra["bandit"]["arm"]
+        served = opt.select(scored, GOAL, context="c")
+        assert served.extra["bandit"]["arm"] == shown
+        opt.learn_from_plan(served, _bernoulli(rng, MEANS[KEYS.index(shown)]))
