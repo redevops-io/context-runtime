@@ -407,7 +407,26 @@ class EpsilonGreedyBandit:
         with self._lock:
             return {ctx: max(a, key=lambda k: a[k][1]) for ctx, a in self.stats.items()}
 
-    def value(self, ctx: str, arm_key: str) -> tuple[int, float]:
+    def greedy(self, ctx: str):
+        """The arm ``select`` serves when it does not explore: the declared arm with the highest learned mean (an unseen arm
+        counts as ``optimistic``), ties going to the same arm ``select`` would take. Read only: no random draw, no context
+        created, nothing counted. This is what an inspection path (EXPLAIN, a dry run) reports."""
         with self._lock:
-            a = self._ctx(ctx)[arm_key]
+            known = self.stats.get(ctx, {})
+            declared = {a.key for a in self.arms}
+            # the order select() ranks in: the context's keys as stored, then declared arms it has not seen yet
+            order = [k for k in known if k in declared] + [a.key for a in self.arms if a.key not in known]
+            best = max(order, key=lambda k: known[k][1] if k in known else self.optimistic)
+            return next(a for a in self.arms if a.key == best)
+
+    def value(self, ctx: str, arm_key: str) -> tuple[int, float]:
+        """(observations, mean) for one arm in one context; a declared arm never observed there is ``(0, optimistic)``.
+        Read only: it does not create the context (reading used to, so an EXPLAIN changed the learned state it showed).
+        An arm that is neither declared nor stored raises ``KeyError``, as before."""
+        with self._lock:
+            a = self.stats.get(ctx, {}).get(arm_key)
+            if a is None:
+                if not any(x.key == arm_key for x in self.arms):
+                    raise KeyError(arm_key)
+                return 0, self.optimistic
             return int(a[0]), a[1]

@@ -308,21 +308,24 @@ class LibreChatTenant:
             parts.append(self.load_meter.band())
         return ":".join(parts)
 
-    def _select(self, ctx_key: str) -> RetrievalStrategy:
+    def _select(self, ctx_key: str, *, inspect: bool = False) -> RetrievalStrategy:
         """Pick the arm. Quality routing (opt-in) explores under-sampled arms then exploits the
         best learned QUALITY (not the cost-blended scalar reward the bandit maximizes), so a
         genuinely better method/provider isn't locked out by cheapness. Default ⇒ the bandit.
         A fixed strategy, when set, is served as is. While learning is frozen the ledger is not
-        explored (it no longer learns, so exploring would repeat the same arm): what it learned decides."""
+        explored (it no longer learns, so exploring would repeat the same arm): what it learned decides.
+        ``inspect=True`` (EXPLAIN) answers without deciding: the fixed or quality-routed strategy, else the bandit's greedy
+        arm. It never reaches the bandit's draw (``choose``): no random number, no counter, nothing changed."""
+        if inspect:
+            routed = self._routed(ctx_key)
+            return routed[0] if routed is not None else self.bandit.greedy(ctx_key)
         return self._select_logged(ctx_key)[0]
 
-    def _select_logged(self, ctx_key: str) -> tuple[RetrievalStrategy, str, float, float]:
-        """``_select`` plus how the arm was chosen: ``(strategy, mode, p, p_candidate)``. ``mode`` is ``fixed``,
-        ``quality`` (deterministic given the ledger), or the bandit draw's ``explore``/``exploit``. ``p`` is the exact
-        probability that this selection serves the strategy's key from the current state (``Choice.p``); the fixed and
-        quality paths are deterministic, so 1."""
+    def _routed(self, ctx_key: str) -> tuple[RetrievalStrategy, str] | None:
+        """The deterministic part of the selection: ``(strategy, "fixed"|"quality")``, or None when the bandit decides.
+        Reads state only."""
         if self.fixed_strategy is not None:
-            return self.fixed_strategy, "fixed", 1.0, 1.0
+            return self.fixed_strategy, "fixed"
         if self.quality_routing and self.quality_ledger is not None:
             keys = [s.key for s in self.strategies]
             if self.bandit.is_frozen:
@@ -331,7 +334,17 @@ class LibreChatTenant:
                 key = self.quality_ledger.route(ctx_key, keys, min_samples=self.quality_min_samples)
             chosen = next((s for s in self.strategies if s.key == key), None)
             if chosen is not None:
-                return chosen, "quality", 1.0, 1.0
+                return chosen, "quality"
+        return None
+
+    def _select_logged(self, ctx_key: str) -> tuple[RetrievalStrategy, str, float, float]:
+        """``_select`` plus how the arm was chosen: ``(strategy, mode, p, p_candidate)``. ``mode`` is ``fixed``,
+        ``quality`` (deterministic given the ledger), or the bandit draw's ``explore``/``exploit``. ``p`` is the exact
+        probability that this selection serves the strategy's key from the current state (``Choice.p``); the fixed and
+        quality paths are deterministic, so 1."""
+        routed = self._routed(ctx_key)
+        if routed is not None:
+            return routed[0], routed[1], 1.0, 1.0
         c = self.bandit.choose(ctx_key)
         return c.arm, c.mode, c.p, c.p_candidate
 
@@ -475,7 +488,14 @@ class LibreChatTenant:
         bucket = plan.intent.bucket
         ctx_key = self._select_ctx(plan, request)
         qtype = self.query_classifier(request) if self.query_classifier is not None else None
-        chosen = self._select(ctx_key)   # what would be served now (respects quality routing)
+        # what the current policy would serve now (respects quality routing), read without deciding: no exploratory draw
+        chosen = self._select(ctx_key, inspect=True)
+        if self.fixed_strategy is not None:
+            selection = "fixed"
+        elif self.quality_routing and self.quality_ledger is not None:
+            selection = "quality"
+        else:
+            selection = "greedy"
 
         # ── decision: every arm, its learned value + quality/cost decomposition + why ──
         candidates = []
@@ -489,6 +509,7 @@ class LibreChatTenant:
                 "quality": ({"n": qs.n, "quality": qs.quality, "cost": qs.cost,
                              "blended": qs.blended(self.quality_ledger.cost_weight)} if qs else None),
                 "chosen": s.key == chosen.key,
+                "status": "would be served" if s.key == chosen.key else "not executed",
             })
         candidates.sort(key=lambda c: (not c["chosen"], -c["bandit"]["value"]))
         for c in candidates:
@@ -556,8 +577,13 @@ class LibreChatTenant:
             "request": request, "intent_bucket": bucket,
             "knowledge_representation": getattr(plan.intent, "representation", "document"),
             "query_type": qtype, "context_key": ctx_key,
+            # EXPLAIN executes nothing: "chosen" is what the current policy would serve (frozen or learned), never an
+            # exploratory draw; every other candidate is a hypothetical alternative, not executed.
             "decision": {"chosen": {"key": chosen.key, "method": chosen.method,
                                     "final_k": chosen.final_k, "rerank": chosen.rerank},
+                         "executed": False, "selection": selection,
+                         "explores": selection == "greedy" and not self.bandit.is_frozen and self.bandit.epsilon > 0.0,
+                         "epsilon": self.bandit.epsilon,
                          "candidates": candidates},
             "generation": self._generation_block(bucket, chosen.method, plan.chosen.model_tier),
             "retrieval": retrieval, "served": served, "reward": reward,

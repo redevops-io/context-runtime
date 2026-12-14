@@ -41,6 +41,13 @@ work it serves). The control plane does: it learns only when `CR_LEARNING_FROZEN
 an unset or unrecognised value means frozen. A research or learning deployment of the control plane must therefore set
 `CR_LEARNING_FROZEN=0`.
 
+**Inspection is read only.** `ContextRuntime.plan`, `explain` and `simulate`, and `LibreChatTenant.explain`, `compare`,
+`suggest` and `policy`, change nothing a learner holds: no random draw, no exploration counter, no learned value or
+context entry, no calibration row, no decision record. They show the arm the current policy would serve without
+exploring (`bandit.greedy`, `BanditOptimizer.preview`) and label it as not executed; the other candidates are alternatives,
+"not executed". The real decision is `ContextRuntime.decide` (used by `run`) and the tenant's `retrieve`.
+`tests/test_readonly_inspection.py` checks every piece of learner state byte for byte before and after.
+
 **Undo.** With the service stopped:
 
     python -m context_runtime.learning.admin status   policy.json
