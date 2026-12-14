@@ -62,7 +62,7 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 
 | Variable | Default in code | Effect |
 |---|---|---|
-| `CR_LEARNING_FROZEN` | off | The kill switch. When it is on, nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. |
+| `CR_LEARNING_FROZEN` | frozen (fails closed) | The kill switch. The control plane learns only when it is explicitly `0`, `false` or `off`. Unset, empty, or any other value means frozen: nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. The mode in effect and why is logged once at start-up (`learning mode: frozen (CR_LEARNING_FROZEN unset -> frozen (fail-closed))`) and shown by `GET /learning/status`. |
 | `CR_FROZEN_POLICY` | `default` | What decides while frozen. `default` (also when it is unset: a missing setting fails closed) serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. `learned` serves learned state an operator approved (see [Learned-state files](#learned-state-files-versions-approval-quarantine)); without any, it serves the fixed default and logs that it did. It has no effect while learning is on. |
 | `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
@@ -172,7 +172,9 @@ CR_LLM_JUDGE=1          # optional; needs a judge model and data-use terms that 
 CR_LEARNING_FROZEN=0
 ```
 
-`CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at the compose default is fine. For a request made
+`CR_LEARNING_FROZEN=0` must be set explicitly: a control plane started without it is frozen (it fails closed), and so is
+one started with a value it does not recognise. `CR_FROZEN_POLICY` has no effect while learning is on, so leaving it at
+the compose default is fine. For a request made
 with a credential that may learn (the control-plane key, or a key in `CR_LEARNING_KEYS`), behaviour is what it was
 before these modes existed.
 
@@ -231,6 +233,8 @@ back, point it at the old directory again.
 
 A deployment that keeps its own copy of the chat compose file should carry the same defaults:
 `CR_QUALITY_ROUTING=${CR_QUALITY_ROUTING:-0}`, `CR_LLM_JUDGE=${CR_LLM_JUDGE:-0}`,
-`CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}` and `CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}`. Without a control plane
+`CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}` and `CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}`. The control plane
+itself now fails closed on both (unset means frozen and `default`); the compose defaults say the same thing explicitly.
+A research or learning deployment must set `CR_LEARNING_FROZEN=0`. Without a control plane
 image that includes this change, `CR_FROZEN_POLICY` is ignored. A frozen tenant then serves the saved policy, and the
 cost-model statistics keep being written.

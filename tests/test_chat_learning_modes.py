@@ -486,3 +486,80 @@ def test_research_mode_never_learns_on_top_of_legacy_state_and_never_overwrites_
 def test_learning_status_is_admin_only(chat):
     _, _, _ = chat(STANDARD)
     assert TestClient(cp.app).get("/learning/status").status_code in (401, 403)
+
+
+# ── CR_LEARNING_FROZEN fails closed in the service: it learns only when told to ─────────────────────────────────────────
+@pytest.fixture
+def reads(monkeypatch):
+    """Every learned-state file the code under test tries to read."""
+    from context_runtime.learning import state as learned_state
+    seen, real = [], learned_state.read
+
+    def spy(path, **kw):
+        seen.append(str(path))
+        return real(path, **kw)
+    monkeypatch.setattr(learned_state, "read", spy)
+    return seen
+
+
+def _calibration_rows(state) -> int:
+    log = state / f"librechat_calib_log_{TENANT}.jsonl"
+    return len(log.read_text(encoding="utf-8").splitlines()) if log.exists() else 0
+
+
+@pytest.mark.parametrize("value", [None, "", "maybe", "2", "no"], ids=["unset", "empty", "garbage", "two", "no"])
+def test_learning_switch_unset_or_unrecognised_means_frozen(chat, fresh_quarantine, reads, value):
+    """The service learns only when CR_LEARNING_FROZEN is explicitly 0, false or off. Unset, or any other value, is frozen:
+    no learned file read, no calibration row, nothing persisted, even for a caller that may learn."""
+    env = {"CR_CALIBRATE": "1", "CR_QUALITY": "1"} | ({} if value is None else {"CR_LEARNING_FROZEN": value})
+    tenant, client, state = chat(env)                               # learned files on disk that would be read otherwise
+    before, before_estimator = _files(state), _estimator()
+    assert tenant.bandit.frozen is True and tenant.bandit.persist_path is None and tenant.fixed_strategy == DEFAULT
+    served = _converse(client)                                      # the test key may learn: the mode alone stops it
+    tenant.record_judgment(Q1, 0.9)                                 # a direct call is frozen too, not only requests
+    assert served == [DEFAULT.key] * 5
+    assert reads == [] and fresh_quarantine.quarantined() == []     # no learned file was even opened
+    assert _calibration_rows(state) == 0 and _observations(tenant) == 0
+    assert _files(state) == before and _estimator() == before_estimator
+    status = client.get("/learning/status").json()
+    assert status["learning_frozen"] is True and status["learning_mode"] == "frozen"
+    assert status["learning_mode_reason"].endswith("-> frozen (fail-closed)")
+
+
+@pytest.mark.parametrize("value", ["0", "false", "off", " OFF "])
+def test_learning_switch_explicitly_off_means_learning(chat, value):
+    tenant, client, state = chat({"CR_LEARNING_FROZEN": value, "CR_CALIBRATE": "1", "CR_QUALITY": "1"}, seed=False)
+    assert tenant.bandit.frozen is False and tenant.fixed_strategy is None and tenant.bandit.persist_path
+    _converse(client)
+    assert _observations(tenant) > 0 and _calibration_rows(state) > 0
+    assert f"librechat_bandit_{TENANT}.json" in _files(state)       # persisted
+    status = client.get("/learning/status").json()
+    assert status["learning_frozen"] is False and status["learning_mode"] == "learning"
+    assert status["learning_mode_reason"] == f"CR_LEARNING_FROZEN={value.strip().lower()} -> learning"
+
+
+@pytest.mark.parametrize("value, reason", [
+    (None, "learning mode: frozen (CR_LEARNING_FROZEN unset -> frozen (fail-closed))"),
+    ("maybe", "learning mode: frozen (CR_LEARNING_FROZEN='maybe' is not recognised -> frozen (fail-closed))"),
+    ("0", "learning mode: learning (CR_LEARNING_FROZEN=0 -> learning)")])
+def test_the_learning_mode_is_logged_with_its_reason(monkeypatch, caplog, value, reason):
+    import logging
+    if value is None:
+        monkeypatch.delenv("CR_LEARNING_FROZEN", raising=False)
+    else:
+        monkeypatch.setenv("CR_LEARNING_FROZEN", value)
+    with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
+        cp._log_learning_mode()
+    assert [r.getMessage() for r in caplog.records if r.name == "context_runtime.learning"] == [reason]
+
+
+def test_the_module_fleet_and_vibexgen_follow_the_service_mode(monkeypatch):
+    """Every learner the service builds is given the mode explicitly, not left to the library's permissive default."""
+    import inspect
+    src = inspect.getsource(cp)
+    assert "frozen=_learning_mode()[0]" in src and "fleet.learning_frozen = _learning_mode()[0]" in src
+    from context_runtime.integrations.bandit import EpsilonGreedyBandit
+    monkeypatch.delenv("CR_LEARNING_FROZEN", raising=False)
+    assert cp._bandit_for(DEFAULT_STRATEGIES, "x.json", tenant="t").is_frozen               # service: fail closed
+    assert not EpsilonGreedyBandit(DEFAULT_STRATEGIES).is_frozen                           # library: as before
+    assert EpsilonGreedyBandit(DEFAULT_STRATEGIES, frozen=True).is_frozen                   # library: opt in

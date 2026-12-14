@@ -42,7 +42,13 @@ def request_learning(allowed: bool):
 def learning_frozen() -> bool:
     """True when nothing may be learned here: the process-wide kill switch is on (``CR_LEARNING_FROZEN=1``), or the work
     runs for a caller that is not authorized to change learned state (``request_learning(False)``). Every learner that
-    honours the switch reads it here, so they all agree on what "frozen" means."""
+    honours the switch reads it here, so they all agree on what "frozen" means.
+
+    For the library this is permissive on purpose: ``CR_LEARNING_FROZEN`` unset, or set to anything but ``1``/``true``/
+    ``yes``/``on``, means learning is on, so code that embeds a learner keeps learning as it always has. A process that
+    must fail closed does not rely on it: it decides itself and says so explicitly, with ``EpsilonGreedyBandit(...,
+    frozen=True)`` and ``request_learning(False)``. The control plane does that, and there an unset or unrecognised
+    ``CR_LEARNING_FROZEN`` means frozen (see ``control_plane/app.py`` ``_learning_mode``)."""
     import os
     if not _REQUEST_MAY_LEARN.get():
         return True
@@ -83,7 +89,8 @@ class EpsilonGreedyBandit:
 
     def __init__(self, arms: tuple, epsilon: float = 0.15, optimistic: float = 1.0,
                  seed: int = 0x9E3779B9, persist_path: str | None = None, discount: float = 0.0,
-                 ledger_max_bytes: int = 20_000_000, *, scope: dict | None = None, require_approved: bool = False):
+                 ledger_max_bytes: int = 20_000_000, *, scope: dict | None = None, require_approved: bool = False,
+                 frozen: bool = False):
         import threading
         self.arms = arms
         self.epsilon = epsilon
@@ -100,7 +107,9 @@ class EpsilonGreedyBandit:
         # stats dict lose updates or raise "dict changed size during iteration".
         self._lock = threading.Lock()
         self._save_lock = threading.Lock()   # serializes disk writes, off the stats lock
-        self.frozen = False                  # this instance's kill switch; CR_LEARNING_FROZEN=1 stops every instance
+        # this instance's kill switch; CR_LEARNING_FROZEN=1 stops every instance. ``frozen=True`` freezes it from the start,
+        # before its file is read, so nothing is written even once (a caller that decides learning itself passes it)
+        self.frozen = bool(frozen)
         self.refused_while_frozen = 0
         self.ledger_max_bytes = ledger_max_bytes
         self.ledger_errors = 0

@@ -26,12 +26,20 @@ changing the learners in between:
 An observation nobody attributed is recorded as `unattributed`. A policy learned before the ledger existed starts it as a
 baseline. The ledger is bounded (20 MB, then one older file; history restarts from a baseline).
 
-**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`): nothing is learned, nothing is explored and nothing is
+**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`, or `EpsilonGreedyBandit(..., frozen=True)` to freeze it
+before its file is read): nothing is learned, nothing is explored and nothing is
 written (no snapshot, no ledger entry); what was already learned still decides. To stop the learned values deciding, reset
 them. The switch also stops the quality ledger, the cost-model statistics, calibration rows and the chat tenant's passage
 judge; [chat-demo-learning-modes.md](chat-demo-learning-modes.md#what-the-kill-switch-stops) lists what it stops and what it
 leaves on. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
 default strategy instead and reads no learned file (see [chat-demo-learning-modes.md](chat-demo-learning-modes.md)).
+
+**Who decides the default.** For the library the switch is permissive, as it always was: `CR_LEARNING_FROZEN` unset, or
+anything but `1`/`true`/`yes`/`on`, means learning is on (`learning_frozen()`). A service that must fail closed decides
+itself and passes its decision explicitly (`frozen=True` on each learner it builds, `request_learning(False)` around the
+work it serves). The control plane does: it learns only when `CR_LEARNING_FROZEN` is explicitly `0`, `false` or `off`, and
+an unset or unrecognised value means frozen. A research or learning deployment of the control plane must therefore set
+`CR_LEARNING_FROZEN=0`.
 
 **Undo.** With the service stopped:
 

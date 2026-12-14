@@ -170,8 +170,10 @@ class AccessGate:
             return
         # Learning is authorized by the credential, not only by the learning switches: a read-only caller's request runs
         # as if learning were frozen, including the learning it queues (see _submit_learn).
+        # The service's own learning mode is applied here too, explicitly (_learning_mode: unset means frozen).
         from ..integrations.bandit import request_learning
-        with request_learning(access is not None and may_learn(credential_from_headers(headers))):
+        with request_learning(access is not None and may_learn(credential_from_headers(headers))
+                              and not _learning_mode()[0]):
             await self.app(scope, receive, send)
 
 
@@ -214,24 +216,48 @@ app.add_middleware(
 # declared diagnostic (CR_EXECUTION_MODE=diagnostic, with a written reason) comes up and is built without an
 # execution path — no tenants, so /up, /dispatch and /agent/run have nothing to fall back to.
 _FROZEN_POLICIES = ("learned", "default")
+_LEARNING_ON = ("0", "false", "off")
+_FROZEN_VALUES = ("1", "true", "yes", "on")
+
+
+def _learning_mode() -> tuple[bool, str]:
+    """(frozen, why) for this service. It learns only when CR_LEARNING_FROZEN is explicitly 0, false or off; unset, or a
+    value it does not recognise, means frozen: a missing or mistyped setting fails closed. The service passes this to every
+    learner it builds and every request it serves instead of relying on the library's permissive default."""
+    raw = os.environ.get("CR_LEARNING_FROZEN")
+    value = (raw or "").strip().lower()
+    if not value:
+        return True, "CR_LEARNING_FROZEN unset -> frozen (fail-closed)"
+    if value in _LEARNING_ON:
+        return False, f"CR_LEARNING_FROZEN={value} -> learning"
+    if value in _FROZEN_VALUES:
+        return True, f"CR_LEARNING_FROZEN={value} -> frozen"
+    return True, f"CR_LEARNING_FROZEN={raw!r} is not recognised -> frozen (fail-closed)"
 
 
 def _frozen_serves_default() -> bool:
     """True while learning is frozen and the fixed default decides: no learned file is read or written (see the learning
     modes further down, and docs/chat-demo-learning-modes.md). CR_FROZEN_POLICY unset means `default`: a missing setting
     fails closed. Serving learned state while frozen is an explicit `CR_FROZEN_POLICY=learned`."""
-    from ..integrations.bandit import learning_frozen
     policy = os.getenv("CR_FROZEN_POLICY", "").strip().lower() or "default"
     if policy not in _FROZEN_POLICIES:
         raise RuntimeError(f"CR_FROZEN_POLICY must be one of {', '.join(_FROZEN_POLICIES)}, not {policy!r}")
-    return learning_frozen() and policy == "default"
+    return _learning_mode()[0] and policy == "default"
+
+
+def _log_learning_mode() -> None:
+    import logging
+    frozen, why = _learning_mode()
+    logging.getLogger("context_runtime.learning").warning("learning mode: %s (%s)", "frozen" if frozen else "learning", why)
 
 
 fleet = _build()
 # The learning mode is decided before any tenant is stood up: the module tenants read (or do not read) their learned files
 # when they are built, so it must be set on the fleet first.
+_log_learning_mode()   # once, at start-up
 fleet.learned_state = not _frozen_serves_default()
 fleet.require_approved_state = True   # a module tenant loads only an approved learned-state file of its scope
+fleet.learning_frozen = _learning_mode()[0]
 if fleet.privileged:
     fleet.up()  # (b) stand up every module as a Context Runtime tenant → deployed
 # Hermes 0.17 inbound chatops gateway — daemon thread, started only if a channel
@@ -1392,7 +1418,10 @@ if _flag("CR_DIVER"):
 
 
 # ── Learning modes for the chat tenants (docs/chat-demo-learning-modes.md) ──
-# CR_LEARNING_FROZEN=1 stops every learned value the chat tenants feed (bandit, quality ledger, cost-model statistics).
+# CR_LEARNING_FROZEN fails closed here: the service learns only when it is explicitly 0, false or off. Unset, or any other
+# value, means frozen, which stops every learned value the chat tenants feed (bandit, quality ledger, calibration rows,
+# cost-model statistics). The service does not rely on the library's default (learning_frozen(), which is permissive for
+# embedding code): it passes its mode explicitly, to every learner it builds (frozen=) and to every request it serves.
 # CR_FROZEN_POLICY says what decides while it is on: `default` (also when unset: a missing setting fails closed) serves
 # the declared default retrieval strategy and reads no learned state at all (no bandit policy, no quality ledger, no
 # calibration map), so files left by earlier learning neither decide nor change; `learned` serves what was learned and an
@@ -1410,22 +1439,21 @@ def _bandit_for(arms, name: str, *, tenant: str, epsilon: float = 0.12):
     """A learner for a persisted policy in this service. Only an operator-approved, versioned learned-state file of this
     tenant's scope is loaded (learning/state.py); anything else under ``name`` (files written before the versioned header
     existed, another tenant's, unapproved ones) is quarantined: left in place, not loaded, never written over, reported in
-    the log and counted in /health."""
+    the log and counted by /learning/status. It is frozen from the start unless this service learns (_learning_mode)."""
     from ..integrations.bandit import EpsilonGreedyBandit
     return EpsilonGreedyBandit(arms, epsilon=epsilon, persist_path=_learned_state_file(name), scope={"tenant": tenant},
-                               require_approved=True)
+                               require_approved=True, frozen=_learning_mode()[0])
 
 
 def _fixed_strategy(strategies, bandit=None, quality_ledger=None) -> _RetrievalStrategy | None:
     """The strategy served while frozen with CR_FROZEN_POLICY=default: the declared default (hybrid, k=5, no rerank). Also
     while frozen with CR_FROZEN_POLICY=learned when no approved learned state was loaded (none on disk, or only quarantined
     files): learning was asked to decide without valid, approved state, so the fixed default does, and the log says so."""
-    from ..integrations.bandit import learning_frozen
     default = _RetrievalStrategy()
     default = default if default in strategies else strategies[0]
     if _frozen_serves_default():
         return default
-    if learning_frozen() and bandit is not None and not bandit.loaded and not getattr(quality_ledger, "loaded", False):
+    if _learning_mode()[0] and bandit is not None and not bandit.loaded and not getattr(quality_ledger, "loaded", False):
         import logging
         logging.getLogger("context_runtime.learning").warning(
             "CR_FROZEN_POLICY=learned but no approved learned state was loaded for %s (%s); serving the fixed default "
@@ -1913,13 +1941,13 @@ def learning_status() -> dict:
     """What learned state this service uses: the learning mode, each chat tenant's state (loaded, quarantined, or the fixed
     default served), and every learned-state file it found and quarantined (not loaded, left in place, never written over),
     with the reason and a count. Admin only: it names files in the state directory."""
-    from ..integrations.bandit import learning_frozen
     from ..learning.state import quarantined
     files = quarantined()
+    frozen, why = _learning_mode()
     tenants = {tid: {"loaded": bool(getattr(t.bandit, "loaded", False)), "quarantined": getattr(t.bandit, "quarantined", None),
                      "fixed_strategy": t.fixed_strategy.key if t.fixed_strategy is not None else None}
                for tid, t in _TENANTS.items()}
-    return {"learning_frozen": learning_frozen(),
+    return {"learning_frozen": frozen, "learning_mode": "frozen" if frozen else "learning", "learning_mode_reason": why,
             "frozen_policy": os.getenv("CR_FROZEN_POLICY", "").strip().lower() or "default",
             "quarantined": len(files), "quarantined_files": files, "tenants": tenants}
 

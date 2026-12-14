@@ -75,7 +75,14 @@ def test_v1_chat_completion_streams_openai_deltas():
     assert "content" in first["choices"][0]["delta"]
 
 
-def test_shim_chat_is_self_learning():
+def test_shim_chat_is_self_learning(monkeypatch):
+    # The control plane learns only when told to (CR_LEARNING_FROZEN=0). Its chat tenant was built at import, when the
+    # setting was unset: frozen, serving the fixed default. Make it the tenant of a deployment started with learning on.
+    import context_runtime.control_plane.app as cp
+    monkeypatch.setenv("CR_LEARNING_FROZEN", "0")
+    for tenant in {id(t): t for t in (cp.librechat, *cp._TENANTS.values())}.values():
+        monkeypatch.setattr(tenant.bandit, "frozen", False)
+        monkeypatch.setattr(tenant, "fixed_strategy", None)
     _ingest_small_corpus()
     req = "steroid profile hormone results"
     for _ in range(12):
