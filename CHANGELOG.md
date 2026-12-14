@@ -25,6 +25,15 @@
   outside (0, 1]. `offpolicy_estimate(..., on_ineligible="refuse")` raises `IneligiblePropensity` instead of leaving such
   rows out. Records written before this change keep `p: null` and stay excluded; their probability is never
   reconstructed.
+- The learning kill switch (`CR_LEARNING_FROZEN=1`) now stops every learning path, not only the bandit's. Calibration rows
+  (`CR_CALIBRATE=1`) and the chat tenant's per-passage judge were gated only by the caller's credential, so a frozen tenant
+  serving the control-plane key still appended rows a calibration map is fit from. `CalibrationLog.append` now refuses
+  while frozen, and the tenant skips both. The cost-model statistics and graph-provider observations
+  (`HeuristicEstimator.observe`) stop too, also on `ContextRuntime.execute`. A frozen bandit writes nothing, its start-up
+  ledger entries included (`save()` and the baseline). The background learning job skips the judge while frozen unless
+  evaluation records are on. With `CR_FROZEN_POLICY=default` the vibexgen planner and the module fleet's tenants read no
+  learned file either; the mode is decided before the fleet stands its tenants up at start-up. What the switch leaves on (evaluation records, the cost-model statistics read for
+  `explain`/`simulate` intervals, operator reset and rollback, traces) is listed in `docs/chat-demo-learning-modes.md`.
 - The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
   Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
   They are now purged at least once an hour.

@@ -7,9 +7,9 @@ learns is not on it. Nothing here optimizes the optimizer, and nothing promotes 
 
 Two things the registry says plainly:
 
-* Most learners go through the shared bandit and so have its switch, reset, rollback and ledger. The cost model, pattern
-  memory and the zoning population governor have **no kill switch and no ledger**. The quality ledger has no ledger, but
-  `CR_LEARNING_FROZEN=1` stops it.
+* Most learners go through the shared bandit and so have its switch, reset, rollback and ledger. Pattern memory and the
+  zoning population governor have **no kill switch and no ledger**. The cost model and the quality ledger have no ledger,
+  but `CR_LEARNING_FROZEN=1` stops them.
 * `LearningAggregator` is the one learner whose set of arms is not fixed in code: an outcome event naming an unknown plan
   shape adds it. Whoever can publish to its bus can add an arm.
 
@@ -26,9 +26,11 @@ changing the learners in between:
 An observation nobody attributed is recorded as `unattributed`. A policy learned before the ledger existed starts it as a
 baseline. The ledger is bounded (20 MB, then one older file; history restarts from a baseline).
 
-**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`): nothing is learned and nothing is explored; what was already
-learned still decides. To stop the learned values deciding, reset them. A frozen chat tenant (`LibreChatTenant`) also stops
-feeding its quality ledger and the cost-model statistics. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
+**Stop.** `CR_LEARNING_FROZEN=1` (or `bandit.frozen = True`): nothing is learned, nothing is explored and nothing is
+written (no snapshot, no ledger entry); what was already learned still decides. To stop the learned values deciding, reset
+them. The switch also stops the quality ledger, the cost-model statistics, calibration rows and the chat tenant's passage
+judge; [chat-demo-learning-modes.md](chat-demo-learning-modes.md#what-the-kill-switch-stops) lists what it stops and what it
+leaves on. In the control plane, `CR_FROZEN_POLICY=default` serves a fixed
 default strategy instead and reads no learned file (see [chat-demo-learning-modes.md](chat-demo-learning-modes.md)).
 
 **Undo.** With the service stopped:

@@ -214,6 +214,8 @@ class EpsilonGreedyBandit:
                 pass
             return
         self._seq = entries[-1]["seq"] if entries else 0
+        if self.is_frozen:
+            return                         # frozen: nothing is written, the ledger included (it is reconciled once learning resumes)
         if self._set_aside_reason and entries and not self._persist_blocked:
             self._seq += 1                 # the policy restarted blank: the history says so, or it would no longer reproduce it
             self._append({"seq": self._seq, "op": "reset", "ctx": None,
@@ -353,7 +355,10 @@ class EpsilonGreedyBandit:
                          self.persist_path, why)
 
     def save(self) -> None:
+        """Write the policy to its file. Nothing is written while learning is frozen: what was learned stays on disk as it was."""
         import json
+        if self.is_frozen:
+            return
         with self._lock:
             snapshot = json.dumps(self.stats) if self.persist_path else None
         if snapshot is not None:

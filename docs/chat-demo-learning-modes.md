@@ -62,7 +62,7 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 
 | Variable | Default in code | Effect |
 |---|---|---|
-| `CR_LEARNING_FROZEN` | off | The kill switch. When it is on, the bandit learns nothing and explores nothing. A frozen chat tenant also leaves its quality ledger and the cost-model statistics untouched, and `QualityLedger.observe` refuses anywhere in the process. |
+| `CR_LEARNING_FROZEN` | off | The kill switch. When it is on, nothing in the process learns, explores or writes learned state; see [What the kill switch stops](#what-the-kill-switch-stops) for the full list and the records it deliberately leaves on. |
 | `CR_FROZEN_POLICY` | `learned` | What decides while frozen. `learned` serves what earlier learning saved in the state directory. `default` serves the declared default strategy (`hybrid`, k=5, no rerank) and reads no learned file: no bandit policy, no quality ledger, no calibration map. It has no effect while learning is on. |
 | `CR_QUALITY_ROUTING` | off | Route on the quality ledger instead of the bandit. |
 | `CR_LLM_JUDGE` | off | Use an LLM judge for the reward. The request and the retrieved context are sent to the judge model. |
@@ -76,6 +76,34 @@ if `CR_ABSTAIN_THRESHOLD` is set, whether the tenant abstains.
 | `CONTEXT_RUNTIME_HOME` | platform state directory | The state directory. The chat compose file sets it from `CR_STATE_DIR` (default `/data`). |
 
 All of these are read once, at start-up. A change needs a restart of the control plane.
+
+## What the kill switch stops
+
+`CR_LEARNING_FROZEN=1` applies to every learner in the process, and so does a request made with a credential that may
+not learn. While it is on:
+
+- **No learning.** No bandit update (chat tenants, the vibexgen planner, the module fleet, `BanditOptimizer`), no
+  quality-ledger observation, no cost-model statistics and no graph-provider observations (`HeuristicEstimator.observe`,
+  on the chat path and in `ContextRuntime.execute`). Each refusal is counted where the learner keeps a counter
+  (`refused_while_frozen`).
+- **No exploration.** Every selector serves what its mode selects without a random draw.
+- **No learning input.** No calibration rows (`CalibrationLog.append` refuses) and no per-passage judge. The background
+  judge does not run either, unless evaluation records are on (below).
+- **No persistence.** A frozen bandit writes no policy snapshot and no ledger entry, at start-up included.
+- **No learned state read, with `CR_FROZEN_POLICY=default`.** No chat policy, quality ledger or calibration map, and no
+  vibexgen or module-fleet policy: those start unlearned. With `CR_FROZEN_POLICY=learned` the saved policies are read
+  because that setting asks for them to decide.
+
+It deliberately leaves these on:
+
+- **Evaluation records** (`CR_DECISION_LOG=1`): decision and outcome records, described under shadow evaluation. They are
+  records, not learned state; nothing reads them back. To give an outcome its reward the judge still runs (the local
+  heuristic unless `CR_LLM_JUDGE=1`).
+- **Reading the cost-model statistics** at start-up. They only widen or narrow `explain`/`simulate` intervals and never
+  choose a plan or a strategy.
+- **Operator corrections**: `python -m context_runtime.learning.admin reset|rollback ... --apply` names who asked and is
+  recorded in the ledger. They are not learning.
+- **Traces** (`trace_dir`, exporters): operational telemetry of what ran.
 
 ## Standard (the default)
 
