@@ -127,12 +127,44 @@ def test_frozen_runtime_inspection_says_it_would_not_explore(tmp_path, monkeypat
     assert rt.decide(GOALS[1]).chosen == rt.plan(GOALS[1]).chosen  # frozen: what is shown is what is served
 
 
-def test_static_optimizer_plan_is_unchanged():
-    """The default (knapsack) runtime has no learner: plan() is the decision, and is still cached as one."""
+def test_static_optimizer_inspection_writes_no_plan_cache_entry():
+    """The default (knapsack) runtime has no learner, so plan() shows what decide() serves. Inspection still writes
+    nothing: only a decision is cached, and an inspection may read what a decision cached."""
     rt = ContextRuntime.default(DOCS)
-    first = rt.plan(GOALS[0])
-    assert rt.plan(GOALS[0]).cache == "hit" and rt.decide(GOALS[0]).chosen == first.chosen
-    assert "bandit" not in first.extra
+    for g in GOALS:
+        first = rt.plan(g)
+        rt.explain(g)
+        rt.simulate(g)
+        assert rt.plan(g).cache != "hit" and "bandit" not in first.extra
+    assert rt.plan_cache._store == {}
+    shown = rt.plan(GOALS[0])
+    assert rt.decide(GOALS[0]).chosen == shown.chosen               # no learner: what is shown is what is served
+    assert len(rt.plan_cache._store) == 1 and rt.plan(GOALS[0]).cache == "hit"
+    store = dict(rt.plan_cache._store)
+    rt.plan(GOALS[0]), rt.explain(GOALS[0]), rt.simulate(GOALS[0])
+    assert rt.plan_cache._store == store
+
+
+def test_learning_from_an_inspection_plan_is_refused(tmp_path):
+    """plan() -> build_context -> execute on a learning runtime would credit a reward to an arm the policy never drew.
+    It is refused before anything runs; a plan from decide() learns as before."""
+    import pytest
+
+    from context_runtime.optimizer.online import NotADecision
+    rt, store, home = _runtime(tmp_path, "rt")
+    goal = GOALS[0]
+    inspected = rt.plan(goal)
+    before = _runtime_state(rt, store, home)
+    with pytest.raises(NotADecision):
+        rt.execute(rt.build_context(inspected, rt._coerce_goal(goal, None, None)))
+    with pytest.raises(NotADecision):
+        rt.optimizer.learn_from_plan(inspected, 1.0)
+    assert _runtime_state(rt, store, home) == before
+    rt.execute(rt.build_context(inspected, rt._coerce_goal(goal, None, None)), learn=False)   # measuring only: allowed
+    assert _runtime_state(rt, store, home) == before
+    decided = rt.decide(goal)
+    rt.execute(rt.build_context(decided, rt._coerce_goal(goal, None, None)))
+    assert _runtime_state(rt, store, home) != before
 
 
 def test_bandit_reads_create_nothing():
@@ -179,6 +211,7 @@ def _tenant_state(t: LibreChatTenant, extra: dict) -> str:
     return json.dumps({
         "stats": t.bandit.stats, "rng": t.bandit._rng, "refused": t.bandit.refused_while_frozen, "seq": t.bandit._seq,
         "quality": q._m, "decisions": extra["store"].records(), "pending": sorted(t._pending), "last": sorted(t._last),
+        "plan_cache": sorted(repr(k) for k in getattr(t.runtime.plan_cache, "_store", {})),
         "files": {k: v.decode("utf-8", "replace") for k, v in _files(extra["home"]).items()},
     }, sort_keys=True, default=str)
 
@@ -196,7 +229,7 @@ def _chat(t: LibreChatTenant, n: int) -> list:
 def _inspect_tenant(t: LibreChatTenant, times: int = 10) -> list:
     out = []
     for _ in range(times):
-        for g in GOALS:
+        for g in (*GOALS, "Which schema change was never asked about?"):     # also a goal no turn has served
             out.append(t.explain(g))
             t.compare(g)
             t.suggest(g)

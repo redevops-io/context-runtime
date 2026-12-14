@@ -191,7 +191,7 @@ class ContextRuntimeSkillStore:
     def assembled_context(self, query: str, limit: int = 5) -> str:
         """The richer integration: a citation-numbered, budget-bounded context block to
         inject into the worker prompt (replaces the plain skill_hint string)."""
-        plan = self.runtime.plan(Goal(text=query))
+        plan = self.runtime.decide(Goal(text=query))      # served: a decision, not an inspection
         ctx = self.runtime.build_context(plan, Goal(text=query))
         return ctx.assembled_text
 

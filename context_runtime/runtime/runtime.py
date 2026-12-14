@@ -17,6 +17,7 @@ from ..execution import graph as graphmod
 from ..observability import traces
 from ..learning.reward import DefaultReward
 from ..optimizer.knapsack import KnapsackOptimizer
+from ..optimizer.online import NotADecision, is_inspection
 from ..plancache.cache import NullPlanCache, SnapshotPlanCache, build_key
 from ..planner.candidates import RuleCandidateGenerator
 from ..planner import representations
@@ -290,8 +291,8 @@ class ContextRuntime:
         cached = self.plan_cache.get(key)
         if cached is not None and self._may_replay(cached, plan, g):
             return replace(cached, cache="hit")
-        if not (inspect and getattr(self.optimizer, "preview", None) is not None):
-            self.plan_cache.put(key, plan)       # an inspection's hypothetical plan is never cached as a decision
+        if not inspect:
+            self.plan_cache.put(key, plan)       # an inspection writes nothing, the plan cache included: only a decision is cached
         return plan
 
     @staticmethod
@@ -489,6 +490,10 @@ class ContextRuntime:
     def execute(self, ctx: BuiltContext, goal: Goal | None = None, *, as_of=None, learn: bool = True) -> RunResult:
         """Run a built context. ``learn=False`` (EXPLAIN ANALYZE) runs it without recording anything learned from it: no
         cost-model observation and no reward to the online optimizer."""
+        if learn and self.learning and hasattr(self.optimizer, "learn_from_plan") and is_inspection(ctx.plan):
+            raise NotADecision("this plan came from plan() (or explain/simulate), which inspects and decides nothing: no "
+                               "draw, no decision record. Executing it with learning on would credit a reward to an arm the "
+                               "policy never chose. Build the context from decide() (or call run()), or pass learn=False.")
         tb = traces.TraceBuilder(ctx.plan.id, goal.text if goal else ctx.plan.intent.normalized)
         self._trace_graph(ctx, tb)
         if ctx.limitation is not None:      # typed limitation: no model call, no prose answer

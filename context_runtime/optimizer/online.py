@@ -79,6 +79,17 @@ def plan_key(candidate: Candidate) -> str:
     return f"{method}:{candidate.model_tier}"
 
 
+class NotADecision(ValueError):
+    """Learning was asked of a plan that was only inspected (``plan``/``explain``/``simulate``), not decided."""
+
+
+def is_inspection(plan: Plan) -> bool:
+    """True for a plan an online optimizer previewed (``extra["bandit"]["executed"] is False``): it shows what would be
+    served and records no decision, so nothing may be learned from it."""
+    b = (getattr(plan, "extra", None) or {}).get("bandit")
+    return isinstance(b, dict) and b.get("executed") is False
+
+
 class BanditOptimizer:
     """A CostOptimizer that selects online. ``score`` is identical to the cost optimizer (estimate +
     hard/policy feasibility); ``select`` runs a subset-aware ε-greedy over the *feasible* candidates."""
@@ -304,7 +315,12 @@ class BanditOptimizer:
         self.bandit.update(context, _Arm(key), reward)
 
     def learn_from_plan(self, plan: Plan, reward: float) -> None:
-        """Convenience: learn using the (context, arm) recorded in ``plan.extra['bandit']``."""
+        """Convenience: learn using the (context, arm) recorded in ``plan.extra['bandit']``. A plan from ``preview`` (what
+        ``ContextRuntime.plan``/``explain``/``simulate`` return) is refused with ``NotADecision``: the policy did not choose
+        it, so a reward for it is not evidence about the policy's choice. Learn from a plan ``decide()`` returned."""
+        if is_inspection(plan):
+            raise NotADecision("an inspection plan (executed: False) was not chosen by the policy and is never learned from; "
+                               "use a plan from decide() or run()")
         b = (plan.extra or {}).get("bandit")
         if b:
             self.learn(b["context"], b["arm"], reward)

@@ -45,7 +45,9 @@ an unset or unrecognised value means frozen. A research or learning deployment o
 `suggest` and `policy`, change nothing a learner holds: no random draw, no exploration counter, no learned value or
 context entry, no calibration row, no decision record. They show the arm the current policy would serve without
 exploring (`bandit.greedy`, `BanditOptimizer.preview`) and label it as not executed; the other candidates are alternatives,
-"not executed". The real decision is `ContextRuntime.decide` (used by `run`) and the tenant's `retrieve`.
+"not executed". They write no plan-cache entry either. The real decision is `ContextRuntime.decide` (used by `run`) and the
+tenant's `retrieve`. A plan from `plan()` is never learned from: `execute` on a learning runtime and
+`BanditOptimizer.learn_from_plan` refuse it with `NotADecision`, so code that executes a plan must take it from `decide()`.
 `tests/test_readonly_inspection.py` checks every piece of learner state byte for byte before and after.
 
 **Undo.** With the service stopped:

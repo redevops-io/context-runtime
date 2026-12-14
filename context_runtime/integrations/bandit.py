@@ -163,10 +163,7 @@ class EpsilonGreedyBandit:
         frozen = self.is_frozen
         with self._lock:
             arms = self._ctx(ctx)
-            # among the DECLARED arms only: a persisted file may still name an arm that has since been removed (or never
-            # existed). Ranking it made select() raise as soon as its mean was the highest.
-            declared = {a.key for a in self.arms}
-            best = max((k for k in arms if k in declared), key=lambda k: arms[k][1])
+            best = self._greedy_key(arms)
             greedy = next(a for a in self.arms if a.key == best)
             m = len(self.arms)
             if not frozen and self._rand() < self.epsilon:
@@ -412,12 +409,17 @@ class EpsilonGreedyBandit:
         counts as ``optimistic``), ties going to the same arm ``select`` would take. Read only: no random draw, no context
         created, nothing counted. This is what an inspection path (EXPLAIN, a dry run) reports."""
         with self._lock:
-            known = self.stats.get(ctx, {})
-            declared = {a.key for a in self.arms}
-            # the order select() ranks in: the context's keys as stored, then declared arms it has not seen yet
-            order = [k for k in known if k in declared] + [a.key for a in self.arms if a.key not in known]
-            best = max(order, key=lambda k: known[k][1] if k in known else self.optimistic)
+            best = self._greedy_key(self.stats.get(ctx, {}))
             return next(a for a in self.arms if a.key == best)
+
+    def _greedy_key(self, known: dict) -> str:
+        """The one ranking rule ``choose`` and ``greedy`` share: the declared arm with the highest learned mean (an arm not
+        yet in ``known`` counts as ``optimistic``), ties going to the first in the context's stored order, then declared
+        order. Only DECLARED arms rank: a persisted file may still name an arm that has since been removed (or never
+        existed), and ranking it made select() raise as soon as its mean was the highest."""
+        declared = {a.key for a in self.arms}
+        order = [k for k in known if k in declared] + [a.key for a in self.arms if a.key not in known]
+        return max(order, key=lambda k: known[k][1] if k in known else self.optimistic)
 
     def value(self, ctx: str, arm_key: str) -> tuple[int, float]:
         """(observations, mean) for one arm in one context; a declared arm never observed there is ``(0, optimistic)``.

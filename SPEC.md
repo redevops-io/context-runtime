@@ -670,7 +670,10 @@ policy, labelled `extra["bandit"]["mode"] == "inspect"` and `executed: False`, w
 selection probability; every other candidate is a hypothetical alternative, "not
 executed". `decide` is the real decision: it may explore and is what a decision log
 records. `explain(analyze=True)` executes the plan to measure it and learns nothing from
-that run. With a static optimizer `plan` and `decide` return the same plan.
+that run. Inspection writes no plan-cache entry either; only `decide` caches. With a static
+optimizer `plan` and `decide` choose the same plan. A plan from `plan` is never learned
+from: `execute` with learning on refuses it (`NotADecision`), as does
+`learn_from_plan`; execute a plan from `decide`.
 
 `RunResult` MUST expose `.answer: str`, `.trace: Trace`, `.plan: Plan`,
 `.citations: tuple[str,...]`, `.cost_usd: float`. `run` is `decide → build_context →
