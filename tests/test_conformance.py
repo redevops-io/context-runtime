@@ -136,9 +136,10 @@ def test_plan_cache_is_deterministic_replay_by_default(rt):
     # pinned evidence identity), not the v0.1 always-miss stub. The v0.1 NullPlanCache stays available.
     from context_runtime.plancache.cache import SnapshotPlanCache, NullPlanCache
     assert isinstance(rt.plan_cache, SnapshotPlanCache)
-    p1 = rt.plan("Explain why deployment X failed")
+    p1 = rt.decide("Explain why deployment X failed")
     assert p1.cache in ("miss", "bypass")
-    p2 = rt.plan("Explain why deployment X failed")   # same intent + same pinned sources → replay HIT
+    p2 = rt.decide("Explain why deployment X failed")   # same intent + same pinned sources → replay HIT
     assert p2.cache == "hit"
+    assert rt.plan("Explain why deployment X failed").cache == "hit"   # an inspection reads the decision it would replay
     # the v0.1 stub is still a valid injected cache (always miss)
     assert NullPlanCache().get(object()) is None       # type: ignore[arg-type]

@@ -1,9 +1,10 @@
-"""Cost estimators (SPEC §3, §3.1). v0.1 = heuristic; path → learned → neural.
+"""Cost estimators (SPEC §3, §3.1). Heuristic today; learned and neural estimators are planned.
 
 ``estimate()`` predicts the PlanScore fields for a candidate; ``observe()`` records
 estimate-vs-actual into the statistics store (the trust layer); ``statistics()``
-exposes calibration. The learner that *consumes* observations to improve estimates is
-v0.3 — v0.1 just collects honestly.
+exposes calibration. No learner consumes the statistics store yet: ``estimate()`` does not
+read it. What does feed ``estimate()`` is measured stage latency from an optional
+``CostProfile`` and the observed cost of local ``graph.closure`` providers.
 """
 from __future__ import annotations
 
@@ -143,6 +144,12 @@ class HeuristicEstimator:
                                        exact=a.get("exact"), complete=a.get("complete"), hits=a.get("hits"))
 
     def observe(self, plan: Plan, trace: Trace) -> None:
+        """Record estimate-versus-actual for one executed plan. Nothing is recorded while learning is frozen
+        (``CR_LEARNING_FROZEN=1``, or a caller that may not learn): the statistics and the graph-provider observations are
+        learned values, and the graph observations feed the estimate used in planning."""
+        from ..integrations.bandit import learning_frozen
+        if learning_frozen():
+            return
         self._observe_graph(plan, trace)
         est = plan.score
         self.stats.observe(

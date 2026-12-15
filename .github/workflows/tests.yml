@@ -35,6 +35,10 @@ jobs:
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow pytest-timeout
       - name: Install runtime-contracts (graph contracts) at the pinned revision
         run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
+      - name: redevops-rag without its model stack (the DIVER functional test)
+        # tests/test_diver_multihop.py runs DIVER over a stand-in embedder and a scripted reasoner: it needs redevops-rag's code
+        # and DuckDB, not sentence-transformers, torch or a model. The commit is the one the `rag` extra pins.
+        run: python -m pip install --no-deps "redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -101,6 +105,10 @@ jobs:
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
       - name: Install runtime-contracts (graph contracts) at the pinned revision
         run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
+      - name: redevops-rag without its model stack (the DIVER functional test)
+        # tests/test_diver_multihop.py runs DIVER over a stand-in embedder and a scripted reasoner: it needs redevops-rag's code
+        # and DuckDB, not sentence-transformers, torch or a model. The commit is the one the `rag` extra pins.
+        run: python -m pip install --no-deps "redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -155,6 +163,10 @@ jobs:
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
       - name: Install runtime-contracts (graph contracts) at the pinned revision
         run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
+      - name: redevops-rag without its model stack (the DIVER functional test)
+        # tests/test_diver_multihop.py runs DIVER over a stand-in embedder and a scripted reasoner: it needs redevops-rag's code
+        # and DuckDB, not sentence-transformers, torch or a model. The commit is the one the `rag` extra pins.
+        run: python -m pip install --no-deps "redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".
@@ -207,6 +219,10 @@ jobs:
         run: python -m pip install -e ".[dev,test,control-plane,duckdb]" numpy pillow
       - name: Install runtime-contracts (graph contracts) at the pinned revision
         run: python -m pip install "runtime-contracts @ git+https://github.com/redevops-io/runtime-contracts.git@${{ env.RUNTIME_CONTRACTS_REV }}"
+      - name: redevops-rag without its model stack (the DIVER functional test)
+        # tests/test_diver_multihop.py runs DIVER over a stand-in embedder and a scripted reasoner: it needs redevops-rag's code
+        # and DuckDB, not sentence-transformers, torch or a model. The commit is the one the `rag` extra pins.
+        run: python -m pip install --no-deps "redevops-rag @ git+https://github.com/redevops-io/redevops-rag.git@3a6c25379b93d81124ffc80ca459ff324685f18c"
       - name: Optional vector stack (fastembed, turbovec)
         # For tests/test_vector_parity.py. If either wheel cannot be installed on this runner the step is reported
         # but not fatal, and the tests that need it skip with "UNVERIFIED on this platform".

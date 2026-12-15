@@ -41,6 +41,7 @@ def test_snapshot_distributes_learning_to_a_replica():
     agg = LearningAggregator(canonical)
     for i in range(3):
         bus.publish("outcomes", OutcomeEvent(context="mh", arm="graph:cheap", reward=0.9, seq=i + 1))
+    bus.publish("outcomes", OutcomeEvent(context="mh", arm="hybrid:cheap", reward=0.2, seq=4))
     agg.drain(bus)
     agg.publish(bus, "snapshots")
 

@@ -156,13 +156,13 @@ PlanScore.total =
   configured scale for the $ / seconds terms). Normalization is REQUIRED — the terms
   have different units and an un-normalized sum is meaningless.
 - Weights `w_*` come from config (`costmodel.weights`), overridden per request by
-  `Constraints.weight_overrides`. Weights are themselves tunable offline (Optuna).
+  `Constraints.weight_overrides`. Weights may be tuned offline (an Optuna tuner is planned, not implemented).
 - **Feasibility is separate.** `Constraints` numeric ceilings and boolean
   requirements define a hard-constraint set evaluated by `constraints/` and enforced
   by `optimizer/`. PlanScore only *ranks* the feasible set. A candidate that violates
   `max_cost_usd` is `feasible=False` and excluded regardless of its score.
-- The estimator behind these fields is the `costmodel/estimators.py` plugin: v0.1
-  heuristic, later learned/neural. Its outputs are the **only** thing the learning
+- The estimator behind these fields is the `costmodel/estimators.py` plugin: heuristic
+  today; learned/neural estimators are planned. Its outputs are the **only** thing the learning
   loop updates (§6.4).
 
 ### 3.1 Cost-model statistics (the trust layer)
@@ -587,6 +587,10 @@ The `(Plan, Trace)` pair is the bandit/BO training row. Feedback updates the
 optimizer or solver, which stay deterministic functions of those estimates. v0.1
 MUST persist `(Plan, Trace)` pairs even though the learner ships in v0.3.
 
+*Status (0.7.x): no learner consumes these pairs to update the estimators yet. The online learner
+that exists, `BanditOptimizer` (`optimizer/online.py`), keeps learned values per (intent bucket, plan)
+in the shared ε-greedy bandit and runs only when a runtime is built with `learning=True`.*
+
 ---
 
 ## 7. Plan-Cache key (seam 4)
@@ -646,7 +650,8 @@ class ContextRuntime(Protocol):
     def from_config(cls, path: str) -> "ContextRuntime": ...
 
     def run(self, goal: str | Goal, *, sources=..., constraints=...) -> "RunResult": ...
-    def plan(self, goal, *, sources=..., constraints=...) -> Plan: ...
+    def plan(self, goal, *, sources=..., constraints=...) -> Plan: ...      # read only: what would be served
+    def decide(self, goal, *, sources=..., constraints=...) -> Plan: ...    # the decision run() executes
     def build_context(self, plan: Plan) -> "BuiltContext": ...   # → ExecutionGraph + assembled ctx
     def execute(self, ctx_or_graph) -> "RunResult": ...
     def verify(self, result: "RunResult") -> "RunResult": ...
@@ -654,12 +659,24 @@ class ContextRuntime(Protocol):
     def simulate(self, goal, *, sources=..., constraints=...) -> Simulation: ...   # plan, never execute
 ```
 
-`explain` and `simulate` are both **non-executing** (they call `plan()`, not
-`execute()`) and share its determinism guarantee. `explain` is for debugging a plan;
+`explain` and `simulate` are both **non-executing** (they plan, they do not call
+`execute()`) and share `plan()`'s determinism guarantee. `explain` is for debugging a plan;
 `simulate` is for forecasting its envelope.
 
+**Inspection is read only.** `plan`, `explain` and `simulate` change no learner state: no
+random draw, no exploration counter, no learned value, no calibration row, no decision
+record. With an online optimizer they report the greedy candidate under the current
+policy, labelled `extra["bandit"]["mode"] == "inspect"` and `executed: False`, with no
+selection probability; every other candidate is a hypothetical alternative, "not
+executed". `decide` is the real decision: it may explore and is what a decision log
+records. `explain(analyze=True)` executes the plan to measure it and learns nothing from
+that run. Inspection writes no plan-cache entry either; only `decide` caches. With a static
+optimizer `plan` and `decide` choose the same plan. A plan from `plan` is never learned
+from: `execute` with learning on refuses it (`NotADecision`), as does
+`learn_from_plan`; execute a plan from `decide`.
+
 `RunResult` MUST expose `.answer: str`, `.trace: Trace`, `.plan: Plan`,
-`.citations: tuple[str,...]`, `.cost_usd: float`. `run` is `plan → build_context →
+`.citations: tuple[str,...]`, `.cost_usd: float`. `run` is `decide → build_context →
 execute → verify` composed; the granular methods exist for inspection and reuse.
 
 **Determinism.** `plan(goal)` MUST be a pure function of `(goal, config, source

@@ -9,7 +9,7 @@ selection probabilities (off-policy). This script shows all three, deterministic
 """
 from __future__ import annotations
 
-from context_runtime.optimizer.online import BanditOptimizer, offpolicy_values
+from context_runtime.optimizer.online import P_BASIS, BanditOptimizer, offpolicy_values
 from context_runtime.types import Candidate, Goal, PlanScore, StepSpec
 
 
@@ -51,9 +51,9 @@ def main():
 
     # 3) Off-policy (Tier 1): evaluate arms purely from logged executions, no live run.
     logs = [
-        {"context": "multi_hop", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.85},
-        {"context": "multi_hop", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.85},
-        {"context": "multi_hop", "arm": "graph:cheap", "reward": 0.9, "p": 0.15},   # rarely explored
+        {"context": "multi_hop", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.85, "p_basis": P_BASIS},
+        {"context": "multi_hop", "arm": "hybrid:cheap", "reward": 0.3, "p": 0.85, "p_basis": P_BASIS},
+        {"context": "multi_hop", "arm": "graph:cheap", "reward": 0.9, "p": 0.15, "p_basis": P_BASIS},  # rarely explored
     ]
     vals = offpolicy_values(logs)["multi_hop"]
     print("\nOff-policy value estimate (IPS over logged selection probabilities):")

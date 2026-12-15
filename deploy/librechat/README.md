@@ -7,6 +7,10 @@ upstream model or from the context), then **judges the retrieval quality and lea
 the best strategy for that kind of request. The benchmark is retrieval quality vs. the
 user request — exactly the fleet pattern, with LibreChat as the tenant.
 
+Learning happens only when the control plane runs with learning on and the caller's credential may
+learn. A read-only tenant key, `CR_LEARNING_FROZEN=1`, or the standard mode serves without learning;
+see [docs/chat-demo-learning-modes.md](../../docs/chat-demo-learning-modes.md).
+
 ## How it fits together
 
 ```

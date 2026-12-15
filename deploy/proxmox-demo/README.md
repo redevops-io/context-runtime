@@ -5,6 +5,9 @@ Query Board** panel) in **no-login guest mode**, plus the Context Runtime contro
 serving **three corpus-scoped models** from one process (multi-tenant, `CR_TENANTS`) — all
 fronted by one Caddy so the browser talks to a single origin.
 
+Public description: **Adaptive RAG — governed retrieval with optional feedback-driven learning.**
+By default nothing adapts online (the standard mode below); learning is an explicit research opt-in.
+
 | Model (dropdown) | Corpus | Public source |
 |---|---|---|
 | Context Runtime · FinanceBench | real SEC 10-K pages (`/corpus`) | Patronus AI FinanceBench |
@@ -97,7 +100,8 @@ curl -s localhost:8092/librechat/compare -H 'content-type: application/json' \
 - The control plane image installs `fastembed` (CPU MiniLM, no torch); ~a few GB RAM total
   with LibreChat + mongo. Fits alongside the agentic-os stack.
 - The three models are served by ONE control plane via `CR_TENANTS` (no second container).
-  Each corpus is its own tenant with its own learned policy + Query Board. Add/remove a model
+  Each corpus is its own tenant with its own retrieval policy and Query Board. The policy is fixed in the default
+  (standard) mode and learned only in adaptive research mode. Add/remove a model
   by editing `CR_TENANTS` (`id=/path` for a single corpus, `id=shards(a:/p1,b:/p2)` for a
   coverage-routed mix) — no code change.
 - Tenant access is bound server-side. `CR_TENANT_KEYS="key1=tenantA,tenantB;key2=*"` maps API keys
@@ -108,6 +112,17 @@ curl -s localhost:8092/librechat/compare -H 'content-type: application/json' \
   selection (default tenant) unless it is also listed in `CR_TENANT_KEYS`. In this compose file the proxy
   adds the demo tenant key (`CR_PUBLIC_READ_KEY=*`) to the public read and chat routes and does not forward
   the administrative ones.
+- **Learning mode.** The compose file defaults to the **standard** mode: learning is frozen
+  (`CR_LEARNING_FROZEN=1`), a fixed default retrieval strategy is served (`CR_FROZEN_POLICY=default`), quality routing
+  and the LLM judge are off, and no learned file already on the `cr_data` volume is read or changed. **Shadow
+  evaluation** adds `CR_DECISION_LOG=1` with a secret `CR_DECISION_LOG_SALT` (records only, no policy update).
+  **Adaptive research** is an explicit opt-in: `CR_QUALITY_ROUTING=1`, `CR_LLM_JUDGE=1`, `CR_LEARNING_FROZEN=0`. To start
+  research from a clean slate without deleting anything, set `CR_STATE_DIR` to a new directory on the volume. Learning
+  also needs a credential that may learn: the control-plane key, or a key listed in `CR_LEARNING_KEYS`. The public read
+  key is read-only in every mode, so research over the public chat means listing the key the proxy adds in
+  `CR_LEARNING_KEYS`, an explicit decision. Set these
+  in the rendered `.env` and recreate the `contextruntime` service. Details, what each mode reads and writes, and the
+  privacy rules for the records: [docs/chat-demo-learning-modes.md](../../docs/chat-demo-learning-modes.md).
 - Mixed-model routing cleanliness is tunable via `CR_ROUTE_MARGIN` (default `0.15`, coverage
   router). Lower = stricter single-domain routing if a borderline query leaks.
 - **Per-tenant cross-language** (`CR_TENANT_LANGS`, opt-in): lists the CORPUS language(s) to

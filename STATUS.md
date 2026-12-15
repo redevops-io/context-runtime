@@ -19,6 +19,25 @@ Last verification date: **2026-10-15**, commit `6e8aa19` on default branch `v4`,
 OR-Tools CP-SAT optimizer, full execution-graph shapes, semantic plan cache, mixture reasoners, neural cost
 model (see [ROADMAP.md](ROADMAP.md)). "Production runtime" is a **future** ROADMAP phase (v1.0), not a current state.
 
+Also not in the code: River or Vowpal Wabbit learners, Optuna tuning, a learned cost model, a shadow executor,
+windowed estimation, change-point or abrupt-shift detection, and exploration limited to novel contexts.
+
+## Learning and optimization: status by capability
+
+| Capability | Status | Where |
+|---|---|---|
+| Regex intent buckets and representation hints for planning | implemented, on by default | `planner/rules.py`, `planner/representations.py` |
+| Cost model `HeuristicEstimator` (hand-set priors) + `KnapsackOptimizer` | implemented, the default optimizer | `costmodel/estimators.py`, `optimizer/knapsack.py` |
+| Measured stage latency (`CostProfile`) in the estimate | implemented, used only when a profile is configured | `costmodel/profile.py`, `costmodel/estimators.py` |
+| Cost-model statistics (`StatisticsStore`) | implemented; recorded and shown by `explain`/`simulate`, not read by `estimate()` | `costmodel/statistics.py` |
+| Tabular ε-greedy bandit, context = intent-bucket string | implemented; off by default (`ContextRuntime(learning=False)`), and the chat tenants' learning mode is opt-in ([chat-demo-learning-modes.md](docs/chat-demo-learning-modes.md)) | `integrations/bandit.py`, `optimizer/online.py` |
+| Constant-step (discounted) updates | implemented, off by default (`discount=0`) | `integrations/bandit.py` |
+| Off-policy estimates (SNIPS) from logged probabilities | implemented as a library function; nothing gates promotion on it | `optimizer/online.py` (`offpolicy_estimate`) |
+| `select(shadow=True)` | labels an exploratory pick `shadow`; there is no shadow executor | `optimizer/online.py` |
+| Embeddings and community detection | implemented for retrieval only; they do not feed the learner's context | `adapters/store_semantic.py`, `adapters/store_community.py` |
+| Tenant reward tables and benchmark numbers | simulated (seeded simulators) | [BENCHMARKS.md](BENCHMARKS.md), [docs/evidence/](docs/evidence/) |
+| Context features, context clustering, embedding-keyed learning | not implemented | — |
+
 ## Limitations
 
 - All reward and benchmark numbers come from seeded simulators written by the same authors as the learner.

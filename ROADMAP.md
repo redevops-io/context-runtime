@@ -17,6 +17,12 @@ v0.5 + Policy Engine (OPA/Presidio)                       ← data-routing + app
 v1.0 Production runtime                                    ← SDK, OTel, dynamic plugins, ref server
 ```
 
+> **Status (0.7.x).** Version numbers here name phases, not releases. Not implemented yet: OR-Tools
+> CP-SAT, River and Vowpal Wabbit, Optuna tuning, and learned or neural cost estimators. The online
+> learner that shipped is the tabular ε-greedy bandit (`integrations/bandit.py`), keyed by the intent
+> bucket and used by `BanditOptimizer` when a runtime is built with `learning=True`. What has shipped:
+> [STATUS.md](STATUS.md) and [CHANGELOG.md](CHANGELOG.md).
+
 ---
 
 ## Cross-cutting: ships in v0.1, not later
@@ -106,7 +112,7 @@ cost-model statistics, however wide at first).
 **Goal:** decisions respect *interacting* hard constraints, context stops being
 isolated chunks, and identical questions stop re-planning.
 
-- `optimizer/cpsat.py` → **OR-Tools CP-SAT**, introduced exactly when ≥3 constraints
+- *(not implemented)* `optimizer/cpsat.py` → **OR-Tools CP-SAT**, introduced exactly when ≥3 constraints
   interact across a multi-step plan (cost ∧ latency ∧ privacy ∧ tokens). The
   `optimizer/knapsack.py` path remains the v0.1 fast lane for single-constraint cases.
 - `knowledge/graph_kuzu.py` → **Kùzu** Knowledge graph: `contains/derived_from/cites/
@@ -143,7 +149,8 @@ stops being a clever static planner and becomes a runtime that improves.
 - Learning loop:
   - **River (online contextual bandit)** — per-request "which retrieval / which
     model" decisions, learning from streaming feedback. (Vowpal Wabbit if scale.)
-  - **Optuna (offline batch)** — global params: `top_k`, reranker threshold,
+    *Not implemented; the tabular ε-greedy bandit stands in for it.*
+  - **Optuna (offline batch)** — *not implemented* — global params: `top_k`, reranker threshold,
     compression ratio, parallel workers.
   - Feedback closes onto the **cost model's estimates** (not the solver).
 - Cost-model **statistics mature**: enough samples accumulate that calibration is
@@ -206,7 +213,7 @@ prod`, and `local_model_for_sensitive_docs` are enforced, not advisory.
 - Full benchmark suite (plan §11 + Developer-Time/LOC): retrieval accuracy, answer
   correctness, citation accuracy, token reduction, latency, cost, lost-in-the-middle,
   stale detection, reproducibility, verification effectiveness, **LOC eliminated**
-- `costmodel/estimators.py` path from heuristic → learned → neural (like PG statistics)
+- `costmodel/estimators.py` path from heuristic → learned → neural (like PG statistics); heuristic today
 - Reference server + full docs (concepts / tutorials / api_reference)
 - Ray Tune for distributed optimization experiments (if needed at scale)
 

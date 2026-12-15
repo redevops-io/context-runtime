@@ -199,8 +199,8 @@ The six plugin seams and their initial slice; several "real bindings" below are 
 | Seam (SPEC) | initial slice | Real binding |
 |---|---|---|
 | **Planner trio** (intent/candidate/optimizer) | rule-table intent → candidate gen → heuristic cost model | — *(the genuinely new core)* |
-| **Cost model + statistics** | `PlanScore` weighted utility + `pg_statistic`-style calibration | learned/neural (v0.3+) |
-| **Optimizer** | knapsack / greedy-by-utility over the feasible set | OR-Tools CP-SAT (v0.2) |
+| **Cost model + statistics** | `PlanScore` weighted utility + `pg_statistic`-style calibration | learned/neural (planned, not implemented) |
+| **Optimizer** | knapsack / greedy-by-utility over the feasible set | OR-Tools CP-SAT (planned, not implemented) |
 | **Execution Graph IR** | linear graph carrying branch/loop/rollback kinds | full shapes (v0.4) |
 | **Scheduler** | topo-sort waves | Dagster / cost-aware (v2) |
 | **Reasoner** | `SingleShotReasoner` (one model) | mixtures: plan-worker-critic (v0.3+) |

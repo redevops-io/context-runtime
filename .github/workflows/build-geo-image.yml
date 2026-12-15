@@ -54,7 +54,90 @@ env:
   PLATFORM: linux/amd64
 
 jobs:
+  qualify:
+    # QUALIFICATION of the exact commits, before the publishing job (and its packages/id-token permissions) exists in this run. Read-only token.
+    # Only a run that would publish (a pushed version tag, or a manual run with publish=true) is asked to qualify; a build-only run publishes
+    # nothing and passes through. For a publishing run it requires (1) the commit this workflow runs from (github.sha) and (2) the context-runtime
+    # SOURCE commit the image is built from (a release tag, resolved here to one SHA, or the given commit SHA) to be contained in main and to carry
+    # successful runs of the test checks. The build job then asserts it checked out exactly those commits; anything else stops the run here.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      checks: read
+    outputs:
+      publish: ${{ steps.q.outputs.publish }}
+      sha: ${{ steps.q.outputs.sha }}
+      source_sha: ${{ steps.q.outputs.source_sha }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      EVENT: ${{ github.event_name }}
+      IN_PUBLISH: ${{ inputs.publish }}
+      IN_SOURCE: ${{ inputs.source_ref }}
+      REF: ${{ github.ref }}
+      REF_NAME: ${{ github.ref_name }}
+      # each line: the check name, or alternatives (the first one that has runs on the commit is the one that counts; older commits ran `pytest`)
+      REQUIRED_CHECKS: |
+        pytest (ubuntu-latest)|pytest
+        pytest (windows-latest)|pytest
+        pytest (macos-15)|pytest
+    steps:
+      - name: Qualify the workflow commit and the source commit (publishing runs only)
+        id: q
+        run: |
+          set -euo pipefail
+          publish=false; source="${IN_SOURCE:-v0.4.1}"
+          if [ "$EVENT" = "push" ]; then
+            publish=true; source="$REF_NAME"
+          elif [ "$IN_PUBLISH" = "true" ]; then
+            publish=true
+            [ "$REF" = "refs/heads/main" ] || { echo "::error::publish=true must run on main; this run is on $REF"; exit 1; }
+          fi
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+          if [ "$publish" != "true" ]; then echo "build only: nothing is published, so nothing to qualify"; exit 0; fi
+          API="repos/${GITHUB_REPOSITORY}"
+          is_sha() { printf '%s\n' "$1" | grep -Eqx '[0-9a-f]{40}'; }
+          qualify() {   # $1 = commit SHA, $2 = what it is
+            local sha="$1" what="$2" status line alt got name runs bad=0
+            is_sha "$sha" || { echo "::error::$what is not a commit SHA: $sha"; return 1; }
+            status="$(gh api "$API/compare/${sha}...main" --jq .status)"
+            case "$status" in ahead|identical) ;; *) echo "::error::$what ($sha) is not contained in main (compare: $status)"; return 1;; esac
+            runs="$(gh api --paginate "$API/commits/$sha/check-runs?per_page=100" --jq '.check_runs[] | [.name, (.conclusion // "pending")] | @tsv')"
+            { echo "### Qualification of ${what} ${sha}"; echo "| required check | conclusions on this commit |"; echo "| --- | --- |"; } >> "$GITHUB_STEP_SUMMARY"
+            while IFS= read -r line; do
+              [ -n "$line" ] || continue
+              got=""; name=""
+              IFS='|' read -ra alts <<< "$line"
+              for alt in "${alts[@]}"; do
+                got="$(printf '%s\n' "$runs" | awk -F'\t' -v n="$alt" '$1 == n { print $2 }' | sort -u | paste -sd, -)"
+                if [ -n "$got" ]; then name="$alt"; break; fi
+              done
+              [ -n "$got" ] || { got=missing; name="$line"; }
+              echo "| $name | $got |" >> "$GITHUB_STEP_SUMMARY"
+              [ "$got" = "success" ] || { echo "::error::required check '$name' is '$got' on $what $sha, not success"; bad=1; }
+            done <<< "$REQUIRED_CHECKS"
+            [ "$bad" = 0 ] || { echo "::error::$what $sha is not qualified: nothing is built, pushed or signed"; return 1; }
+          }
+          # (1) the commit this workflow runs from
+          qualify "$GITHUB_SHA" "the workflow commit"
+          # (2) the source commit: a release tag, followed through any annotated-tag objects to the one commit it names, or a commit SHA
+          if is_sha "$source"; then
+            source_sha="$source"
+          else
+            obj="$(gh api "$API/git/ref/tags/$source" --jq '.object.type + " " + .object.sha')"
+            set -- $obj
+            while [ "$1" = tag ]; do
+              obj="$(gh api "$API/git/tags/$2" --jq '.object.type + " " + .object.sha')"
+              set -- $obj
+            done
+            [ "$1" = commit ] || { echo "::error::$source does not name a commit"; exit 1; }
+            source_sha="$2"
+          fi
+          if [ "$source_sha" != "$GITHUB_SHA" ]; then qualify "$source_sha" "the source commit"; fi
+          { echo "sha=$GITHUB_SHA"; echo "source_sha=$source_sha"; } >> "$GITHUB_OUTPUT"
+
   build:
+    needs: qualify
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -117,6 +200,17 @@ jobs:
           esac
       - name: Record the source commit
         run: echo "SOURCE_SHA=$(git -C src rev-parse HEAD)" >> "$GITHUB_ENV"
+      - name: A publishing run builds exactly the commits that were qualified
+        if: env.PUBLISH == 'true'
+        env:
+          QUALIFIED_PUBLISH: ${{ needs.qualify.outputs.publish }}
+          QUALIFIED_SHA: ${{ needs.qualify.outputs.sha }}
+          QUALIFIED_SOURCE_SHA: ${{ needs.qualify.outputs.source_sha }}
+        run: |
+          set -euo pipefail
+          [ "$QUALIFIED_PUBLISH" = "true" ] || { echo "::error::this run publishes but qualify did not qualify it"; exit 1; }
+          [ "$(git rev-parse HEAD)" = "$QUALIFIED_SHA" ] || { echo "::error::checked out $(git rev-parse HEAD), qualified $QUALIFIED_SHA"; exit 1; }
+          [ "$SOURCE_SHA" = "$QUALIFIED_SOURCE_SHA" ] || { echo "::error::source checked out at $SOURCE_SHA, qualified $QUALIFIED_SOURCE_SHA (the tag moved?)"; exit 1; }
       - name: The agent-harness pin in this image equals the source tag's own Dockerfile
         run: |
           set -euo pipefail
@@ -240,6 +334,19 @@ jobs:
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: cosign attest --yes --type spdxjson --predicate sbom.spdx.json "$REGISTRY/$IMAGE_NAME@$DIGEST"
+      - name: Post-condition - the version tag is the digest that was built, signed for this workflow and commit
+        if: env.PUBLISH == 'true'
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          pushed="$(docker buildx imagetools inspect "$REGISTRY/$IMAGE_NAME:$VERSION" --format '{{.Manifest.Digest}}')"
+          [ "$pushed" = "$DIGEST" ] || { echo "::error::$REGISTRY/$IMAGE_NAME:$VERSION is $pushed but this run built and signed $DIGEST"; exit 1; }
+          cosign verify "$REGISTRY/$IMAGE_NAME@$DIGEST" \
+            --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-github-workflow-sha "$GITHUB_SHA" \
+            --certificate-github-workflow-repository "$GITHUB_REPOSITORY" >/dev/null
       - name: Verify signature and attestation as the cluster will
         if: env.PUBLISH == 'true'
         env:

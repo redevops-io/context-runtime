@@ -1,0 +1,398 @@
+{
+ "cold_start_window": 200,
+ "criterion": {
+  "better": "lower regret, one-sided paired t-test p < 0.05 / 16 (Bonferroni: 2 challengers x 8 scenarios)",
+  "cold_start_guardrail": {
+   "metric": "regret over the first decisions (cold start window), measured prior",
+   "non_inferiority_margin": 0.006667,
+   "rule": "challenger minus default must have a 95% upper bound below the margin in every scenario"
+  },
+  "comparison": "each challenger (candidate, tuned) against default, paired by seed, on the measured prior",
+  "promote_if": "better in at least 3 of the 5 base scenarios, including one of drifting, novel, many_plans (not used in development), and worse in none of the 8 scenarios",
+  "reported_not_decisive": [
+   "optimistic-prior results",
+   "realized reward",
+   "share of logged p < 1"
+  ],
+  "worse": "higher regret, one-sided paired t-test p < 0.05 (no correction: guarding against harm)"
+ },
+ "decisions_per_sequence": 2000,
+ "development": {
+  "grid": [
+   {
+    "discount": 0.0,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.01
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.02
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.05
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.1
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.15
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.2
+   },
+   {
+    "discount": 0.0,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.02,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.05,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.1,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.2,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.3,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.5,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 0.7,
+    "epsilon": 0.3
+   },
+   {
+    "discount": 1.0,
+    "epsilon": 0.3
+   }
+  ],
+  "objective": "mean regret per decision, averaged over the development scenarios",
+  "prior": "measured",
+  "scenarios": [
+   "stationary",
+   "recurring"
+  ],
+  "scores": {
+   "eps=0.01,disc=0.0": 0.0848387700778545,
+   "eps=0.01,disc=0.02": 0.0725783070913454,
+   "eps=0.01,disc=0.05": 0.063837956279258,
+   "eps=0.01,disc=0.1": 0.062395154991685964,
+   "eps=0.01,disc=0.2": 0.05599001093516696,
+   "eps=0.01,disc=0.3": 0.05233712473662964,
+   "eps=0.01,disc=0.5": 0.04827272265628937,
+   "eps=0.01,disc=0.7": 0.04453403385143106,
+   "eps=0.01,disc=1.0": 0.04375494623258113,
+   "eps=0.02,disc=0.0": 0.07349107605286742,
+   "eps=0.02,disc=0.02": 0.0542078937095562,
+   "eps=0.02,disc=0.05": 0.049946339354034835,
+   "eps=0.02,disc=0.1": 0.04817129625134496,
+   "eps=0.02,disc=0.2": 0.04515396860450094,
+   "eps=0.02,disc=0.3": 0.04155288036554634,
+   "eps=0.02,disc=0.5": 0.037475857231736284,
+   "eps=0.02,disc=0.7": 0.037379473928832,
+   "eps=0.02,disc=1.0": 0.04049276509516764,
+   "eps=0.05,disc=0.0": 0.06735099018824212,
+   "eps=0.05,disc=0.02": 0.04600627322575489,
+   "eps=0.05,disc=0.05": 0.042620501853714216,
+   "eps=0.05,disc=0.1": 0.0422578229936247,
+   "eps=0.05,disc=0.2": 0.03735038671117128,
+   "eps=0.05,disc=0.3": 0.03516697334443822,
+   "eps=0.05,disc=0.5": 0.033508037882093125,
+   "eps=0.05,disc=0.7": 0.035104053328773956,
+   "eps=0.05,disc=1.0": 0.043689478569881514,
+   "eps=0.1,disc=0.0": 0.0733676849945966,
+   "eps=0.1,disc=0.02": 0.05641144579440794,
+   "eps=0.1,disc=0.05": 0.05102393744278877,
+   "eps=0.1,disc=0.1": 0.04776761025918676,
+   "eps=0.1,disc=0.2": 0.04281653243440528,
+   "eps=0.1,disc=0.3": 0.039697105938235895,
+   "eps=0.1,disc=0.5": 0.038868107278398026,
+   "eps=0.1,disc=0.7": 0.042068722573263245,
+   "eps=0.1,disc=1.0": 0.053730765028184024,
+   "eps=0.15,disc=0.0": 0.0820192974273253,
+   "eps=0.15,disc=0.02": 0.06775329647276324,
+   "eps=0.15,disc=0.05": 0.06144284494371847,
+   "eps=0.15,disc=0.1": 0.056512058187102365,
+   "eps=0.15,disc=0.2": 0.05100762939227489,
+   "eps=0.15,disc=0.3": 0.049003263135879466,
+   "eps=0.15,disc=0.5": 0.04927205789282235,
+   "eps=0.15,disc=0.7": 0.05311564543962685,
+   "eps=0.15,disc=1.0": 0.06603728805671379,
+   "eps=0.2,disc=0.0": 0.09236741676578397,
+   "eps=0.2,disc=0.02": 0.07947397474897563,
+   "eps=0.2,disc=0.05": 0.07325930715317645,
+   "eps=0.2,disc=0.1": 0.06758115910173793,
+   "eps=0.2,disc=0.2": 0.06207643795863906,
+   "eps=0.2,disc=0.3": 0.06014377604737614,
+   "eps=0.2,disc=0.5": 0.06049174886655091,
+   "eps=0.2,disc=0.7": 0.06473000777321858,
+   "eps=0.2,disc=1.0": 0.07771541433228099,
+   "eps=0.3,disc=0.0": 0.11093732706887002,
+   "eps=0.3,disc=0.02": 0.10097667587679734,
+   "eps=0.3,disc=0.05": 0.09471255761468883,
+   "eps=0.3,disc=0.1": 0.08899893085023003,
+   "eps=0.3,disc=0.2": 0.08497759244674108,
+   "eps=0.3,disc=0.3": 0.08364816370934341,
+   "eps=0.3,disc=0.5": 0.08448213652092712,
+   "eps=0.3,disc=0.7": 0.08899399201132482,
+   "eps=0.3,disc=1.0": 0.10046482618821827
+  },
+  "seeds": "_seed('dev', i) for i < 100"
+ },
+ "environment": {
+  "context_runtime_rev": "b575ca9d06832f5e04ee07c7f4b82b5bbda6442c",
+  "cpus": 36,
+  "machine": "arm64",
+  "numpy": "2.5.5",
+  "online_py_sha256": "047736d67a85c688e5eca36d386a9c5829c42dac61b279005019eb7c93686a6c",
+  "python": "3.12.16"
+ },
+ "evaluation": {
+  "base_scenarios": [
+   "stationary",
+   "recurring",
+   "drifting",
+   "novel",
+   "many_plans"
+  ],
+  "n_eval": 300,
+  "priors": [
+   "measured",
+   "optimistic"
+  ],
+  "seeds": "_seed('eval', i) for i < n_eval (never used in development)",
+  "stressors": [
+   "subsets",
+   "delayed",
+   "noisy"
+  ]
+ },
+ "frozen_before_evaluation": true,
+ "limits": [
+  "synthetic environments: true plan values are known only because they are simulated",
+  "one selection context; real use has one per intent bucket",
+  "priors carry no information about the true values (a pessimistic case for the cost model)"
+ ],
+ "policies": {
+  "candidate": {
+   "discount": 0.1,
+   "epsilon": 0.02
+  },
+  "default": {
+   "discount": 0.0,
+   "epsilon": 0.15
+  },
+  "tuned": {
+   "discount": 0.5,
+   "epsilon": 0.05
+  },
+  "tuned_name": "eps=0.05,disc=0.5"
+ },
+ "version": "selector-eval/1"
+}

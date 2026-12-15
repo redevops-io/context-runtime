@@ -77,6 +77,10 @@ class _MethodCal:
         return p
 
 
+#: the ``kind`` of a calibration map in its learned-state header (learning/state.py)
+MAP_KIND = "calibration-map"
+
+
 class CalibrationMap:
     """Per-method score→P(relevant). Load a fitted artifact, apply at query time."""
 
@@ -93,23 +97,37 @@ class CalibrationMap:
     def to_dict(self) -> dict:
         return {m: {"breakpoints": c.breakpoints, "n": c.n} for m, c in self._m.items()}
 
-    def save(self, path: str | Path) -> None:
-        atomic_write(path, json.dumps(self.to_dict()))
+    def save(self, path: str | Path, *, scope: dict | None = None) -> None:
+        """Write the map as a versioned learned-state file (learning/state.py), unapproved: a service that requires
+        approval uses it only after ``python -m context_runtime.learning.admin approve``. ``scope`` says what it was fit
+        for, e.g. ``{"tenant": "finance"}``; a loader that asks for a scope loads only a map of that scope."""
+        from ..learning import state as learned_state
+        head = learned_state.header(MAP_KIND, {"learner": "CalibrationMap", **(scope or {})})
+        atomic_write(path, learned_state.dumps(head, json.dumps(self.to_dict())))
 
     @classmethod
-    def load(cls, path: str | Path) -> "CalibrationMap | None":
-        p = Path(path)
-        if not p.exists():
-            return None
+    def load(cls, path: str | Path, *, require_approved: bool = False,
+             scope: dict | None = None) -> "CalibrationMap | None":
+        """The map at ``path``, or None: no file, or a quarantined one (no versioned header, unreadable, another kind or
+        scope, or unapproved where approval is required). A quarantined file is left as it is and reported."""
+        from ..learning import state as learned_state
         try:
-            raw = json.loads(p.read_text(encoding="utf-8"))
-        except Exception:
+            got = learned_state.read(path, kind=MAP_KIND, scope={"learner": "CalibrationMap", **(scope or {})},
+                                     require_approved=require_approved)
+        except learned_state.Quarantined:
             return None
-        methods = {
-            m: _MethodCal(breakpoints=[tuple(bp) for bp in d.get("breakpoints", [])],
-                          n=int(d.get("n", 0)))
-            for m, d in raw.items()
-        }
+        if got is None:
+            return None
+        raw, _ = got
+        try:
+            methods = {
+                m: _MethodCal(breakpoints=[tuple(bp) for bp in d.get("breakpoints", [])],
+                              n=int(d.get("n", 0)))
+                for m, d in raw.items()
+            }
+        except Exception as exc:                                     # noqa: BLE001 — a damaged body under a valid header
+            learned_state.quarantine(path, f"unreadable: {type(exc).__name__}")
+            return None
         return cls(methods)
 
 
@@ -130,8 +148,15 @@ class CalibrationLog:
     def __init__(self, path: str | Path):
         self.path = Path(path)
         self._lock = threading.Lock()
+        self.refused_while_frozen = 0
 
     def append(self, method: str, bucket: str, label: float, hits: list[dict]) -> None:
+        """Append one row, unless learning is frozen (``CR_LEARNING_FROZEN=1``, or a caller that may not learn): the rows
+        are what a calibration map is fit from, so they are learning input, and the kill switch stops them like any other."""
+        from .bandit import learning_frozen
+        if learning_frozen():
+            self.refused_while_frozen += 1
+            return
         row = {"method": method, "bucket": bucket, "label": round(float(label), 4), "hits": hits}
         line = json.dumps(row, ensure_ascii=False)
         with self._lock:

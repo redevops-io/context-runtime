@@ -12,7 +12,7 @@
 #   • Context Runtime · MedicalBench  — PubMedQA biomedical abstracts (/medical)
 #   • Context Runtime · Mixed         — a heterogeneous shard mix of both, coverage-routed
 #                                       (the whitepaper's cross-domain-noise-22→0 win)
-# Each model is its own tenant with its own learned policy + Query Board; the panel and the
+# Each model is its own tenant with its own retrieval policy (learned only in adaptive research mode) + Query Board; the panel and the
 # chat shim both route by the selected model id, so the transparency view reflects the corpus
 # the visitor picked.
 #
@@ -75,7 +75,20 @@ services:
       - CR_SHARD_ROUTER=coverage
       - CR_EMBEDDINGS=1
       - CR_MULTIMODAL=1
-      - CR_QUALITY_ROUTING=1
+      # Learning mode (docs/chat-demo-learning-modes.md). The defaults are the STANDARD mode: nothing adapts online.
+      # Learning is frozen, a fixed default retrieval strategy is served, and no learned file in the state directory
+      # is read or changed. Shadow evaluation: add CR_DECISION_LOG=1 and a secret CR_DECISION_LOG_SALT (records only).
+      # Adaptive research (explicit opt-in): CR_QUALITY_ROUTING=1, CR_LLM_JUDGE=1, CR_LEARNING_FROZEN=0.
+      - CR_QUALITY_ROUTING=${CR_QUALITY_ROUTING:-0}
+      - CR_LEARNING_FROZEN=${CR_LEARNING_FROZEN:-1}
+      # While frozen: `default` = the fixed strategy, no learned state read; `learned` = serve the saved policy, frozen.
+      - CR_FROZEN_POLICY=${CR_FROZEN_POLICY:-default}
+      - CR_DECISION_LOG=${CR_DECISION_LOG:-0}
+      - CR_DECISION_LOG_SALT=${CR_DECISION_LOG_SALT:-}
+      - CR_DECISION_LOG_MAX_AGE_DAYS=${CR_DECISION_LOG_MAX_AGE_DAYS:-30}
+      # Who may change learned state. Empty: only CONTEXT_RUNTIME_API_KEY. The public read key added by the proxy never
+      # does, so in adaptive research the public chat learns nothing unless the operator lists a key here explicitly.
+      - CR_LEARNING_KEYS=${CR_LEARNING_KEYS:-}
       # also allow the redevops.io origins (cross-origin pages that call the read routes through the proxy)
       - CR_CORS_ORIGINS=https://${CHAT_HOST:-chat.redevops.io},https://redevops.io,https://www.redevops.io
       # Model plane: the shared Qwen3.6-35B-A3B via the host shim (Kimi fallback lives in the shim).
@@ -85,15 +98,17 @@ services:
       - CR_UPSTREAM_MODEL=${CR_MODEL_NAME:-Qwen3.6-35B-A3B}
       - CR_UPSTREAM_MAX_TOKENS=4096
       - CR_UPSTREAM_TEMPERATURE=1
-      # LLM-as-judge for the self-learning RAG reward (shared across all three corpus tenants). A
-      # DEDICATED judge = Grok 4.5 (xAI, OpenAI-compatible) — cheap and kept separate from the chat
-      # model so it doesn't grade its own retrieval. Needs XAI_API_KEY (from Vault); absent →
+      # LLM-as-judge for the learning reward, adaptive research mode only (off by default: the heuristic judge is used,
+      # and nothing is sent to a judge model). When on, a DEDICATED judge = Grok 4.5 (xAI, OpenAI-compatible), kept
+      # separate from the chat model so it doesn't grade its own retrieval. Needs XAI_API_KEY (from Vault); absent →
       # degrades to the heuristic judge.
-      - CR_LLM_JUDGE=${CR_LLM_JUDGE:-1}
+      - CR_LLM_JUDGE=${CR_LLM_JUDGE:-0}
       - CR_JUDGE_BASE_URL=${CR_JUDGE_URL:-https://api.x.ai/v1}
       - CR_JUDGE_MODEL=${CR_JUDGE_MODEL:-grok-4.5}
       - CR_JUDGE_API_KEY=${XAI_API_KEY:-}
-      - CONTEXT_RUNTIME_HOME=/data
+      # State directory. Point CR_STATE_DIR at a new directory on the volume (e.g. /data/research-2027-01) to start
+      # research from a clean slate; nothing already under /data is moved, changed or deleted.
+      - CONTEXT_RUNTIME_HOME=${CR_STATE_DIR:-/data}
     volumes:
       - ${CORPUS_DIR:-../../.financebench/corpus}:/corpus:ro
       - ${MEDICAL_CORPUS_DIR:-../../.medical/corpus}:/medical:ro

@@ -8,6 +8,9 @@ Entries (``seq`` orders them):
   update    one observation: context, arm, reward, the step size used, and WHO or WHAT produced it
   reset     an operator cleared one context, or everything
   rollback  an operator excluded earlier updates (by ``seq``); later rebuilds skip them, so rollbacks compose
+  retract   one observation taken back out (a revoked or corrected outcome): the exact inverse of a sample-average update;
+            ``of`` names the update it takes back, and a rebuild that skips that update skips the retract too
+  scope     what a scope ref in a context key stands for (``learning.scope``); changes nothing
 
 ``rebuild`` replays the entries. A rollback is applied only if replaying the ledger as it stands reproduces the live
 policy: if an entry was ever lost, the ledger cannot say what the policy would have been, and it refuses.
@@ -84,6 +87,31 @@ def read(path: str) -> list[dict]:
     return sorted(out, key=lambda e: e["seq"])
 
 
+def is_observed(n) -> bool:
+    """Whether a learned count is at least one whole observation: the one rule for "this arm (or choice) has evidence",
+    shared by the bandit and the quality ledger. A fractional count below 1 (from a hand-edited or foreign file) is not."""
+    try:
+        return float(n) >= 1.0
+    except (TypeError, ValueError):
+        return False
+
+
+def update_mean(n: float, mean: float, reward: float, discount: float) -> list[float]:
+    """One observation folded in: sample average (``discount`` 0) or constant step ``discount``."""
+    n += 1
+    alpha = discount if discount > 0.0 else 1.0 / n
+    return [n, mean + alpha * (reward - mean)]
+
+
+def retract_mean(n: float, mean: float, reward: float, optimistic: float) -> list[float]:
+    """One observation taken back out of a sample average: the inverse of ``update_mean`` with ``discount`` 0. The last
+    observation out leaves the arm unseen again (``[0, optimistic]``)."""
+    n -= 1
+    if n <= 0:
+        return [0.0, optimistic]
+    return [n, (mean * (n + 1) - reward) / n]
+
+
 def rebuild(entries: Iterable[dict], *, exclude: Iterable[int] = ()) -> dict[str, dict[str, list[float]]]:
     entries = list(entries)
     skipped = set(exclude)
@@ -103,9 +131,11 @@ def rebuild(entries: Iterable[dict], *, exclude: Iterable[int] = ()) -> dict[str
         elif op == "update" and e["seq"] not in skipped:
             arms = state.setdefault(e["ctx"], {})
             n, mean = arms.get(e["arm"], [0.0, e["optimistic"]])
-            n += 1
-            alpha = e["discount"] if e["discount"] > 0.0 else 1.0 / n
-            arms[e["arm"]] = [n, mean + alpha * (e["reward"] - mean)]
+            arms[e["arm"]] = update_mean(n, mean, e["reward"], e["discount"])
+        elif op == "retract" and e["seq"] not in skipped and e.get("of") not in skipped:
+            arms = state.setdefault(e["ctx"], {})
+            n, mean = arms.get(e["arm"], [0.0, e["optimistic"]])
+            arms[e["arm"]] = retract_mean(n, mean, e["reward"], e["optimistic"])
     return state
 
 

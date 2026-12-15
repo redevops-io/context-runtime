@@ -2,6 +2,253 @@
 
 ## Unreleased
 
+### Security
+- `fit_calibration` writes the single chat tenant's map to `CR_CALIBRATION_PATH` when that is set, the path the control
+  plane loads it from; `CR_CALIBRATION_PATH` is now documented. `GET /learning/status` no longer lists a learned-state
+  file as quarantined once it has been loaded (after an approval, say), and reports each tenant's learners (bandit,
+  quality ledger, calibration map) with their own `loaded`/`quarantined`, its `scope_ref`, and whether any loaded state
+  is `in_scope`. `/librechat/explain` adds `learned_state.quality_ledger` and `learned_state.evidence_here`. Approving a
+  calibration map starts a new learning scope (it is part of the reward definition), so a policy learned before it no
+  longer decides; status now shows that as `in_scope: false`.
+- Serving with a frozen learned policy no longer copies the whole quality ledger on each request: whether a context has
+  evidence is read from that context only. Only observations for the strategies the tenant declares now count as
+  evidence; a loaded file's arm or ledger choice that is no longer declared does not (it used to let the first declared
+  arm be served on its optimistic prior, shown in EXPLAIN as a learned reward). `suggest()` counts quality-ledger evidence
+  when quality routing is on, as `retrieve` does.
+- A frozen bandit serves only an arm with evidence. Where a context had observations for some declared arms, an arm
+  never observed there could still win on its optimistic prior (1.0 against a learned 0.9): retrieve and suggest served
+  it and EXPLAIN called it "highest learned reward (1.0)" with n=0. While frozen, `EpsilonGreedyBandit` now ranks only
+  arms with at least one observation when there is one (with none, the rule is unchanged, and the chat tenant serves its
+  fixed default). A caller allowed to learn still tries unseen arms first; a read-only caller (one that may not change
+  learned state, such as an anonymous or reader key) is served the best observed declared arm even while learning is on,
+  because its outcome is never learned. EXPLAIN calls an arm with no observation "not yet observed",
+  never learned, and its `selection` names what decided: `quality` only when the quality ledger named the arm, `greedy`
+  when the bandit did (as the decision record's `exploit` says). The bandit and the quality ledger share one rule for an
+  observation (`learning.ledger.is_observed`: a count of at least 1), so a fractional count below 1 is evidence nowhere:
+  not in `observed()`, `best()`, `/learning/status` `in_scope`, or the plan optimizer's frozen tier.
+- `python -m context_runtime.scripts.fit_calibration` saves the map for one tenant. Since calibration maps became
+  tenant-scoped, the control plane loads only a map fit for the tenant that loads it, but the script still saved maps
+  without a tenant, so every map it wrote was quarantined. It now writes `scope.tenant` into the header: the single chat
+  tenant (`CR_SHIM_MODEL_ID`) by default, or `--tenant NAME` for a `CR_TENANTS` tenant, whose per-tenant log and map
+  file names it then uses. Its output says the map must still be approved before the service loads it.
+- Learned state is versioned and approved, and anything else is quarantined.
+  - Bandit policies, quality ledgers and calibration maps are now written with a versioned header: format, schema
+    version, kind, creating version, scope (learner, tenant) and approval status. A learner writes `unapproved`; an
+    operator approves with `python -m context_runtime.learning.admin approve <file> --by NAME --apply`.
+  - A file without the header (every file written before this change), an unreadable one, or one of another kind, schema
+    or scope is quarantined. It is not loaded and is left in place byte for byte (an unreadable policy used to be
+    renamed). Nothing is written over it, its ledger included, and it is reported in the log and by the new admin route
+    `GET /learning/status`. `/librechat/explain` shows `reward.learned_state`. A learner that learns over a quarantined
+    file logs once, at error level, that it is learning in memory only.
+  - Calibration maps are scoped to the tenant they were fit for (`CalibrationMap.save(path, scope={"tenant": ...})`); the
+    control plane loads only its tenant's map.
+  - The control plane loads only approved files. With `CR_FROZEN_POLICY=learned` and no approved state, it serves the
+    fixed default strategy and logs that it did.
+  - **Behaviour change:** learned-state files from earlier versions are no longer loaded anywhere. To continue a research
+    run, approve the state it wrote, or start from a new state directory.
+- The control plane's `CR_LEARNING_FROZEN` now fails closed. It learns only when the setting is explicitly `0`, `false`
+  or `off`; unset, empty or any other value means frozen. The mode in effect is logged once at start-up with the reason,
+  and shown by `GET /learning/status` (`learning_mode`, `learning_mode_reason`). The service passes its mode explicitly
+  to every learner it builds and every request it serves, instead of relying on the library's default.
+  **Behaviour change:** a research or learning deployment must now set `CR_LEARNING_FROZEN=0`. The library keeps its
+  permissive default (unset means learning) and gains an opt-in `EpsilonGreedyBandit(..., frozen=True)`.
+- `CR_FROZEN_POLICY` now fails closed. Unset, it means `default` (the fixed default strategy, no learned file read) where
+  it meant `learned`. Serving learned state while frozen needs an explicit `CR_FROZEN_POLICY=learned`.
+- A read-only credential can no longer change learned state. A chat or retrieval request made with a tenant key from
+  `CR_TENANT_KEYS` used to update the bandit policy, the quality ledger, the cost-model statistics and the calibration
+  rows whenever learning was on (`CR_LEARNING_FROZEN=0`, for example in adaptive research). Learning is now authorized by
+  the credential as well as by the switches: only the control-plane key, and keys listed in the new `CR_LEARNING_KEYS`,
+  may change learned state. Any other request runs as if learning were frozen, and so does the background learning it
+  queues. Evaluation records (`CR_DECISION_LOG`) are written as before. A deployment that runs research over traffic
+  carrying a tenant key must now list that key in `CR_LEARNING_KEYS`.
+- `GET /memory/fact` and `GET /memory/changes` need the control-plane key. They were `reader` routes, so any tenant key
+  could read every fact-store namespace, including one written for another consumer. The fact store's namespaces are not
+  tied to tenants, so a tenant key cannot be scoped to some of them; it is now refused (`401`). Writing already needed the
+  control-plane key.
+
+### Changed
+- **API change: `ContextRuntime.plan()` no longer decides.** It is now a read-only inspection, as SPEC §9 always
+  required. The real decision is the new `ContextRuntime.decide()`, which `run()` uses.
+  - With an online optimizer (`learning=True`), `plan()` returns the greedy candidate. It never explores and logs no
+    decision. The plan is marked `extra["bandit"]["executed"] == False`.
+  - `plan()` no longer writes the plan cache, with any optimizer. It may still return a plan that `decide()` cached.
+  - Code that runs `plan()` → `build_context()` → `execute()` on a learning runtime must call `decide()` instead of
+    `plan()`. Learning from an inspection plan is refused: `execute()` raises `NotADecision` before running anything,
+    and so does `BanditOptimizer.learn_from_plan()`. `execute(..., learn=False)` still runs such a plan, to measure it.
+  - With the default (knapsack) optimizer, `plan()` and `decide()` choose the same plan; only the cache write moved to
+    `decide()`.
+  - `ContextRuntimeSkillStore.assembled_context` (sidekick) serves the context it builds, so it now calls `decide()`.
+
+### Fixed
+- The chat tenants' learned evidence is now scoped. The bandit and the quality ledger learned per coarse query bucket
+  only, so a tenant reconfigured with another upstream model, corpus, judge or reward definition went on deciding, and
+  learning, from evidence gathered under the old one. Every tenant the control plane builds now
+  learns in a `LearningScope` (`context_runtime/learning/scope.py`: model fingerprint, prompt, strategy set, workload,
+  corpus digest, authorization boundary, reward definition), and its context keys are prefixed with the scope's ref.
+  Learned files written before this change are kept but never read by a scoped tenant. With `CR_FROZEN_POLICY=learned`,
+  each request whose context holds no learned evidence under the tenant's scope is served the fixed default (missing
+  evidence is not a match), and the log says so once per scope. Quality-ledger evidence counts only with
+  `CR_QUALITY_ROUTING=1`. New: `CR_LEARNING_MODEL_FINGERPRINT`,
+  `CR_CORPUS_VERSION`, and `LibreChatTenant(learning_scope=...)`. That is a different thing from a learned-state file's
+  header `scope` (which learner and tenant the file is for). A policy file's header also names the learning scope its
+  latest learning was in (`scope.learning_scope`); this is for an operator and is not checked at load.
+- Feedback now has one meaning per decision. A turn could be rewarded up to three times (the judge's score, `kept`, and
+  `kept` again on a resend), all as separate observations, and implicit signals joined to a decision through the request
+  text. `/librechat/retrieve` returns a `decision_id` (except in the standard mode, whose response is unchanged), which
+  `/librechat/judge` and `/librechat/feedback` accept. Each decision has one reward, from its highest-precedence outcome
+  kind (judge < implicit < explicit). A repeat is a no-op, a new value corrects the old one
+  (`LibreChatTenant.correct_outcome`), and `revoke_outcome` withdraws one. Pending is not zero, and outcomes may arrive
+  late and out of order within a window (7 days by default). A decision that closes without one is recorded as
+  `CENSORED`. Outcome records gain `outcome_kind`, `event` and `event_kind`; the schema stays `cr.decision-log/1`. The
+  bandit gains `retract`, and its ledger a `retract` op that `rebuild` honours. Only an observation still in the learned
+  state is retracted: one already removed by an operator's reset or rollback, or by retention, is a counted no-op
+  (`stale_retractions`), so a revocation never takes out later evidence. EXPLAIN keeps `context_key` as it was and
+  shows the scope as `scope_ref`.
+- Learned state is no longer kept forever. A learned context not changed for `CR_LEARNING_MAX_AGE_DAYS` (default 90,
+  at most 365) is forgotten and recorded as a ledger `reset` from source `retention`. The age comes from the ledger,
+  never from the file's modification time. Retention is suspended while frozen, so a frozen policy is served unchanged.
+  `EpsilonGreedyBandit(max_age_s=...)` is off by default outside the control plane. `QualityLedger(frozen=...)` gives
+  the quality ledger an instance kill switch like the bandit's; the control plane passes its learning mode to it.
+  A context past its retention reads as never observed everywhere a policy is shown, without anything being forgotten
+  by reading. `/librechat/explain`, `/librechat/compare`, `suggest()` and `policy()` therefore agree. Compare and
+  suggest now show the arm EXPLAIN shows: the fixed or quality-routed strategy, else the bandit's greedy arm. Before,
+  compare showed the bandit's stored best, stale or not, and fell back to the second declared strategy.
+- The chat tenant's ε-greedy draw now records the probability it served with. In learning mode its decision records said
+  `p: null`, so no chat log could support an off-policy estimate, although the probability is known: the draw explores
+  uniformly over all strategies, the greedy one included, so the greedy one has 1-ε+ε/m and each other ε/m.
+  `EpsilonGreedyBandit.choose(ctx)` returns the arm with that probability and draws exactly as `select` does, so seeded
+  runs make the same choices. Decision records, from the chat tenant and from `BanditOptimizer`, now carry
+  `propensity_status: EXACT`. `propensity_status()` honours a recorded `UNAVAILABLE` or `INVALID`, and rejects a `p`
+  outside (0, 1]. `offpolicy_estimate(..., on_ineligible="refuse")` raises `IneligiblePropensity` instead of leaving such
+  rows out. Records written before this change keep `p: null` and stay excluded; their probability is never
+  reconstructed.
+- The learning kill switch (`CR_LEARNING_FROZEN=1`) now stops every learning path, not only the bandit's. Calibration rows
+  (`CR_CALIBRATE=1`) and the chat tenant's per-passage judge were gated only by the caller's credential, so a frozen tenant
+  serving the control-plane key still appended rows a calibration map is fit from. `CalibrationLog.append` now refuses
+  while frozen, and the tenant skips both. The cost-model statistics and graph-provider observations
+  (`HeuristicEstimator.observe`) stop too, also on `ContextRuntime.execute`. A frozen bandit writes nothing, its start-up
+  ledger entries included (`save()` and the baseline). The background learning job skips the judge while frozen unless
+  evaluation records are on. With `CR_FROZEN_POLICY=default` the vibexgen planner and the module fleet's tenants read no
+  learned file either; the mode is decided before the fleet stands its tenants up at start-up. What the switch leaves on (evaluation records, the cost-model statistics read for
+  `explain`/`simulate` intervals, operator reset and rollback, traces) is listed in `docs/chat-demo-learning-modes.md`.
+- Inspection is read only. `ContextRuntime.plan()`, `explain()` and `simulate()`, and `LibreChatTenant.explain()`, ran the
+  online optimizer's real selection: each call drew from its random generator (changing the next real decision), could
+  return an exploratory pick shown as the chosen plan, and wrote a decision record for a plan nobody executed. Reading a
+  learned value also created the context it read, and `explain(analyze=True)` fed its measuring run into the learner and
+  the cost-model statistics. They now read only: they report the candidate the current policy would serve without
+  exploring, labelled `mode: "inspect"`, `executed: False` and without a selection probability (`/librechat/explain` adds
+  `decision.executed`, `decision.selection` and a `status` per candidate). The new `ContextRuntime.decide()` is the real
+  decision, and `run()` uses it. Inspection writes nothing at all, the plan cache included: only `decide()` caches a plan,
+  with any optimizer.
+- `BanditOptimizer` (`ContextRuntime(learning=True)`) no longer compares a cost-model score with a learned reward. An
+  untried plan was ranked by `PlanScore.total`, a utility on its own scale (roughly -3.4 to 1.7), against the learned mean
+  reward (in [0, 1]) of the plans already tried. The first plan observed usually beat every untried one, and greedy locked
+  onto it. The greedy rule is now lexicographic. While learning, every eligible plan is tried, in cost-model order,
+  before learned means decide among them (forced initial exploration). A plan served `forced_attempts` times (default
+  `FORCED_ATTEMPTS`, 10) without any reward arriving (its execution failed, the data-use guard skipped learning, or the
+  feedback is late) then ranks below the plans that have a reward, so a plan that never yields a reward is not served
+  greedily for good. While frozen, plans with a reward rank above the others, and with no reward at all the cost model
+  decides as before; a frozen selection counts no attempt. The logged probabilities are unchanged (1-ε for the greedy
+  plan, ε/(m-1) for each other) and stay exact. On the frozen selector benchmark (`eval/selector`, synthetic) the change
+  is worse in no scenario for any of its three configurations, under either prior.
+- The chat tenants' evaluation records (`CR_DECISION_LOG=1`) now keep to their retention while the control plane runs.
+  Expired records were purged only at start-up, so a long-running process kept them past `CR_DECISION_LOG_MAX_AGE_DAYS`.
+  They are now purged at least once an hour.
+- The retention of those records follows a fixed policy: 30 days by default, up to 90 days only with a complete
+  authorization (`CR_DECISION_LOG_RETENTION_AUTHORIZED_BY`, `_AUTHORIZED_AT` as ISO-8601, `CR_DECISION_LOG_RETENTION_REASON`),
+  never more. The control plane refuses to start with a retention over 90 days, over 30 days without the authorization,
+  or one that is not a whole positive number of days. Before, any number was accepted, including an unbounded one. The
+  effective retention and its authorization are logged at start-up and shown in `/librechat/explain` under
+  `reward.decision_log`.
+- `CR_DIVER=1` no longer passes silently when the DIVER temporal arm cannot be built. Without the `rag` extra
+  (redevops-rag, sentence-transformers, the bge model) the control plane used to drop the arm and answer `temporal`
+  queries single-hop while the deployment still said `CR_DIVER=1`. Start-up now fails with `DiverUnavailableError`
+  naming the cause. An empty DIVER index, which still falls back to single-hop until the corpus is indexed, is logged
+  once. A tenant whose corpus is sharded (`shards(...)` in `CR_TENANTS`) has no DIVER route, since its shards replace
+  the router; with `CR_DIVER=1` that is now logged at start-up. Without `CR_DIVER` nothing changes.
+- The learning kill switch now stops everything a chat tenant learns. With `CR_LEARNING_FROZEN=1`, `LibreChatTenant`
+  stopped updating its bandit, but kept updating and writing its quality ledger and the cost-model statistics on every
+  turn. Now the quality ledger refuses observations while frozen (`QualityLedger.observe`), and a frozen chat tenant
+  leaves the cost-model statistics alone. A frozen tenant with quality routing exploits what the ledger learned instead
+  of exploring an arm whose count can no longer grow.
+
+### Added
+- The DIVER temporal arm reports what each search did. Every hit it returns carries `meta["diver"]`: `rounds` (the
+  question plus one per sub-query), `subqueries`, `expand_calls`, `rerank_calls`, `upstream_calls` and `elapsed_ms`.
+  `/librechat/explain` and `/librechat/compare` show it on the `temporal` rows, so a deployment can check that DIVER
+  ran more than one round and count its reasoning calls without changing any setting. A `temporal` row without it came
+  from the single-hop fallback. Prompts and model outputs are not kept.
+- `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
+  `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
+  map), leaving existing files untouched. It has no effect while learning is on.
+- Opt-in evaluation records for the chat tenants (`CR_DECISION_LOG=1`, with a required `CR_DECISION_LOG_SALT` and
+  `CR_DECISION_LOG_MAX_AGE_DAYS`, default 30). Each turn writes a decision record, and each judgment or implicit signal
+  writes an outcome record, in the decision-log format. These are records only: no policy is updated.
+- The chat demo compose file defaults to the standard mode: `CR_QUALITY_ROUTING=0`, `CR_LLM_JUDGE=0`,
+  `CR_LEARNING_FROZEN=1`, `CR_FROZEN_POLICY=default`, and the state directory comes from `CR_STATE_DIR` (default `/data`).
+  The three modes are described in [docs/chat-demo-learning-modes.md](docs/chat-demo-learning-modes.md).
+
+## 0.7.3 — 2026-12-12
+
+Notes: [docs/release-0.7.3.md](docs/release-0.7.3.md).
+
+### Fixed
+- The off-policy estimate now leaves out rows it cannot trust. `offpolicy_values` weighted every row, and read a row
+  without `p` as `p = 1`, so a probability logged by an earlier revision, or none at all, counted as if the choice had
+  been certain. It now uses only rows that `propensity_status` calls `"valid"`. `optimizer.online.offpolicy_estimate`
+  returns the same values together with how many rows were used and how many were skipped as `"invalid"` or
+  `"missing"`. `include="all"` gives the earlier numbers, only to reproduce them.
+- `OutcomeEvent` no longer claims a propensity it does not have. `p` defaults to `None`, and `OutcomeEvent.from_plan`
+  records `None` when the plan carries no bandit probability; before, both recorded `1.0`. Stored events load as
+  before.
+
+### Added
+- Decision logging for the online selector, off by default (`optimizer.decision_log`, `BanditOptimizer(decision_log=...)`,
+  [docs/decision-log.md](docs/decision-log.md)). Each decision is recorded before it is served: a random id, a digest
+  of the context (never the context; salted with a secret when one is given), the eligible arms with their cost-model prior and learned `(n, mean)`, the
+  served arm with `p`, `p_candidate`, `p_basis`, ε, discount and the kill-switch state, and a policy version. Outcomes are
+  joined by id: `PENDING` (no outcome; never a zero reward), `UNVERIFIED`, `VERIFIED_SUCCESS`, `VERIFIED_FAILURE`, or
+  `CENSORED` (with a reason). Optional shadow candidates record what another ε would have served, from their own random
+  stream. Reference stores (memory, JSON Lines) apply a retention limit and delete by tenant or by decision. Choices are
+  unchanged with logging on: a seeded run serves the same plans with the same `p`. A failing sink never reaches serving;
+  it is counted and logged once. `learning=True` does not turn logging on, and the kill switch does not turn it off.
+- Provider data-use enforcement (`context_runtime.policy`, docs/PROVIDER_DATA_USE.md): a deterministic `decide()` over a tri-state per
+  dimension (ALLOWED / RESTRICTED / PROHIBITED / UNKNOWN, UNKNOWN denies), provenance labels that travel with hits and only tighten
+  (derived data inherits the strictest input), and `DataUseGuard` wired into `ContextRuntime(data_use=...)`: provider data is checked
+  before it reaches a model (typed `Limitation("data_use_denied")`), before an outcome enters the online optimizer, and before chat
+  memory keeps a turn. Off by default; synthetic data is exempt and the receipt says so. `RunResult.provenance` carries the answer's label.
+- `MCPClient` hooks for governed execution, all backwards compatible (`mount_mcp` and every existing call are unchanged):
+  `discover()` returns the server's `initialize` result and its complete, paginated tool list (`MCPDiscovery`, typed
+  `MCPToolDescriptor` with `fingerprint()`: a SHA-256 over name, title, description, both schemas and annotations, for
+  pinning a tool and refusing it when it changes). `stdio(..., timeout=, max_response_bytes=)`, `http(..., timeout=,
+  max_response_bytes=)` and `call_tool(..., timeout=)` bound the wait for an answer and its size. Failures are typed and
+  still `RuntimeError`s with the same message: `MCPTransportError` carries `sent` (False = the request was never written,
+  True/None = it may have been executed: the outcome is unknown), `timed_out`, `oversize`; `MCPProtocolError` carries the
+  JSON-RPC `code` and `request_rejected`. `list_tools()` follows `nextCursor`. Every descriptor field, `readOnlyHint`
+  included, remains the server's own claim and is never used to classify risk.
+- `eval/selector/`: the frozen selector benchmark (`SPEC.json`, its committed SHA-256, synthetic `RESULTS.md`) and
+  `eval/selector_eval.py`, which drives the real `BanditOptimizer`. It is the regression gate for any change to how the
+  selector chooses (`eval/selector/README.md`). Not part of the installed package.
+
+## 0.7.2 — 2026-12-11
+
+Notes: [docs/release-0.7.2.md](docs/release-0.7.2.md).
+
+### Fixed
+- `BanditOptimizer.select` logged the wrong selection probability whenever two or more plans were eligible: ε/m + (1-ε) for
+  the greedy plan and ε/m for an explored one, although exploration only picks among the other m-1 plans. It now logs
+  1-ε and ε/(m-1). `p` is the probability of the logged arm (the sum over eligible candidates with the same plan key, which
+  is what learning and `offpolicy_values` group by); `p_candidate` is that of the served candidate; `eligible` is m.
+  Choices are unchanged: a seeded run serves the same plans as before.
+- The learning kill switch (`CR_LEARNING_FROZEN=1`, or the bandit's `.frozen`) now stops `BanditOptimizer`'s exploration
+  too, as `learning/registry.py` already stated; before, only learning stopped. A frozen decision is logged with
+  `frozen: true` and probability 1.
+### Added
+- `p_basis` on the logged bandit record and on `OutcomeEvent` says what `p` means (`optimizer.online.P_BASIS`).
+  `optimizer.online.propensity_status(row)` tells a usable probability (`"valid"`) from one logged by an earlier revision
+  (`"invalid"`, unless it is exactly 1) or none (`"missing"`). Earlier records are classified, never corrected: they do
+  not say whether two eligible candidates shared an arm.
+
 ## 0.7.1 — 2026-12-08
 
 Notes: [docs/release-0.7.1.md](docs/release-0.7.1.md).

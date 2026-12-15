@@ -17,6 +17,7 @@ from ..execution import graph as graphmod
 from ..observability import traces
 from ..learning.reward import DefaultReward
 from ..optimizer.knapsack import KnapsackOptimizer
+from ..optimizer.online import NotADecision, is_inspection
 from ..plancache.cache import NullPlanCache, SnapshotPlanCache, build_key
 from ..planner.candidates import RuleCandidateGenerator
 from ..planner import representations
@@ -62,7 +63,7 @@ class ContextRuntime:
     def __init__(self, *, models, retriever, estimator=None, config: Config | None = None,
                  intent=None, candidates=None, optimizer=None, compressor=None,
                  scheduler=None, verifier=None, plan_cache=None, exporter=None,
-                 learning: bool = False, reward=None, freshness_policy=None):
+                 learning: bool = False, reward=None, freshness_policy=None, data_use=None):
         self.config = config or Config()
         # models: a dict tier->ModelPlugin, or a single ModelPlugin used for all tiers
         if not isinstance(models, dict):
@@ -99,6 +100,9 @@ class ContextRuntime:
         # None / disabled → freshness stays 1.0 and execute() is byte-for-byte the legacy path; set a
         # FreshnessPolicy to derive freshness from retrieved evidence and gate REFRESH at serve time.
         self.freshness_policy = freshness_policy
+        # Provider data-use policy (context_runtime.policy.data_use_guard.DataUseGuard). None = off: nothing changes. With a guard, hits that carry a
+        # provider label (meta["data_use"]) are checked before they reach a model and before the outcome of answering them enters a learner.
+        self.data_use = data_use
 
     # ──────────────────────────── construction ────────────────────────────
 
@@ -157,7 +161,12 @@ class ContextRuntime:
                 or is_bound(self._method_of(c), tenant)]
         return kept or cands
 
-    def _make_plan(self, goal: Goal, *, exclude: frozenset = frozenset()):
+    def _select(self, inspect: bool):
+        """The optimizer's selection for a real decision, or for an inspection. An optimizer that can explore or log (an
+        online one) offers ``preview``, a pure read of what it would serve; a static optimizer's ``select`` is already one."""
+        return (getattr(self.optimizer, "preview", None) if inspect else None) or self.optimizer.select
+
+    def _make_plan(self, goal: Goal, *, exclude: frozenset = frozenset(), inspect: bool = False):
         intent = self.intent.analyze(goal)
         cands = self.candidates.prune(self.candidates.generate(intent, goal), goal)
         cands = self._servable(cands, goal)
@@ -170,16 +179,16 @@ class ContextRuntime:
         scored: list[tuple[Candidate, PlanScore]] = [(c, self.optimizer.score(c, goal)) for c in cands]
         # pass the intent bucket as the selection context — an online (Gen-4) optimizer keys its
         # contextual bandit on it; the static optimizer ignores it.
-        plan = self.optimizer.select(scored, goal, context=intent.bucket)
+        plan = self._select(inspect)(scored, goal, context=intent.bucket)
         plan = replace(plan, intent=intent)   # attach the real intent
-        plan = self._mark_graph(plan, goal, exclude)
+        plan = self._mark_graph(plan, goal, exclude, inspect=inspect)
         return self._mark_representation_fallback(plan, goal), scored, intent
 
     def _graph_state(self, goal: Goal):
         state = getattr(self.retriever, "graph_state", None)
         return state(goal.constraints.tenant) if state is not None else None
 
-    def _mark_graph(self, plan: Plan, goal: Goal, excluded: frozenset = frozenset()) -> Plan:
+    def _mark_graph(self, plan: Plan, goal: Goal, excluded: frozenset = frozenset(), *, inspect: bool = False) -> Plan:
         """A plan that reads a graph provider records WHICH graph: provider, snapshot id of the graph scope, named query. The
         snapshot is what the plan-cache key and replay validation compare; ``semantic_verification`` is always ``not_claimed``."""
         if not plan.chosen.steps or self._method_of(plan.chosen) != GRAPH_CLOSURE:
@@ -194,7 +203,7 @@ class ContextRuntime:
         if c.allow_approximation and not (c.require_exact or c.require_complete) and not excluded:
             # The alternative is part of the PLAN, named before anything runs: what would be substituted if the graph cannot be used.
             try:
-                alt, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}))
+                alt, _, _ = self._make_plan(goal, exclude=frozenset({GRAPH_CLOSURE}), inspect=inspect)
                 extra["approximation_plan"] = {"substitutes": GRAPH_CLOSURE, "alternative_method": self._method_of(alt.chosen),
                                                "alternative_tier": alt.chosen.model_tier, "exact": False}
             except NoEligiblePlan:
@@ -263,14 +272,27 @@ class ContextRuntime:
         return ok
 
     def plan(self, goal, *, sources=None, constraints=None) -> Plan:
-        g = self._coerce_goal(goal, sources, constraints)
+        """The plan the runtime would serve for ``goal`` now, without deciding anything: a read-only inspection. With an
+        online optimizer it is the greedy choice under the current policy, labelled ``executed: False``; it draws no
+        random number, registers nothing, logs no decision and learns nothing, so calling it any number of times leaves
+        the next real decision exactly as it was. ``decide`` (what ``run`` uses) is the decision itself."""
+        return self._plan(self._coerce_goal(goal, sources, constraints), inspect=True)
+
+    def decide(self, goal, *, sources=None, constraints=None) -> Plan:
+        """The plan to execute: the optimizer's real decision. An online optimizer may explore here and logs the decision
+        when it has a decision log; ``run`` composes ``decide → build_context → execute → verify``. With a static
+        optimizer it is the same plan ``plan`` returns."""
+        return self._plan(self._coerce_goal(goal, sources, constraints), inspect=False)
+
+    def _plan(self, g: Goal, *, inspect: bool) -> Plan:
         # the fresh selection runs first (with a policy it raises PolicyDenied when nothing is permitted), then the cache
-        plan, _, intent = self._make_plan(g)
+        plan, _, intent = self._make_plan(g, inspect=inspect)
         key = build_key(intent, g, graph=self._graph_key(plan))
         cached = self.plan_cache.get(key)
         if cached is not None and self._may_replay(cached, plan, g):
             return replace(cached, cache="hit")
-        self.plan_cache.put(key, plan)
+        if not inspect:
+            self.plan_cache.put(key, plan)       # an inspection writes nothing, the plan cache included: only a decision is cached
         return plan
 
     @staticmethod
@@ -465,7 +487,13 @@ class ContextRuntime:
         tb.set_extra("graph", {"used": used, "demotions": [dict(d) for d in demoted], "approximation": dict(approx) if approx else None,
                                "semantic_verification": NOT_CLAIMED})
 
-    def execute(self, ctx: BuiltContext, goal: Goal | None = None, *, as_of=None) -> RunResult:
+    def execute(self, ctx: BuiltContext, goal: Goal | None = None, *, as_of=None, learn: bool = True) -> RunResult:
+        """Run a built context. ``learn=False`` (EXPLAIN ANALYZE) runs it without recording anything learned from it: no
+        cost-model observation and no reward to the online optimizer."""
+        if learn and self.learning and hasattr(self.optimizer, "learn_from_plan") and is_inspection(ctx.plan):
+            raise NotADecision("this plan came from plan() (or explain/simulate), which inspects and decides nothing: no "
+                               "draw, no decision record. Executing it with learning on would credit a reward to an arm the "
+                               "policy never chose. Build the context from decide() (or call run()), or pass learn=False.")
         tb = traces.TraceBuilder(ctx.plan.id, goal.text if goal else ctx.plan.intent.normalized)
         self._trace_graph(ctx, tb)
         if ctx.limitation is not None:      # typed limitation: no model call, no prose answer
@@ -508,6 +536,19 @@ class ContextRuntime:
         # The two strategy namespaces are disjoint, so one classification routes unambiguously.
         tier = ctx.plan.chosen.model_tier
         model = self.models.get(tier) or next(iter(self.models.values()))
+        answer_label = None
+        if self.data_use is not None:
+            dec = self.data_use.check_model(ctx.hits, model)
+            if dec is not None:
+                tb.span("data_use", "verify", {"point": "model-egress", "allowed": dec.allowed, "code": dec.code,
+                                               "decision_id": dec.decision_id, "clause": dec.clause_ref}, t0, traces.now())
+                if not dec.allowed:       # provider data does not go to this model: no call is made, and the reason is typed
+                    return RunResult(answer="", plan=ctx.plan, trace=tb.finalize(), freshness=ctx.plan.score.freshness,
+                                     limitation=Limitation("data_use_denied", dec.reason, (dec.decision_id, dec.code, dec.clause_ref)))
+                answer_label = self.data_use.answer_label(ctx.hits)
+                if answer_label is not None:      # every model call below (sub-calls of multi-shot reasoners included) is checked again at the call
+                    from ..policy.data_use_guard import DataUseGuardedModel
+                    model = DataUseGuardedModel(model, self.data_use)
         _rstep = next((s for s in ctx.plan.chosen.steps if s.type == "reason"), None)
         strategy = (_rstep.params.get("strategy") if _rstep else None) or "single_shot"
         if strategy == "single_shot":
@@ -520,8 +561,19 @@ class ContextRuntime:
                                         verify=bool(_rstep and _rstep.params.get("verify")),
                                         samples=int(_rstep.params.get("self_consistency") or 0) if _rstep else 0)
         t1 = traces.now()
-        result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
-                                               constraints=(goal.constraints if goal else Constraints())))
+        if self.data_use is not None and answer_label is not None:      # second line: every model call in here is checked against the hits' label
+            from ..policy.data_use_guard import DataUseDenied, provenance_scope
+            try:
+                with provenance_scope(self.data_use.label_of(ctx.hits)):
+                    result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
+                                                           constraints=(goal.constraints if goal else Constraints())))
+            except DataUseDenied as e:
+                return RunResult(answer="", plan=ctx.plan, trace=tb.finalize(), freshness=ctx.plan.score.freshness,
+                                 limitation=Limitation("data_use_denied", e.decision.reason,
+                                                       (e.decision.decision_id, e.decision.code, e.decision.clause_ref)))
+        else:
+            result = reasoner.reason(ReasonRequest(context=ctx, capability="synthesis",
+                                                   constraints=(goal.constraints if goal else Constraints())))
         narration = None
         facts = facts_from_hits(ctx.hits) if self.config.verify_narration else []
         if facts:   # a provider attached facts: the narration may not omit or change them (serve the structured rendering otherwise)
@@ -548,11 +600,20 @@ class ContextRuntime:
         tb.set_citations(citations)
         trace = tb.finalize()
 
-        # close the loop: record estimate-vs-actual into the cost-model statistics
-        self.estimator.observe(ctx.plan, trace)
+        # close the loop: record estimate-vs-actual into the cost-model statistics. These are content-free numbers (cost, tokens, latency):
+        # operational telemetry, gated only on operational use when provider data was involved.
+        tel = self.data_use.check_telemetry(ctx.hits) if self.data_use is not None else None
+        if learn and (tel is None or tel.allowed):
+            self.estimator.observe(ctx.plan, trace)
         # and — when learning is on — fold a measured reward back into the online optimizer, so the
-        # DEFAULT serving path learns which (retrieval × tier × strategy) arm wins per bucket.
-        if self.learning and hasattr(self.optimizer, "learn_from_plan"):
+        # DEFAULT serving path learns which (retrieval × tier × strategy) arm wins per bucket. Runtime-level adaptive learning
+        # on provider data needs the provider's terms to allow it (docs/PROVIDER_DATA_USE.md); otherwise the update is skipped.
+        learn_from_run = learn
+        allowed = self.data_use.check_learning(ctx.hits, kind="adaptive") if (self.data_use is not None and self.learning) else None
+        if allowed is not None:
+            trace = replace(trace, extra={**trace.extra, "data_use": {"learning": {"allowed": allowed.allowed, "code": allowed.code,
+                                                                                   "decision_id": allowed.decision_id}}})
+        if learn_from_run and self.learning and hasattr(self.optimizer, "learn_from_plan") and (allowed is None or allowed.allowed):
             self.optimizer.learn_from_plan(ctx.plan, self.reward.reward(trace, verdict))
         if self.config.trace_dir:
             traces.save_trace(trace, self.config.trace_dir)
@@ -565,6 +626,7 @@ class ContextRuntime:
         return RunResult(
             answer=result.text, plan=ctx.plan, trace=trace, citations=citations,
             cost_usd=trace.actual_cost_usd, verdict=verdict, freshness=ctx.plan.score.freshness, narration=narration,
+            provenance=answer_label,
         )
 
     def verify(self, result: RunResult) -> RunResult:
@@ -611,7 +673,7 @@ class ContextRuntime:
         if fast is not None:
             return fast
         try:
-            plan = self.plan(g)
+            plan = self.decide(g)
         except NoEligiblePlan as e:
             tb = traces.TraceBuilder("no-plan", g.text)
             return RunResult(answer="", plan=None, trace=tb.finalize(), limitation=Limitation("no_eligible_plan", e.reason, e.considered))
@@ -622,7 +684,7 @@ class ContextRuntime:
 
     def explain(self, goal, *, analyze: bool = False, sources=None, constraints=None) -> Explanation:
         g = self._coerce_goal(goal, sources, constraints)
-        plan, scored, intent = self._make_plan(g)
+        plan, scored, intent = self._make_plan(g, inspect=True)     # read only: what would be served, not a decision
         chosen = plan.chosen
         rejected_sources = tuple(
             (s.name, "not selected by chosen retrieval method") for s in g.sources
@@ -632,8 +694,9 @@ class ContextRuntime:
 
         analyze_trace = None
         if analyze:
+            # EXPLAIN ANALYZE runs the plan to measure it, and learns nothing from that run
             ctx = self.build_context(plan, g)
-            analyze_trace = self.execute(ctx, g).trace
+            analyze_trace = self.execute(ctx, g, learn=False).trace
 
         return Explanation(
             intent=intent,
@@ -650,7 +713,7 @@ class ContextRuntime:
 
     def simulate(self, goal, *, sources=None, constraints=None) -> Simulation:
         g = self._coerce_goal(goal, sources, constraints)
-        plan, _, intent = self._make_plan(g)
+        plan, _, intent = self._make_plan(g, inspect=True)          # read only, like explain
         s = plan.score
         samples = getattr(getattr(self.estimator, "stats", None), "samples", lambda: 0)()
 

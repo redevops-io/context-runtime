@@ -29,6 +29,12 @@ def _entries(b):
     return ledger.read(b.ledger_path)
 
 
+def _versioned(stats: dict) -> str:
+    """A policy file in the versioned learned-state format (what the bandit writes)."""
+    from context_runtime.learning import state
+    return state.dumps(state.header("bandit-policy", {"learner": "EpsilonGreedyBandit"}), json.dumps(stats))
+
+
 def test_every_observation_says_who_produced_it(tmp_path):
     b = _bandit(tmp_path)
     b.update("c", ARMS[0], 1.0, provenance={"source": "verifier", "run_id": "r1"})
@@ -88,7 +94,7 @@ def test_rollback_refuses_when_the_history_does_not_reproduce_the_policy(tmp_pat
 
 
 def test_a_policy_learned_before_the_ledger_is_its_starting_point(tmp_path):
-    (tmp_path / "policy.json").write_text(json.dumps({"c": {"x": [4, 0.25], "y": [0, 1.0]}}), encoding="utf-8")
+    (tmp_path / "policy.json").write_text(_versioned({"c": {"x": [4, 0.25], "y": [0, 1.0]}}), encoding="utf-8")
     b = _bandit(tmp_path)
     b.update("c", ARMS[0], 1.0)
     assert [e["op"] for e in _entries(b)] == ["baseline", "update"]
@@ -150,23 +156,30 @@ def test_reset_forgets_and_names_who_asked(tmp_path):
     assert ledger.same_learning(ledger.rebuild(_entries(b)), b.stats)
 
 
-@pytest.mark.parametrize("content", ['{"c": ', '[1, 2]', '{"c": {"x": "nonsense"}}', ''])
-def test_an_unreadable_policy_file_is_kept_and_said_so(tmp_path, caplog, content):
+@pytest.mark.parametrize("content", ['{"c": ', '[1, 2]', '{"c": {"x": "nonsense"}}', '', _versioned({"c": {"x": "nonsense"}})])
+def test_an_unreadable_policy_file_is_quarantined_in_place_and_said_so(tmp_path, caplog, content):
+    """An unreadable or legacy (headerless) file is quarantined: not loaded, left where it is byte for byte (it used to be
+    renamed), never written over, and reported. Learning goes on in memory."""
     (tmp_path / "policy.json").write_text(content, encoding="utf-8")
     with caplog.at_level(logging.WARNING, logger="context_runtime.learning"):
         b = _bandit(tmp_path)
-    kept = [f for f in os.listdir(tmp_path) if ".corrupt-" in f]
-    assert len(kept) == 1 and (tmp_path / kept[0]).read_text(encoding="utf-8") == content and any("could not be read" in r.message for r in caplog.records)
+    assert os.listdir(tmp_path) == ["policy.json"] and any("quarantined" in r.message for r in caplog.records)
+    assert b.status()["quarantined"] and b.status()["persist_blocked"] and not b.loaded
     b.update("c", ARMS[0], 1.0)
     assert b.value("c", "x") == (1, 1.0)
+    assert os.listdir(tmp_path) == ["policy.json"] and (tmp_path / "policy.json").read_text(encoding="utf-8") == content
 
 
-def test_restarting_blank_after_a_corrupt_file_keeps_the_history_true(tmp_path):
+def test_a_corrupt_file_and_its_ledger_are_left_as_they_were(tmp_path):
     b = _bandit(tmp_path)
     b.update("c", ARMS[0], 0.2)
     (tmp_path / "policy.json").write_text("{broken", encoding="utf-8")
+    history = (tmp_path / "policy.json.ledger.jsonl").read_bytes()
     again = _bandit(tmp_path)
-    assert again.status()["observations"] == 0 and ledger.same_learning(ledger.rebuild(_entries(again)), again.stats)
+    again.update("c", ARMS[1], 0.9)
+    assert again.status()["observations"] == 1 and again.quarantined == "unreadable: JSONDecodeError"
+    assert (tmp_path / "policy.json").read_text(encoding="utf-8") == "{broken"
+    assert (tmp_path / "policy.json.ledger.jsonl").read_bytes() == history
 
 
 def test_an_unreadable_file_that_cannot_be_moved_is_never_overwritten(tmp_path, monkeypatch):
@@ -185,7 +198,7 @@ def test_an_unreadable_file_that_cannot_be_moved_is_never_overwritten(tmp_path, 
 
 def test_a_persisted_arm_that_is_not_declared_can_never_be_selected(tmp_path):
     """A removed (or invented) arm with the best score made select() raise StopIteration."""
-    (tmp_path / "policy.json").write_text(json.dumps({"c": {"removed": [9, 99.0], "x": [1, 0.1], "y": [1, 0.2]}}), encoding="utf-8")
+    (tmp_path / "policy.json").write_text(_versioned({"c": {"removed": [9, 99.0], "x": [1, 0.1], "y": [1, 0.2]}}), encoding="utf-8")
     b = _bandit(tmp_path)
     assert b.select("c").key == "y"
 

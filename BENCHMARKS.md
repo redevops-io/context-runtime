@@ -10,7 +10,8 @@ headline is cross-checked in the independent Go re-implementation).
 (xAI, OpenAI-compatible, ~5× cheaper), now a *dedicated* judge endpoint kept separate from the chat
 model (`CR_JUDGE_BASE_URL` / `CR_JUDGE_MODEL` / `CR_JUDGE_API_KEY`, default `grok-4.5`). Note: the
 offline benchmarks below use a *seeded coverage judge* (no live LLM), so their numbers are unaffected
-by the judge model — the judge swap changes the **live** self-learning RAG's cost, not these results.
+by the judge model — the judge swap changes the cost of the chat tenant's opt-in learning mode (off by default,
+see [docs/chat-demo-learning-modes.md](docs/chat-demo-learning-modes.md)), not these results.
 
 ---
 

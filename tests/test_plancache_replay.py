@@ -20,20 +20,20 @@ def test_default_is_snapshot_cache_and_replays_identical_requests():
     rt = ContextRuntime.default(DOCS)
     assert isinstance(rt.plan_cache, SnapshotPlanCache)
     src = [SourceRef(name="kb", version="v1")]
-    p1 = rt.plan("why did deployment X fail", sources=src)
+    p1 = rt.decide("why did deployment X fail", sources=src)
     assert p1.cache in ("miss", "bypass")
-    p2 = rt.plan("why did deployment X fail", sources=src)   # same pinned evidence → replay HIT
+    p2 = rt.decide("why did deployment X fail", sources=src)   # same pinned evidence → replay HIT
     assert p2.cache == "hit"
 
 
 def test_mutating_a_source_version_misses_the_cache():
     rt = ContextRuntime.default(DOCS)
     q = "why did deployment X fail"
-    rt.plan(q, sources=[SourceRef(name="kb", version="v1")])                 # seed
-    hit = rt.plan(q, sources=[SourceRef(name="kb", version="v1")])
+    rt.decide(q, sources=[SourceRef(name="kb", version="v1")])                 # seed
+    hit = rt.decide(q, sources=[SourceRef(name="kb", version="v1")])
     assert hit.cache == "hit"
     # evidence mutates v1 → v2: source_fingerprint changes, so replay must NOT reuse the v1 plan
-    miss = rt.plan(q, sources=[SourceRef(name="kb", version="v2")])
+    miss = rt.decide(q, sources=[SourceRef(name="kb", version="v2")])
     assert miss.cache in ("miss", "bypass")
 
 

@@ -1,6 +1,6 @@
 # LibreChat config for the public Context Runtime demo — ONE custom endpoint pointed at the
 # control plane (contextruntime:8092/v1) that serves THREE corpus-scoped models, each its own
-# self-learning Context Runtime tenant. The Libre Query Board (baked into the fork) renders
+# Context Runtime tenant (learning is off by default; see docs/chat-demo-learning-modes.md). The Libre Query Board (baked into the fork) renders
 # under the chat box and inspects the corpus of whichever model is selected.
 version: 1.2.1
 cache: true
@@ -20,19 +20,19 @@ modelSpecs:
     - name: "context-runtime-finance"
       label: "Context Runtime · FinanceBench"
       default: true
-      description: "Self-learning RAG over the FinanceBench corpus (real SEC 10-K filings) — Context Runtime decides what the model sees before it answers."
+      description: "Adaptive RAG — governed retrieval with optional feedback-driven learning. Over the FinanceBench corpus (real SEC 10-K filings): Context Runtime decides what the model sees before it answers."
       preset:
         endpoint: "Context Runtime"
         model: "context-runtime-finance"
     - name: "context-runtime-medical"
       label: "Context Runtime · MedicalBench"
-      description: "Self-learning RAG over the PubMedQA corpus (expert-labeled biomedical abstracts) — the same runtime, a different domain."
+      description: "Adaptive RAG — governed retrieval with optional feedback-driven learning. Over the PubMedQA corpus (expert-labeled biomedical abstracts): the same runtime, a different domain."
       preset:
         endpoint: "Context Runtime"
         model: "context-runtime-medical"
     - name: "context-runtime-mixed"
       label: "Context Runtime · Mixed (finance × medical)"
-      description: "A heterogeneous mix of the finance AND medical corpora, sharded + coverage-routed — a query is answered from the domain it belongs to, cutting cross-domain noise to zero. The whitepaper's heterogeneous-source win, live."
+      description: "Adaptive RAG — governed retrieval with optional feedback-driven learning. A heterogeneous mix of the finance AND medical corpora, sharded + coverage-routed — a query is answered from the domain it belongs to, cutting cross-domain noise to zero. The whitepaper's heterogeneous-source win, live."
       preset:
         endpoint: "Context Runtime"
         model: "context-runtime-mixed"
@@ -52,4 +52,4 @@ endpoints:
       titleConvo: true
       titleModel: "context-runtime-finance"
       summarize: false
-      modelDisplayLabel: "Context Runtime (self-learning RAG)"
+      modelDisplayLabel: "Context Runtime · Adaptive RAG"

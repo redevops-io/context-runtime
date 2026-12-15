@@ -12,6 +12,9 @@ from .plane import (
 )
 from .store import Rule, RuleStore, rule_id, scopes_for
 from .factories import global_policy_commands, policy_commands
+from .data_use import (
+    DataUseDecision, DataUseRequest, Label, PolicyRegistry, Purpose, Tagged, Tri, decide as decide_data_use, derive as derive_data_use)
+from .data_use_guard import DataUseDenied, DataUseGuard, DataUseGuardedModel, ModelDestination, provenance_scope, tag_hit
 
 __all__ = [
     "Rule", "RuleStore", "rule_id", "scopes_for",
@@ -19,4 +22,7 @@ __all__ = [
     "GuardrailProvider", "ApprovalProvider", "Policy", "set_default_policy", "current_policy",
     "Command", "CommandRegistry", "parse_args", "role_gate",
     "policy_commands", "global_policy_commands",
+    # provider data-use policy (docs/PROVIDER_DATA_USE.md)
+    "DataUseDecision", "DataUseRequest", "Label", "PolicyRegistry", "Purpose", "Tagged", "Tri", "decide_data_use", "derive_data_use",
+    "DataUseDenied", "DataUseGuard", "DataUseGuardedModel", "ModelDestination", "provenance_scope", "tag_hit",
 ]
