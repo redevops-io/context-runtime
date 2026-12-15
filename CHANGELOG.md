@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.7.4 — 2026-12-15
+
+Notes: [docs/release-0.7.4.md](docs/release-0.7.4.md).
+
 ### Security
 - `fit_calibration` writes the single chat tenant's map to `CR_CALIBRATION_PATH` when that is set, the path the control
   plane loads it from; `CR_CALIBRATION_PATH` is now documented. `GET /learning/status` no longer lists a learned-state
@@ -178,9 +182,9 @@
   `/librechat/explain` and `/librechat/compare` show it on the `temporal` rows, so a deployment can check that DIVER
   ran more than one round and count its reasoning calls without changing any setting. A `temporal` row without it came
   from the single-hop fallback. Prompts and model outputs are not kept.
-- `CR_FROZEN_POLICY` in the control plane: `learned` (the default; unchanged) serves the saved policy while frozen, and
-  `default` serves the declared default strategy and reads no learned file (bandit policy, quality ledger, calibration
-  map), leaving existing files untouched. It has no effect while learning is on.
+- `CR_FROZEN_POLICY` in the control plane: `default` (also when unset; see Security above) serves the declared default
+  strategy while frozen and reads no learned file (bandit policy, quality ledger, calibration map), leaving existing files
+  untouched, and `learned` serves the saved, approved policy, frozen. It has no effect while learning is on.
 - Opt-in evaluation records for the chat tenants (`CR_DECISION_LOG=1`, with a required `CR_DECISION_LOG_SALT` and
   `CR_DECISION_LOG_MAX_AGE_DAYS`, default 30). Each turn writes a decision record, and each judgment or implicit signal
   writes an outcome record, in the decision-log format. These are records only: no policy is updated.
