@@ -1,0 +1,8 @@
+docling==2.159.1
+mlx-vlm==0.8.6
+transformers==5.27.1
+reportlab
+pypdf==7.2.0
+pytest
+duckdb==1.5.5
+onnxruntime

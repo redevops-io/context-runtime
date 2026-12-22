@@ -1,0 +1,290 @@
+[
+  {
+    "file": "QZ1731.pdf",
+    "sha256": "e58fded14e815809a12adfe8953902532773ff3c82d95ba1aece9b6ccd4f6f4f",
+    "kind": "Invoice",
+    "mode": "native",
+    "query": "QZ1731 Harbor amount due USD",
+    "expected": "103.37",
+    "ref": "QZ1731"
+  },
+  {
+    "file": "QZ1744.pdf",
+    "sha256": "a0ff4f8f9496638e2185c87048984a7e6faec1500672856b4796334be105c992",
+    "kind": "Purchase order",
+    "mode": "native",
+    "query": "QZ1744 Harbor amount due USD",
+    "expected": "126.54",
+    "ref": "QZ1744"
+  },
+  {
+    "file": "QZ1757.pdf",
+    "sha256": "07c7a04e8330317d6b3d0790a4a2a3bc5dfec265b6f90472ca2f29182991f3aa",
+    "kind": "Credit note",
+    "mode": "native",
+    "query": "QZ1757 Harbor amount due USD",
+    "expected": "149.71",
+    "ref": "QZ1757"
+  },
+  {
+    "file": "QZ1770.pdf",
+    "sha256": "3df8dedd208d4f7c7dd1c24c868bfe88b0099804518857a52c43f062a0f4d771",
+    "kind": "Contract amendment",
+    "mode": "native",
+    "query": "QZ1770 Harbor amount due USD",
+    "expected": "172.88",
+    "ref": "QZ1770"
+  },
+  {
+    "file": "QZ1783.pdf",
+    "sha256": "09fca9465a61657ad5bbb3fbd07f2e57b11a27040eb5aae5775cf5101ecc8f34",
+    "kind": "Invoice",
+    "mode": "scan",
+    "query": "QZ1783 Harbor amount due USD",
+    "expected": "195.05",
+    "ref": "QZ1783"
+  },
+  {
+    "file": "QZ1796.pdf",
+    "sha256": "d5dbea19c95b8e9b4f96dbb908096ac5c4fbb0e8e33f502ac6a7318c5bb833d6",
+    "kind": "Purchase order",
+    "mode": "scan",
+    "query": "QZ1796 Harbor amount due USD",
+    "expected": "218.22",
+    "ref": "QZ1796"
+  },
+  {
+    "file": "QZ1809.pdf",
+    "sha256": "5ff81c79cb296720f139625813a6b39c9484f51de448a59fbb874b0c7bb575e7",
+    "kind": "Credit note",
+    "mode": "scan",
+    "query": "QZ1809 Harbor amount due USD",
+    "expected": "241.39",
+    "ref": "QZ1809"
+  },
+  {
+    "file": "QZ1822.pdf",
+    "sha256": "ced63d77a13afa7225b02ddb84663a996b8b9bdd6522adc9c3f7affe0a3b93ac",
+    "kind": "Contract amendment",
+    "mode": "scan",
+    "query": "QZ1822 Harbor amount due USD",
+    "expected": "264.56",
+    "ref": "QZ1822"
+  },
+  {
+    "file": "QZ1835.pdf",
+    "sha256": "c793bf1e8b6adcd2699f8efbea7ec68a3bfee5a3be386802542b64fb7b85cfd0",
+    "kind": "Invoice",
+    "mode": "low contrast",
+    "query": "QZ1835 Harbor amount due USD",
+    "expected": "287.73",
+    "ref": "QZ1835"
+  },
+  {
+    "file": "QZ1848.pdf",
+    "sha256": "5d0ac34ff2c5d55db7e4bd00bcee0ba52ffad106206de5f59bc7023941ec91cc",
+    "kind": "Purchase order",
+    "mode": "low contrast",
+    "query": "QZ1848 Harbor amount due USD",
+    "expected": "310.90",
+    "ref": "QZ1848"
+  },
+  {
+    "file": "QZ1861.pdf",
+    "sha256": "46d7311066070a93055a97c56c1f229a77bd201a9feff59ac9ba349a060c4314",
+    "kind": "Credit note",
+    "mode": "low contrast",
+    "query": "QZ1861 Harbor amount due USD",
+    "expected": "333.07",
+    "ref": "QZ1861"
+  },
+  {
+    "file": "QZ1874.pdf",
+    "sha256": "a15daa33bed515d2d3e3274830aab5af7d8f447398665eb86d51d0ab2d4b8da8",
+    "kind": "Contract amendment",
+    "mode": "low contrast",
+    "query": "QZ1874 Harbor amount due USD",
+    "expected": "356.24",
+    "ref": "QZ1874"
+  },
+  {
+    "file": "QZ1887.pdf",
+    "sha256": "6130aafe9170f785c174680f2c18305e756a56e55a34a2bc64aa7c5ca76b52c6",
+    "kind": "Invoice",
+    "mode": "appendix",
+    "query": "QZ1887 Harbor amount due USD",
+    "expected": "379.41",
+    "ref": "QZ1887"
+  },
+  {
+    "file": "QZ1900.pdf",
+    "sha256": "25f4fe95420ab1e39215a6dfbbf809f97d917b0363678f4142318a495533075b",
+    "kind": "Purchase order",
+    "mode": "appendix",
+    "query": "QZ1900 Harbor amount due USD",
+    "expected": "402.58",
+    "ref": "QZ1900"
+  },
+  {
+    "file": "QZ1913.pdf",
+    "sha256": "0f085258fdf360bb01a863fbc95e7974fb52961d395041b08d80d87e29a6097c",
+    "kind": "Credit note",
+    "mode": "appendix",
+    "query": "QZ1913 Harbor amount due USD",
+    "expected": "425.75",
+    "ref": "QZ1913"
+  },
+  {
+    "file": "QZ1926.pdf",
+    "sha256": "dad525352887d73868d956e888271a6d48baa848543111a0612bf3e8274a9950",
+    "kind": "Contract amendment",
+    "mode": "appendix",
+    "query": "QZ1926 Harbor amount due USD",
+    "expected": "448.92",
+    "ref": "QZ1926"
+  },
+  {
+    "file": "QZ1939.pdf",
+    "sha256": "fa5900ade7417bdfad7125217c6e8ae6dd28b3d3bb5258c5d42070b2010766e0",
+    "kind": "Invoice",
+    "mode": "native",
+    "query": "QZ1939 Harbor amount due USD",
+    "expected": "471.09",
+    "ref": "QZ1939"
+  },
+  {
+    "file": "QZ1952.pdf",
+    "sha256": "905e8b1048069f742024c96b3517bb07b2b081771c7ae5ee7fcfb2273f5277f9",
+    "kind": "Purchase order",
+    "mode": "native",
+    "query": "QZ1952 Harbor amount due USD",
+    "expected": "494.26",
+    "ref": "QZ1952"
+  },
+  {
+    "file": "QZ1965.pdf",
+    "sha256": "219b29db71f5f307f9db2d2016590f07b51fd380aa42f6bbb89aa032a437c052",
+    "kind": "Credit note",
+    "mode": "native",
+    "query": "QZ1965 Harbor amount due USD",
+    "expected": "517.43",
+    "ref": "QZ1965"
+  },
+  {
+    "file": "QZ1978.pdf",
+    "sha256": "43375f49b8136cd0e3233cba06a76bb55605fcb0498fd61bfa9b8496fe1e666c",
+    "kind": "Contract amendment",
+    "mode": "native",
+    "query": "QZ1978 Harbor amount due USD",
+    "expected": "540.60",
+    "ref": "QZ1978"
+  },
+  {
+    "file": "QZ1991.pdf",
+    "sha256": "9ef32452e1502e629bfde00f5dc8635edc06451fa55da15e45dd0cc420d40fea",
+    "kind": "Invoice",
+    "mode": "scan",
+    "query": "QZ1991 Harbor amount due USD",
+    "expected": "563.77",
+    "ref": "QZ1991"
+  },
+  {
+    "file": "QZ2004.pdf",
+    "sha256": "3d74fb8b807890f8436020fb70fdf77387b9dd0ff76d85524798dbb527176f62",
+    "kind": "Purchase order",
+    "mode": "scan",
+    "query": "QZ2004 Harbor amount due USD",
+    "expected": "586.94",
+    "ref": "QZ2004"
+  },
+  {
+    "file": "QZ2017.pdf",
+    "sha256": "ac3793bfec3ffa87dd702941d1643598ff5b2a6611aa6ee30e7f1c8bfbfc16e7",
+    "kind": "Credit note",
+    "mode": "scan",
+    "query": "QZ2017 Harbor amount due USD",
+    "expected": "609.11",
+    "ref": "QZ2017"
+  },
+  {
+    "file": "QZ2030.pdf",
+    "sha256": "93d7c1323b4276535eb6999d5de3f9a069cefa35865b6f130900c80071ce69b4",
+    "kind": "Contract amendment",
+    "mode": "scan",
+    "query": "QZ2030 Harbor amount due USD",
+    "expected": "632.28",
+    "ref": "QZ2030"
+  },
+  {
+    "file": "QZ2043.pdf",
+    "sha256": "389d62a24816ebdf1dad4d411bde8158b7bc25d8ac44b71a756f38d1dcc7728f",
+    "kind": "Invoice",
+    "mode": "low contrast",
+    "query": "QZ2043 Harbor amount due USD",
+    "expected": "655.45",
+    "ref": "QZ2043"
+  },
+  {
+    "file": "QZ2056.pdf",
+    "sha256": "6b1e609de202dd0a0701c1cdd91bdb0d500c01c914008aef76ed6d9f427d7ec6",
+    "kind": "Purchase order",
+    "mode": "low contrast",
+    "query": "QZ2056 Harbor amount due USD",
+    "expected": "678.62",
+    "ref": "QZ2056"
+  },
+  {
+    "file": "QZ2069.pdf",
+    "sha256": "568acbb0772893121417d85b78bf0d59d380b20230ba91e495e8879178b523e7",
+    "kind": "Credit note",
+    "mode": "low contrast",
+    "query": "QZ2069 Harbor amount due USD",
+    "expected": "701.79",
+    "ref": "QZ2069"
+  },
+  {
+    "file": "QZ2082.pdf",
+    "sha256": "008f02c253b868b49319844c41186829cb929bc827a629a39d2ea1c001dd1b58",
+    "kind": "Contract amendment",
+    "mode": "low contrast",
+    "query": "QZ2082 Harbor amount due USD",
+    "expected": "724.96",
+    "ref": "QZ2082"
+  },
+  {
+    "file": "QZ2095.pdf",
+    "sha256": "e69d492824fc8cd759595cacfd1a98621842cc0c7ee2a284a8d0a3a7e034d14b",
+    "kind": "Invoice",
+    "mode": "appendix",
+    "query": "QZ2095 Harbor amount due USD",
+    "expected": "747.13",
+    "ref": "QZ2095"
+  },
+  {
+    "file": "QZ2108.pdf",
+    "sha256": "5455e7a8b6faec2bb986e1953f6419b7c8c93d00c1d5a14cf68dd2d56418005f",
+    "kind": "Purchase order",
+    "mode": "appendix",
+    "query": "QZ2108 Harbor amount due USD",
+    "expected": "770.30",
+    "ref": "QZ2108"
+  },
+  {
+    "file": "QZ2121.pdf",
+    "sha256": "5edf783d491c76d619f696cc4474e0be7ad028f08571f7cbadcb56ee4d97f0d2",
+    "kind": "Credit note",
+    "mode": "appendix",
+    "query": "QZ2121 Harbor amount due USD",
+    "expected": "793.47",
+    "ref": "QZ2121"
+  },
+  {
+    "file": "QZ2134.pdf",
+    "sha256": "68e44e7d485d89eb510b334318b14429bc490a55988b015f259e46bd5c6763bb",
+    "kind": "Contract amendment",
+    "mode": "appendix",
+    "query": "QZ2134 Harbor amount due USD",
+    "expected": "816.64",
+    "ref": "QZ2134"
+  }
+]
