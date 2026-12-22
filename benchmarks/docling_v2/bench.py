@@ -57,8 +57,10 @@ for row in json.loads(manifest):
         r = converter.convert(p, max_num_pages=1, max_file_size=1000000)
         status = r.status.value
         text = r.document.export_to_markdown()
-        (folder / (p.stem + ".json")).write_text(json.dumps(r.document.export_to_dict()))
-    (folder / (p.stem + ".txt")).write_text(text)
+        (folder / (p.stem + ".json")).write_text(
+            json.dumps(r.document.export_to_dict()), encoding="utf-8"
+        )
+    (folder / (p.stem + ".txt")).write_text(text, encoding="utf-8")
     print(
         json.dumps(
             dict(

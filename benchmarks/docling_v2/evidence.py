@@ -28,7 +28,9 @@ def verify(arm, row, observed):
 
 
 def observations(arm, rows):
-    data = [json.loads(line) for line in Path(arm + ".jsonl").read_text().splitlines()]
+    data = [
+        json.loads(line) for line in Path(arm + ".jsonl").read_text(encoding="utf-8").splitlines()
+    ]
     for row, obs in zip(rows, data, strict=True):
         verify(arm, row, obs)
     return data

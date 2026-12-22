@@ -31,7 +31,7 @@ class Lexical:
         return vectors
 
 
-rows = json.loads(Path("corpus/manifest.json").read_text())
+rows = json.loads(Path("corpus/manifest.json").read_text(encoding="utf-8"))
 for arm in ("native", "standard", "500m", "2b"):
     obs = observations(arm, rows)
     assert [x["file"] for x in obs] == [x["file"] for x in rows]
@@ -44,7 +44,7 @@ for arm in ("native", "standard", "500m", "2b"):
         file = Path(x["file"]).stem + ".txt"
         hits = db.semantic_search(x["query"], top_k=5, threshold=0.0)
         rank = next((i + 1 for i, h in enumerate(hits) if h["filename"] == file), 0)
-        text = (root / file).read_text()
+        text = (root / file).read_text(encoding="utf-8")
         # A hit is only an extraction diagnostic. No field or source approval.
         exact = bool(re.search(r"(?<![\d.,+-])" + re.escape(x["expected"]) + r"(?![\d.,])", text))
         for key in ("all", x["mode"]):

@@ -14,7 +14,7 @@ def check(root, row):
     doc = DoclingDocument.model_validate_json(raw)
     rebuilt = DoclingDocument.model_validate_json(doc.model_dump_json())
     assert doc.export_to_dict() == rebuilt.export_to_dict()
-    assert doc.export_to_markdown() == (root / (stem + ".txt")).read_text()
+    assert doc.export_to_markdown() == (root / (stem + ".txt")).read_text(encoding="utf-8")
     assert set(doc.pages) == {1}
     items = [item for item, _ in doc.iterate_items() if hasattr(item, "prov")]
     missing = sum(not item.prov for item in items)
@@ -37,7 +37,7 @@ def check(root, row):
 
 if __name__ == "__main__":
     for arm in ("standard", "500m", "2b"):
-        rows = json.loads(Path("corpus/manifest.json").read_text())
+        rows = json.loads(Path("corpus/manifest.json").read_text(encoding="utf-8"))
         observations(arm, rows)
         for row in rows:
             print(json.dumps(dict(arm=arm, **check(Path("results") / arm, row))))

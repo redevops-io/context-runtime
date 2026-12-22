@@ -22,4 +22,4 @@ for (package, sha), root in zip(versions, os.environ["PYTHONPATH"].split(os.path
     with tarfile.open("package.tar") as tf:
         tf.extractall(out, filter="data")
     Path("package.tar").unlink()
-Path("source.json").write_text(json.dumps(dict(versions)))
+Path("source.json").write_text(json.dumps(dict(versions)), encoding="utf-8")

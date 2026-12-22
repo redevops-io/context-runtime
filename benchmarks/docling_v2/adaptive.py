@@ -6,7 +6,7 @@ from pathlib import Path
 
 from evidence import has_reference, observations
 
-rows = json.loads(Path("corpus/manifest.json").read_text())
+rows = json.loads(Path("corpus/manifest.json").read_text(encoding="utf-8"))
 for arm in ("standard", "500m", "2b"):
     latencies = []
     refs = 0
@@ -20,7 +20,7 @@ for arm in ("standard", "500m", "2b"):
         calls += int(fallback)
         text = (
             Path("results") / (arm if fallback else "native") / (row["ref"] + ".txt")
-        ).read_text()
+        ).read_text(encoding="utf-8")
         refs += int(has_reference(row["ref"], text))
         latencies.append(native["ms"] + (other["ms"] if fallback else 0))
     print(

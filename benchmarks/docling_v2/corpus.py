@@ -53,4 +53,4 @@ for i in range(32):
             ref=ref,
         )
     )
-(root / "manifest.json").write_text(json.dumps(records, indent=2))
+(root / "manifest.json").write_text(json.dumps(records, indent=2), encoding="utf-8")

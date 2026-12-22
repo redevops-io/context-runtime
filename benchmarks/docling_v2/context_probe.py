@@ -12,7 +12,7 @@ from context_runtime.types import RawAsset
 
 class Samples:
     def read(self):
-        for row in json.loads(Path("corpus/manifest.json").read_text()):
+        for row in json.loads(Path("corpus/manifest.json").read_text(encoding="utf-8")):
             p = Path("corpus") / row["file"]
             assert hashlib.sha256(p.read_bytes()).hexdigest() == row["sha256"]
             yield RawAsset(
@@ -25,7 +25,7 @@ class Replay:
         self.root = Path("results") / arm
 
     def extract(self, asset):
-        return (self.root / (asset.label + ".txt")).read_text(), "pdf"
+        return (self.root / (asset.label + ".txt")).read_text(encoding="utf-8"), "pdf"
 
 
 for arm in ("native", "standard", "500m", "2b"):
@@ -36,6 +36,7 @@ for arm in ("native", "standard", "500m", "2b"):
             extractor=MultimodalExtractor() if arm == "native" else Replay(arm),
         )
         records = [
-            json.loads(s) for s in Path(tmp, "index.manifest.jsonl").read_text().splitlines()
+            json.loads(s)
+            for s in Path(tmp, "index.manifest.jsonl").read_text(encoding="utf-8").splitlines()
         ]
         print(arm, stats.written, stats.skipped_empty, len(set(x["source"] for x in records)))

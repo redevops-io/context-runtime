@@ -8,7 +8,7 @@ for size, sha in [
     ("500m", "5c755096c2bda47ca448794fb842f758dd959a58"),
     ("2b", "1188de9c73d1944d15bbd03ea8691fffe9d1ac09"),
 ]:
-    d = json.load(open(size + ".json"))
+    d = json.load(open(size + ".json", encoding="utf-8"))
     assert d["sha"] == sha and d["cardData"]["license"] == "apache-2.0"
     files = {
         f["rfilename"]: f
