@@ -2,6 +2,27 @@
 
 ## Unreleased
 
+## 0.7.5 — 2026-12-22
+
+Notes: [docs/release-0.7.5.md](docs/release-0.7.5.md).
+
+### Added
+- Optional PDF fallback through a separately supervised Docling worker (#157). `context_runtime.ingest.docling` holds a
+  byte-only client (`Worker`, one private Unix socket per trust boundary, no paths or credentials sent) and
+  `AdaptiveExtractor`, which calls the worker only when the caller's own native extractor reports `no_text_layer`. Every
+  other native outcome (refusal, encryption, limits, malformed input) is kept. A conversion is accepted only with status
+  `ok`, the SHA-256 of the bytes sent, the model asked for, a parser identity, non-empty text and a `DoclingDocument` with
+  pages. The worker (`deploy/docling`) is a POSIX process with no network listener, lazy model slots, request, time and
+  sampled-memory limits, and cleanup on cancellation or shutdown. Nothing is wired in by default, and no model, Docling,
+  MLX or Torch dependency is added to the package.
+- A pinned synthetic Mac harness comparing native and Docling PDF extraction (`benchmarks/docling_v2`, #156), with an
+  illustrative evidence card (`docs/evidence/cr_docling_smoke.yaml`). Benchmark only.
+- Typed semantic quantities resolved before a tool is invoked: cash flows, balances, calendar values, price bases and
+  changes are kept apart (`context_runtime.execution.quantities`, #155).
+- Capabilities resolved by outcome contracts, and independent scenarios composed, for callers with preauthorized
+  capability catalogs: all required outputs and supplied inputs are enforced, state stays isolated and unconditional
+  graphs are ordered (#154).
+
 ## 0.7.4 — 2026-12-15
 
 Notes: [docs/release-0.7.4.md](docs/release-0.7.4.md).
