@@ -1,0 +1,13 @@
+claim_id: cr_docling_smoke
+claim: "32 synthetic one-page PDFs. Standard and 500M preserved 32 identifiers. 2B preserved 29 and native 16."
+status: Illustrative/synthetic
+code_commit: "3aca688ba3aef8138d7041c9c4db1594e303ea1b"
+dataset: "benchmarks/docling_v2/manifest.json generated on arm64 macOS"
+protocol: "Serial extraction. Count delimited reference tokens. Fresh in-memory DuckDB per arm, same text chunker and deterministic hashed token probe."
+model: "Docling 2.159.1, RapidOCR, IBM Granite Docling V2 500M and 2B MLX-VLM 0.8.6, exact weights in weights.sha256"
+metrics: "Top-1 file matches 16/32 native, 32/32 standard, 32/32 500M, 30/32 2B. One run. Ties may vary."
+baselines: "pypdf 7.2.0 via kernel and standard Docling"
+reproduce: "From benchmarks/docling_v2 with LAB and PYTHONPATH per README, run sh setup.sh then sh run.sh"
+artifacts: "benchmarks/docling_v2/manifest.json and smoke-results.jsonl"
+limitations: "Small templated generated pages. No held-out data, field attribution, enterprise authorization, production embeddings or app qualification."
+review: "Internal static review identified reference boundary and provenance flaws. Corrected and rerun with negative checks."
