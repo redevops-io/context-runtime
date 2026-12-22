@@ -5,11 +5,12 @@ description = "Context Runtime — a database query planner for LLM context. The
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "AGPL-3.0-or-later WITH Commons-Clause" }
-# v0.1 core runs fully offline with the stub plugins. The base install needs only pyyaml: contract-fact extraction and
+# v0.1 core runs fully offline with the stub plugins. Windows additionally needs IANA timezone data for business-day calculations. contract-fact extraction and
 # resolution (context_runtime.contracts, with the `graph` extra) and the source verifier import nothing else, and that is the
 # set an embedding application such as the agentic-os desktop sidecar ships.
 dependencies = [
     "pyyaml>=6.0",
+    "tzdata>=2025.2; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]
