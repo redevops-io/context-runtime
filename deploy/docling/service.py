@@ -58,14 +58,24 @@ class Slot:
             if self.proc.returncode is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(self.proc.pid, signal.SIGKILL)
-            await self.proc.wait()
+            # Drain a paused pipe even if its consumer was cancelled mid-frame.
+            async with asyncio.timeout(5):
+                while await self.proc.stdout.read(65536):
+                    pass
+                await self.proc.wait()
             self.proc = None
         if self.home:
             self.home.cleanup()
             self.home = None
 
     async def monitor(self):
-        parent = psutil.Process(self.proc.pid)
+        try:
+            parent = psutil.Process(self.proc.pid)
+        except psutil.Error:
+            if self.proc.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(self.proc.pid, signal.SIGKILL)
+            return
         while self.proc.returncode is None:
             try:
                 rss = parent.memory_info().rss
@@ -179,13 +189,18 @@ async def serve(args, identity):
                 payload = b'{"status":"limit"}' if slot and slot.over else b'{"status":"failed"}'
             writer.write(struct.pack("!I", len(payload)) + payload)
             await asyncio.wait_for(writer.drain(), args.seconds)
-        except OSError:
-            pass
+        except (OSError, asyncio.CancelledError):
+            writer.transport.abort()
         finally:
             if slot:
                 queue.put_nowait(slot)
             writer.close()
-            active.discard(task)
+            try:
+                await asyncio.wait_for(writer.wait_closed(), 1)
+            except (TimeoutError, OSError, asyncio.CancelledError):
+                writer.transport.abort()
+            finally:
+                active.discard(task)
 
     done = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -201,11 +216,11 @@ async def serve(args, identity):
         await done.wait()
     finally:
         server.close()
-        await server.wait_closed()
         for task in active:
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
         await asyncio.gather(*(slot.stop() for slot in slots))
+        await asyncio.wait_for(server.wait_closed(), 3)
         path.unlink(missing_ok=True)
 
 
