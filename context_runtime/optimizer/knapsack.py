@@ -13,6 +13,7 @@ the enterprise layer injects concrete PolicyEngine / TrustLedger adapters.
 """
 from __future__ import annotations
 
+from .evidence import EvidenceReview
 from ..constraints.hard import feasible
 from ..plugins.base import CostEstimator, PolicyProvider, TrustProvider, policy_permitted
 from ..types import Candidate, Goal, Plan, PlanScore
@@ -53,9 +54,8 @@ class KnapsackOptimizer:
             return (sc.total, t)
         return key
 
-    def select(self, scored: list[tuple[Candidate, PlanScore]], goal: Goal, context: str = "") -> Plan:
-        # ``context`` is accepted for interface parity with the online optimizer; the static
-        # cost optimizer does not use it (selection is a pure function of score + feasibility).
+    def select(self, scored: list[tuple[Candidate, PlanScore]], goal: Goal, context: str = "", *, evidence: EvidenceReview | None = None) -> Plan:
+        # Only an explicit review uses context, for matching the authorized workload.
         rejected: list[tuple[Candidate, str]] = []
         feasible_set: list[tuple[Candidate, PlanScore]] = []
         for cand, sc in scored:
@@ -72,9 +72,21 @@ class KnapsackOptimizer:
         # When nothing meets the hard constraints a plan is still produced, marked infeasible - but only from what POLICY
         # permits. Falling back to all candidates served a policy-rejected plan, marked feasible.
         pool = feasible_set or [(c, replace(s, feasible=False)) for c, s in policy_permitted(scored, self.policy, goal)]
-        chosen, chosen_score = max(pool, key=self._utility(goal))
+        key = self._utility(goal)
+        ranked = [(key(pair), pair) for pair in pool]
+        best, (chosen, chosen_score) = max(ranked, key=lambda entry: entry[0])
+        baseline = chosen
+        receipt = None
+        if evidence is not None and feasible_set and chosen_score.feasible:
+            tied = [pair for rank, pair in ranked if rank == best and pair[1].feasible]
+            preference = evidence.preference([cand for cand, _ in tied], goal, context)
+            if preference is not None:
+                index, receipt = preference
+                chosen, chosen_score = tied[index]
         for cand, sc in pool:
-            if cand is not chosen:
+            if receipt and cand is baseline:
+                rejected.append((cand, f"qualified evidence tie-break {receipt}"))
+            elif cand is not chosen:
                 rejected.append((cand, f"lower score {sc.total:.3f} < {chosen_score.total:.3f}"))
 
         # intent is attached by the runtime planner; placeholder kept minimal here
