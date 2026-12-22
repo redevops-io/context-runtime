@@ -59,12 +59,17 @@ class Slot:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(self.proc.pid, signal.SIGKILL)
             # Drain a paused pipe even if its consumer was cancelled mid-frame.
-            async with asyncio.timeout(5):
-                while await self.proc.stdout.read(65536):
-                    pass
-                await self.proc.wait()
-            self.proc = None
-        if self.home:
+            try:
+                async with asyncio.timeout(5):
+                    while await self.proc.stdout.read(65536):
+                        pass
+                    await self.proc.wait()
+            finally:
+                self.proc = None
+                if self.home:
+                    self.home.cleanup()
+                    self.home = None
+        elif self.home:
             self.home.cleanup()
             self.home = None
 
@@ -219,9 +224,11 @@ async def serve(args, identity):
         for task in active:
             task.cancel()
         await asyncio.gather(*active, return_exceptions=True)
-        await asyncio.gather(*(slot.stop() for slot in slots))
-        await asyncio.wait_for(server.wait_closed(), 3)
-        path.unlink(missing_ok=True)
+        try:
+            await asyncio.gather(*(slot.stop() for slot in slots))
+            await asyncio.wait_for(server.wait_closed(), 3)
+        finally:
+            path.unlink(missing_ok=True)
 
 
 def main():
